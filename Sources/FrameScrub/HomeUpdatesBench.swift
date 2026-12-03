@@ -30,7 +30,8 @@ import HomeScreenModel
         let store = ThumbnailStore(directory: temporary.appendingPathComponent("recent"))
         let unreadable = UnreadableFiles()
         let source = FrameScrubHomeSource(folderSorts: FolderSorts(url: nil), defaultSort: { .standard },
-                                         recentURLs: { [] }, thumbnails: store, thumbnailer: RecentThumbnailer(store: store),
+                                         recentURLs: { [] }, resumeStore: ResumeStore(url: temporary.appendingPathComponent("resume.json")),
+                                         thumbnails: store, thumbnailer: RecentThumbnailer(store: store),
                                          stashPage: { nil }, hasStash: { false }, unreadable: unreadable)
         let home = HomeView(source: source)
         source.view = home.browser

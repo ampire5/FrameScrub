@@ -61,7 +61,7 @@ import HomeScreenModel
     private let posters: PictureQueue = {
         let store = ThumbnailStore(directory: ThumbnailStore.defaultDirectory.appendingPathComponent("posters"),
                                    limit: 2000, maxSide: ThumbnailStore.configuredSide(poster: true))
-        return PictureQueue(store: store, thumbnailer: RecentThumbnailer(store: store), prefix: "", atPosition: false)
+        return PictureQueue(store: store, thumbnailer: RecentThumbnailer(store: store), prefix: "")
     }()
 
     private struct FileInfo: Sendable {

@@ -321,6 +321,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var sceneSampling = SceneSampling()
     private var signatureCatchUpScheduled = false
     private let preferences: PreferencesStore
+    private let resumeStore: ResumeStore
     /// What is asked of the Logitech mouse's wheel now (see `updatePrecisionWheel`): all off until the player is in
     /// front.
     private var wheelWants = WheelWants(precision: false, freeSpin: true, playerInFront: false, overVideo: false)
@@ -358,6 +359,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         self.folderSorts = folderSorts
         self.unreadable = unreadable
         self.preferences = preferences
+        self.resumeStore = resumeStore
         core = PlayerCore(config: config, resumeStore: resumeStore)
         core.setViewingVisible(false)
         colorMemory = ColorMemory(folders: folderColors, files: resumeStore)
@@ -1333,6 +1335,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func presentHome(tab: HomeTab? = nil, restoring session: FileTabSession? = nil,
                              playback: HomePlaybackNavigation = .automatic) {
         guard let window else { return }
+        let outerFrame = window.frame
         dismissExportRangePrompt()
         closeExportSheet()
         suspendMouseScrub()
@@ -1435,12 +1438,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             applyStartScreenFrame()
         }
         let chromeCPU = StartupTrace.threadCPU(), chromeWall = Date()
-        keepingFrame(of: window) {
-            let outer = window.frame
+        keepingFrame(outerFrame, of: window) {
             window.styleMask.insert(.fullSizeContentView)
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
-            if !isFullScreen, window.frame != outer { window.setFrame(outer, display: false) }
+            if !isFullScreen, window.frame != outerFrame { window.setFrame(outerFrame, display: false) }
             window.toolbar = view.browser.nsToolbar
         }
         StartupTrace.cost("install Home toolbar and restore frame", cpu: chromeCPU, wall: chromeWall)
@@ -1477,6 +1479,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Back to the video (or to the reason a file failed): Home stays in the window, hidden and parked.
     func hideHome() {
         guard let home, !homeHost.isHidden else { return }
+        let outerFrame = window?.frame
         setShortcutHelp(open: false)
         catalogOpen?.cancel()
         homeButtons.cancelAll()
@@ -1489,8 +1492,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         slots.isEnabled = true
         home.isParked = true
         homeSource?.stopImages()
-        if let window {
-            keepingFrame(of: window) {
+        if let window, let outerFrame {
+            keepingFrame(outerFrame, of: window) {
                 window.toolbar = nil
                 window.titleVisibility = .visible
                 window.titlebarAppearsTransparent = false
@@ -1546,7 +1549,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 return RecentFiles.shown(NSDocumentController.shared.recentDocumentURLs, hidden: HiddenRecent().paths,
                                   limit: self?.core.config.recentCount ?? 50)
             },
-            thumbnails: thumbnails, thumbnailer: recentThumbnailer,
+            resumeStore: resumeStore, thumbnails: thumbnails, thumbnailer: recentThumbnailer,
             stashPage: { [weak self] in self?.makeStashLibrary() },
             hasStash: { [weak self] in self?.core.config.stashEnabled ?? false }, unreadable: unreadable)
     }
@@ -2892,11 +2895,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         return nil
     }
 
-    /// Home's toolbar put on or taken off with the frame kept: AppKit takes the toolbar's 32 pt from the top of a
-    /// full-size-content window when it gets one (and gives them back without it), so a window filling the screen
-    /// opened 32 pt below the menu bar and the frame saved over Home kept that.
-    private func keepingFrame(of window: NSWindow, _ change: () -> Void) {
-        let frame = window.frame
+    /// The caller captures the frame before parking or revealing Home. AppKit can resize the window as the
+    /// split sidebar collapses or reopens, then change its height when the titlebar style or toolbar changes.
+    private func keepingFrame(_ frame: NSRect, of window: NSWindow, _ change: () -> Void) {
         change()
         if !isFullScreen, window.frame != frame { window.setFrame(frame, display: false) }
     }
@@ -8535,18 +8536,29 @@ extension PlayerWindowController {
         guard await benchWait({ self.core.url == url && self.videoView.displayedImage != nil }) else {
             WindowLifecycleBench.fail("could not open the clip from its file tab")
         }
-        let playerFrame = window.frame
+        var playerFrame = window.frame
+        playerFrame.size.width = 512
+        window.setFrame(playerFrame, display: false)
+        guard window.frame == playerFrame, home.isSidebarVisible else {
+            WindowLifecycleBench.fail("could not prepare a narrow window with the sidebar shown")
+        }
         showHome()
+        window.layoutIfNeeded()
         guard home.selectedFileTabID == tab.id, home.browser.location == .folder(folder),
               home.browser.selection == url.path, window.frame == playerFrame,
-              window.firstResponder === home.browser, window.toolbar === home.browser.nsToolbar,
-              returnFromHome(), window.frame == playerFrame, window.toolbar == nil, window.firstResponder === videoView else {
+              window.firstResponder === home.browser, window.toolbar === home.browser.nsToolbar else {
             WindowLifecycleBench.fail("Home overlay lost the folder tab, selection, frame or keyboard focus")
         }
+        guard returnFromHome() else { WindowLifecycleBench.fail("could not return to the player") }
+        window.layoutIfNeeded()
+        guard window.frame == playerFrame, window.toolbar == nil, window.firstResponder === videoView else {
+            WindowLifecycleBench.fail("returning to the player changed the frame, toolbar or keyboard focus")
+        }
         benchPressClose()
+        window.layoutIfNeeded()
         guard home.selectedFileTabID == tab.id, home.fileTabSession()?.tabs.map(\.id) == [places.id, tab.id],
-              home.browser.location == .folder(folder), home.browser.selection == url.path else {
-            WindowLifecycleBench.fail("closing the video lost its file tab or selection")
+              home.browser.location == .folder(folder), home.browser.selection == url.path, window.frame == playerFrame else {
+            WindowLifecycleBench.fail("closing the video lost its file tab, selection or outer frame")
         }
         print("home folder tabs, selection, toolbar, outer frame and first responder passed")
     }

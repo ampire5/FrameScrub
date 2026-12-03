@@ -415,9 +415,9 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   persisted sort/history are application responsibilities at the integration boundary.
   The completed Recent listing also drives `HomeRecentEmptyState`. Its native Open Video button uses the same
   AppDelegate action as File › Open, and the existing Home drop handler still opens dropped files.
-  On the first return to Home, the controller configures the destination and its toolbar while the new
-  split view is detached. It restores the outer frame after switching titlebar style, installs the toolbar,
-  checks the frame again, and attaches the split view at its final size before restoring keyboard focus. Subsequent visits reuse that view.
+  The controller captures the outer window frame before parking or reopening Home's split sidebar.
+  It restores that frame while switching titlebar style and toolbar, then attaches a newly prepared split view
+  at its final size before restoring keyboard focus. Subsequent visits reuse that view.
   File View uses HomeScreenKit's ordered multi-selection. The Edit menu and context menu exchange file URLs with
   Finder through the system clipboard. `FrameScrubHomeSource` dispatches one filesystem batch at a time to
   `FileViewFileActions` off the main thread. Moves update favorite folder paths, and completed changes refresh the
@@ -444,7 +444,8 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   Configuration application switches the existing list/strip views and keeps the menu and Settings in sync.
   Showing Home disables the shared slot host; returning to the player restores its presentation. Hidden slots
   neither reveal at the browser's edges nor intercept its scroller, and their saved configuration stays intact.
-  Folder/Recent listing streams stay open for coalesced metadata updates; new durations update that subscription
+  The player and Home use the same `ResumeStore` for viewing dates, folder progress and Recent's fallback
+  keyframe positions. Folder/Recent listing streams stay open for coalesced metadata updates; new durations update that subscription
   without resetting the browser. Replacing/cancelling the subscription cancels its read; a generation token keeps
   an old termination callback from clearing the new subscriber. Leaving Home cancels pending metadata publication.
   Folder-history side buttons merge AppKit and MouseService events through a separate `MouseButtonRouter` with
