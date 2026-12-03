@@ -2,38 +2,45 @@ import FrameScrubCore
 import SwiftUI
 
 /// The sheet `c` opens (cut marks spec §4.1): separate files, one joined file, or everything except the marked.
-/// 1 / 2 / 3 choose at once; ↑ ↓ move the highlight, Return takes it, Esc cancels.
+/// Click, 1 / 2 / 3 and ↑ ↓ select a mode. Save or Return confirms it, Esc cancels.
 struct ClipSheetView: View {
-    let summary: ClipSummary
-    let onChoose: (ClipMode) -> Void
-    let onCancel: () -> Void
-
-    /// The highlighted row. An observable object rather than `@State`, as in ExportSheetView.
     final class Choice: ObservableObject {
+        @Published private(set) var summary: ClipSummary
         @Published var mode: ClipMode
-        init(_ mode: ClipMode) { self.mode = mode }
-    }
 
-    @ObservedObject private var choice: Choice
-    @FocusState private var focused: Bool
+        init(summary: ClipSummary, selected: ClipMode) {
+            self.summary = summary
+            mode = selected
+            if !available(selected) { mode = .separate }
+        }
 
-    init(summary: ClipSummary, selected: ClipMode, onChoose: @escaping (ClipMode) -> Void, onCancel: @escaping () -> Void) {
-        self.summary = summary
-        self.onChoose = onChoose
-        self.onCancel = onCancel
-        let usable = selected == .joined ? summary.joinedSeconds != nil : selected == .inverted ? summary.invertedSeconds != nil : true
-        choice = Choice(usable ? selected : .separate)
-    }
+        func update(_ summary: ClipSummary) {
+            self.summary = summary
+            if !available(mode) { mode = .separate }
+        }
 
-    private var modes: [ClipMode] { ClipMode.allCases.filter { available($0) } }
-
-    private func available(_ mode: ClipMode) -> Bool {
-        switch mode {
-        case .separate: true
-        case .joined: summary.joinedSeconds != nil
-        case .inverted: summary.invertedSeconds != nil
+        func available(_ mode: ClipMode) -> Bool {
+            switch mode {
+            case .separate: true
+            case .joined: summary.joinedSeconds != nil
+            case .inverted: summary.invertedSeconds != nil
+            }
         }
     }
+
+    @ObservedObject var choice: Choice
+    let onSave: (ClipMode) -> Void
+    let onCancel: () -> Void
+    @FocusState private var focused: Bool
+
+    init(choice: Choice, onSave: @escaping (ClipMode) -> Void, onCancel: @escaping () -> Void) {
+        self.choice = choice
+        self.onSave = onSave
+        self.onCancel = onCancel
+    }
+
+    private var summary: ClipSummary { choice.summary }
+    private var modes: [ClipMode] { ClipMode.allCases.filter(choice.available) }
 
     /// "0:42.1", "1:02:03".
     static func duration(_ seconds: Double) -> String {
@@ -68,7 +75,7 @@ struct ClipSheetView: View {
             SheetHeading(title: "Save clips", detail: summary.segments == 1 ? "1 marked range" : "\(summary.segments) marked ranges")
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(ClipMode.allCases.enumerated()), id: \.element) { number, mode in
-                    Button { onChoose(mode) } label: {
+                    Button { choice.mode = mode } label: {
                         HStack(spacing: 12) {
                             Text("\(number + 1)")
                                 .font(.system(.caption, design: .monospaced))
@@ -97,12 +104,12 @@ struct ClipSheetView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(choice.mode == mode ? .isSelected : [])
-                    .disabled(!available(mode))
+                    .disabled(!choice.available(mode))
                     .keyboardShortcut(KeyEquivalent(Character("\(number + 1)")), modifiers: [])
                 }
             }
             SheetActions(onCancel: onCancel) {
-                Button("Save") { onChoose(choice.mode) }.keyboardShortcut(.defaultAction)
+                Button("Save") { onSave(choice.mode) }.keyboardShortcut(.defaultAction)
             }
         }
         .padding(24)

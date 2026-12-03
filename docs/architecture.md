@@ -57,10 +57,62 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   autoplay and preserves the requested presentation time when the standalone player's exact index becomes ready.
 - Open/seek/input → controller → `PlayerCore` → index/cache/decoder work → delegate frame → `VideoView`.
   `PictureQueue` and `PreviewProvider` concern presentation/previews, not a second playback source of truth.
-- `OpenFailureView` routes its recovery buttons through the existing file-open and browser-return paths.
+- `VRPlaybackSession` (App) owns source-specific format selection, viewport (yaw, pitch, roll, field of view and viewer height),
+  eye and stabilization. The normal media probe supplies provisional spherical and stereo side data. After the
+  first picture, a bounded utility MP4/MOV read checks the selected track for a V2 declaration and its mesh and
+  camera orientation directory. Without V2 it checks the track's V1 panorama crop fields. Both take precedence
+  over the provisional demuxed geometry. An unambiguous coverage and packing label in the filename is the final fallback.
+  The session retains the resolved orientation at the current picture's source timestamp across drag and resize.
+  Motion workers share four bounded windows and batch adjacent sample-size, chunk-offset and packet ranges.
+  The initial probe can leave a mixed camera track unconfirmed until playback reaches an angle-axis sample.
+  I/O failures leave the requested window retryable, and source changes cancel reads and discard stale results.
+  The existing `ResumeStore` saves VR settings independently of marks, positions and color.
+  A library scene keeps that state under its server-qualified ID across mounted-file and stream opens.
+  Resolved web items use the existing page and item key. Each window keeps views for direct streams
+  in a bounded memory cache for return visits and virtual cuts. A resolved item without a stable ID
+  keeps its viewing state only while open, since several items may share the same page address.
+  `VRMenu` serves the View menu and the transport and reads shortcuts from the player's effective input map.
+  The transport routes direct projection, reset and eye buttons through the same input commands and folds extras
+  into the menu at narrow widths. The persisted height is relative to an assumed level ground plane and independent
+  of yaw, pitch, roll and field of view. Below the world horizon the panorama kernel reprojects the ground plane
+  from the adjusted height. The mesh path applies the corresponding forward transform to the lower hemisphere,
+  with GPU clipping at the world horizon. Directions above the horizon map to the distant background.
+  `VRProjectionRenderer` (Core) uses the retained decoded picture and renders only the selected perspective.
+  `VideoView` uses the same `DisplayScaler` as 2D zoom to resample the perspective. For minification in quality
+  modes it projects above display resolution within a bounded area, then reduces with Lanczos to suppress aliasing.
+  Bilinear mode projects directly to display size.
+  Each window has one submitted preparation and one replaceable request. Source changes cancel its old preparation
+  and reply. The shared serial resource cache still serves independent workers and other windows. Submitted mesh
+  draws retain their GPU resources through command-buffer completion.
+  The window wakes its display link when look, zoom or visibility changes and parks it once paused rendering
+  settles. A failed paused draw gets one retry. A positive drawable presentation timestamp advances
+  `VideoView`'s retained VR capture frame and view. Source changes release the retained pair and reject late
+  callbacks. Save and Copy use that pair during VR playback and when the paused target is already on screen.
+  A paused seek to another frame freezes the requested view at command time while its picture decodes.
+  The hover worker uses the current viewport, and the
+  filmstrip and cut-poster providers cache a forward view for the source and selected eye. A ready-only filmstrip
+  request can reuse a decoded frame when its camera orientation is also ready in memory. A permitted ordinary
+  request resolves cold orientation on the worker. Stabilization, format or eye changes replace that preview
+  configuration. `FrameExporter` receives the captured viewport for Save, Copy and A–B export.
+  A–B uses source timestamps to resolve camera motion and scores export
+  candidates in the selected perspective. VR range exports wait before starting new decode, analysis and file work
+  when the owning player needs its current picture or has a foreground projection in flight. Cache resolution,
+  GPU completion and export cancellation wake the utility workers without polling. In-flight work can finish.
+  [VR design and limits](superpowers/specs/2026-11-29-vr-2d-viewing-design.md)
+- `OpenFailureView` routes its recovery buttons through the existing file-open and browser-return paths. The failure kind selects the default recovery action for Return and keypad Enter.
   `GoToField` keeps the draft input and displays the controller's correction when a jump cannot be made.
+  For A–B frame export without a complete range, the window shows `ExportRangePrompt` next to the timeline.
+  Its buttons use the existing loop command and the window keeps the timeline visible until the prompt closes.
   `ExportSheetView.Choices` owns the export draft, including the custom pixels entered in `OutputSizeField`.
+  The review uses the player's range and index and the exporter’s configured destinations and format.
+  Frame-rate counts run on one utility worker with one replaceable request and cancel when superseded or closed.
   The sheet sends validated options to the controller when Export is activated.
+  For Save Clips the window controller keeps the open sheet’s selection and summary together. When
+  the exact index arrives, the controller refreshes that summary. Replacing the file dismisses the
+  sheet. Only confirmation saves the marks and remembers the chosen mode.
+- The seek bar exposes the timeline as a separate accessibility slider alongside its transport controls.
+  Slider adjustments use the existing time-based seek path for source files and virtual cuts. The window
+  observes VoiceOver state changes to keep playback controls available even while paused.
 - `PlayerWindowController.configurePreview` creates one `PreviewImagePool` per open-file preview configuration,
   shared by hover `PreviewProvider` and `FilmstripPreviewLoader`'s provider. `preview=no` disables only
   the hover provider; filmstrip visibility independently gates its utility loader. It bounds small SDR images by entries
@@ -68,6 +120,9 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   before opening their own decoder; Core Image construction/rendering stays on each provider's worker.
   Shared-pool hits can bypass a busy provider worker; delivery generations prevent an older cold result from
   replacing a newer ready image. Network throttling applies only to cold reads, with the first read immediate.
+  In automatic mode, full-block reads from mounted network files feed a bounded per-mount timing history.
+  Hover, visible film and navigation use its current interval. Playback demand and stale measurements restore the
+  conservative interval. See [SMB preview measurements](bench/2026-11-27-smb-preview.md).
   Hover applies crop and pixel aspect on a latest-only rendering worker. The controller delivers the result only
   for the current hover request and geometry. Clearing hover or closing the file invalidates an outstanding result.
   Page streams key the shared pool by the resolved video URL. A nominal index can reuse a pool image or
@@ -76,7 +131,9 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   and at most `TimelineFilmLayout.maximumCells` pending times. `PlayerCore.allowsBackgroundPreview` requires
   resolved foreground work (cached or terminally undecodable current frame, also the next frame while playing).
   A cold local filmstrip decode also checks foreground demand on its worker before opening or rendering and
-  during packet traversal. A deferred sample stays in its current visible or warm batch and is retried when the
+  during packet traversal. When a paused local backward step is filling a chunk, cold filmstrip work yields even
+  after the focus resolves. A chunk that held a preview signals its completion once, outside the filler lock;
+  the current session wakes the loader on the main thread. Ready pictures remain reusable. A deferred sample stays in its current visible or warm batch and is retried when the
   player can spare the decoder. Ready images are served without asking for another decode.
   Visible Stash filmstrips try matching ready pictures first, then sample time cues from `StashStoryboard`'s VTT
   and sprite sheet. One utility request at a time fetches and crops bounded assets with same-origin authentication.
@@ -92,15 +149,24 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   The folded strip reveals as soon as the pointer enters its future height. Folding cancels any pending pointer hide,
   and a manual fold suppresses hover reveals until the pointer leaves the reveal zone. Opening by command waits for
   the pointer to enter before arming pointer-based hiding. A bounded preparation snapshot runs on
-  the same worker and yields to visible requests. During playback it reuses only the shared pool or playback cache.
-  While paused it can decode misses one at a time. On network volumes a miss taking at least the existing preview
-  settle interval ends speculative reads for that snapshot. A failed speculative read also ends the batch of misses
+  the same worker and yields to visible requests. For mounted and local files, it prepares the full strip's
+  missing samples before extra mini-strip samples, within the same screenful limit. Preparation reuses
+  available frames first and decodes one miss at a time while the foreground is ready, including during playback.
+  After a mounted thumbnail takes 250 ms, one delayed wake gives playback another 250 ms before the next miss.
+  Remote streams reuse ready frames during playback. A failed speculative read ends the batch of misses
   without disabling visible previews. `readyOnly` prohibits fallback if a cached source is evicted. Filmstrip reads
   skip read-ahead and software fallback uses one codec thread. Index/configuration readiness, paused position
   changes, folding, live resize completion and visibility restoration trigger planning. During playback a displayed missing
   sample can trigger planning, with no per-frame replan for all-intra media. Folded delivery caches without
   invalidation. Active hover preview, export, interactions, Home and occlusion gate preparation. It uses the same
   reader and introduces no full-file scan or timer.
+- The window controller keeps the linear seek bar and transport visible at rest in paused windowed playback.
+  Fullscreen uses the existing automatic hide policy. VoiceOver, keyboard focus and the persisted Always Show
+  Playback Controls setting hold the controls in either mode. Tab enters and leaves the timeline controls from the
+  video responder. The Settings, View menu and timeline context menu share the existing user defaults preference.
+  A visible mini filmstrip sits below the playback controls. Short windows reserve the interactive timeline area
+  when it would cover the top back button. The full filmstrip uses mode icons with accessible names and switches
+  to a single menu when there is too little room beside the transport.
 - With `navigation-filmstrip=yes`, the window controller records the actual positions before and after user navigation.
   `NavigationRibbonView` keeps the first origin and uses one expiry job for the burst. The folded
   presentation clips an aspect-sized row to the available width. Narrow images use more closely spaced samples, within
@@ -108,7 +174,7 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   position between their times. The view repositions retained thumbnail layers and the row together beneath a fixed
   playhead, drawing only new pictures. A shared Filmstrip popover controls side crop and stretch for both
   strips. Its Mini Strip tab changes only the compact width and height. Fit changes reuse the existing pictures.
-  Both strips place whole-file progress under the thumbnails. The full strip's progress rail shows its own
+  Both strips place whole-file progress under the thumbnails. The full strip's larger progress rail shows its own
   hover time and seeks on that same linear scale.
   Passive native glass backdrops share the over-media palette and leave timeline hit testing with the owning views. Hover
   or an open settings popover holds the ribbon. The reveal uses one small rise and the exit fades out, both omitted
@@ -285,6 +351,10 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   frames ready during coarse forward movement. During sustained local backward steps, it shifts the same byte
   budget toward upcoming frames so longer pieces of a GOP can finish before the cursor passes them. Locked
   regions keep their normal window.
+  For distant, paused seeks deep inside a local GOP, the filler can retain the current and previous landing
+  with their eight preceding frames. It reserves room in the fill window for the previous landing.
+  FrameCache gives these ranges eviction priority within its existing byte budget, including packed entries.
+  Playback, leaving the landing region, a new index, a budget change, or a region lock clears that priority.
   The local backward worker also stops between packets when its chunk leaves the active window or playback mode.
   A chunk overtaken by uninterrupted reverse playback still contributes to the decode-level estimate. When
   their plans are full the workers sleep on focus, budget, cache-tier, and sibling progress events. The backward
@@ -335,8 +405,19 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   copies PCM in contiguous spans and applies fades at the edges of those spans. The audio render thread
   uses the latest available snapshot without waiting for the worker. A reversed frame step seeds a bounded
   velocity estimate with the new sign while the regular averaging span fills.
+- On the first video-to-Recent transition, `PlayerWindowController` takes the browser and toolbar from its
+  window's `HomeReturnPreparation`. While the player is visible, preparation builds the native controls and
+  lays them out in an unordered window across main-run-loop turns. A return can consume partial progress.
+  HomeScreenKit starts sidebar and listing requests when Home is presented. The player releases preparation on
+  transfer or shutdown and reuses the installed Home on later visits. When Home covers a closed file,
+  the Metal video view parks its display link and resumes on the next open.
 - Browser → `FrameScrubHomeSource` → listings/posters/catalog → HomeScreenKit UI. Playlist navigation and
   persisted sort/history are application responsibilities at the integration boundary.
+  The completed Recent listing also drives `HomeRecentEmptyState`. Its native Open Video button uses the same
+  AppDelegate action as File › Open, and the existing Home drop handler still opens dropped files.
+  On the first return to Home, the controller configures the destination and its toolbar while the new
+  split view is detached. It restores the outer frame after switching titlebar style, installs the toolbar,
+  checks the frame again, and attaches the split view at its final size before restoring keyboard focus. Subsequent visits reuse that view.
   File View uses HomeScreenKit's ordered multi-selection. The Edit menu and context menu exchange file URLs with
   Finder through the system clipboard. `FrameScrubHomeSource` dispatches one filesystem batch at a time to
   `FileViewFileActions` off the main thread. Moves update favorite folder paths, and completed changes refresh the
@@ -355,6 +436,10 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   for playback return and saves a versioned tab snapshot in the user-state termination flush. At launch or on
   File › Last Session, the previous run's snapshot supplies the tabs to restore. Explicit file opens use the same
   player and take precedence over session restore.
+  The playlist panel owns the browsed search result. Folder and page navigation keep the playing item as an anchor.
+  The panel hides an unmatched anchor from List and Strip and maps the activated result back to its navigation index.
+  Its filter status counts the visible matches against the full folder or page queue. The title uses the full order's
+  position. Previous and Next follow matches in a folder and the original order in a page queue.
   The playlist capsule's options menu changes `playlist-view` through the shared `PreferencesStore`.
   Configuration application switches the existing list/strip views and keeps the menu and Settings in sync.
   Showing Home disables the shared slot host; returning to the player restores its presentation. Hidden slots
@@ -465,7 +550,8 @@ representations of the same name are omitted. Artwork remains user supplied, out
 `ThumbnailStore` expose those responsibilities. `ResumeStore` separately persists positions, loops, marks, colour
 and last-viewed times in a bounded JSON store with a shared in-process snapshot and utility writer. Viewing history
 is user state, not disposable metadata. Follow identity and modification checks before reusing facts. `Config`, `PreferencesStore` and input preferences supply settings;
-`FrameScrubSettingsStore` adapts them to SettingsKit.
+`FrameScrubSettingsStore` adapts them to SettingsKit. The optional Always Show Playback Controls override shares
+the player's existing UserDefaults key and refreshes the same control from Settings, the View menu or the timeline.
 
 `PlaybackThumbnailWriter` snapshots the displayed image, geometry and file identity when leaving playback. A serial
 utility worker saves one snapshot at a time. Two pending snapshots hold the latest distinct identities, with older
@@ -484,6 +570,13 @@ blocking the main thread. Successful writes refresh the current scene from the s
 before that scene was closed and reopened; stale detail reads cannot overwrite the refreshed snapshot.
 App Logitech input is bridged through MouseService
 (`LogiMouseBridge`); LogiHIDPP also supplies shared hardware types. See [kit workflow](kits.md).
+
+The optional Mouse Scrub mode is local to the player. `MouseMotionInput` reads Game Controller's
+unaccelerated mouse deltas and parks and hides the cursor while the player owns the mode. The window scales the
+horizontal input and feeds its own `ScrubController` with the same acceleration settings as the trackpad.
+It batches the frame steps before asking the player for a picture. Losing focus, opening or closing a video,
+and mouse disconnection release the cursor and drop queued steps. The opt-in preference initializes the mode
+for each opened video.
 
 FrameScrub uses MouseService 0.5 or later for the Ulanzi D100H. Enable the viewing profile in
 `framescrub.conf` with `d100h=yes`. The active player window requests input through the shared MouseClient. Focus changes and connection loss cancel held gestures before they can run release actions.
@@ -528,6 +621,7 @@ and library in the host app’s preferences. The source appears when Network Eve
 | Seeking/playback/marks | `Sources/FrameScrubCore/PlayerCore.swift`, `ScrubController.swift`, `PlaybackEdges.swift`, `CutMarks.swift` in the same directory | `Tests/FrameScrubCoreTests` |
 | Read/decode/network | `Sources/FrameScrubCore/ReadCache.swift`, `VideoDecoder.swift`, `NetworkPolicy.swift` in the same directory | decoder/cache tests and relevant `docs/bench` |
 | Media facts/history | `Sources/FrameScrubCore/MediaCatalog.swift`, `ResumeStore.swift`, `FileFactsStore.swift` in the same directory | catalog/facts/resume tests |
+| VR viewing | `Sources/FrameScrub/VRPlaybackSession.swift`, `Sources/FrameScrubCore/VRViewing.swift`, `VRContainerMetadata.swift`, `VRProjectionRenderer.swift` | `VRViewingTests`, `VRProjectionTests`, VR capture/export tests and `--bench-timeline --bench-vr-playback --fixture PATH` |
 | Inspector | `Sources/FrameScrub/MediaMetadataInspector.swift`, `Sources/FrameScrubCore/MetadataInspectionQueue.swift` | metadata queue tests |
 | Settings | `Sources/FrameScrubSettings` | `Tests/FrameScrubSettingsTests`, `FrameScrubBench settings` |
 

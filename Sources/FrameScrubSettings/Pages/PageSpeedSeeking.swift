@@ -18,8 +18,16 @@ extension SettingsPanel {
                     (word: "keyframe", title: "Nearest keyframe"), (word: "exact", title: "Exact frame"),
                 ], symbol: "arrow.left.and.right",
                 description: "Keyframe seeks are instant; exact ones decode up to the frame. Default Nearest keyframe."),
-                .toggle("navigation-filmstrip", "Show a brief filmstrip while navigating", symbol: "film",
-                        description: "Shows nearby frames and your position at the bottom. Hover to open Filmstrip Settings. Default on."),
+            ]),
+            SettingsSection("Timeline", rows: [
+                .toggle(FrameScrubSettingsStore.playbackControlsDefaultsKey, "Always Show Playback Controls",
+                        symbol: "playpause", description: "Default off. Controls stay visible while paused in a window and appear on hover during playback or in full screen."),
+                .toggle("navigation-filmstrip", "Auto-Show Mini Filmstrip", symbol: "film",
+                        description: "Show a brief filmstrip while navigating, with nearby frames and your position. Default on."),
+                .button("Filmstrip Settings", "Open…", symbol: "slider.horizontal.3",
+                        description: "Adjust the timeline view, thumbnails and Mini Filmstrip while a video is open.") {
+                    context?.openFilmstripSettings()
+                },
             ]),
             SettingsSection("Scenes", rows: [
                 .number("scene-threshold", "Scene cut threshold", step: 1, symbol: "scissors",

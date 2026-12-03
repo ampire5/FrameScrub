@@ -146,6 +146,8 @@ public enum Command: Equatable, Sendable {
     case shuttleBack, shuttleStop, shuttleForward
     case screenshot, exportRange, saveClip
     case zoom(Double?), zoomReset
+    case vrAuto, vr180, vr360, vrOrdinary, vrNextEye, vrStabilization, vrLevelView, vrTiltLeft, vrTiltRight
+    case vrRaiseViewer, vrLowerViewer
     case playlistPrev, playlistNext, togglePlaylist, cyclePlaylistSort, playlistFilter
     case deleteFile, closeFile
     /// `show-in-folder`: Home's Folders on the video's folder, the video selected.
@@ -160,6 +162,7 @@ public enum Command: Equatable, Sendable {
     /// `reset-color file|folder`: drop the colour values of the file or of its folder.
     case resetColor(ColorLevel)
     case toggleScrubAudio, toggleScrubAudioPitch
+    case toggleMouseScrub(remember: Bool)
     /// Subject Focus (spike): the background effect around the people on/off, its next style, and its panel in a slot.
     case toggleSubjectFocus, cycleSubjectFocus, toggleSubjectFocusPanel
     case cycleAspect
@@ -178,10 +181,18 @@ public enum Command: Equatable, Sendable {
     public var worksWithoutPlayer: Bool {
         switch self {
         case .cycleFullscreen, .setFullscreen, .cycleOntop, .quit, .cycleMouseProfile, .toggleUpscaler, .cycleUpscaler,
-             .toggleSubjectFocusPanel, .showKeys, .pluginAction, .ignore:
+             .toggleSubjectFocusPanel, .toggleMouseScrub(remember: true), .showKeys, .pluginAction, .ignore:
             return true
         default:
             return false
+        }
+    }
+
+    public var isVRCommand: Bool {
+        switch self {
+        case .vrAuto, .vr180, .vr360, .vrOrdinary, .vrNextEye, .vrStabilization, .vrLevelView,
+             .vrTiltLeft, .vrTiltRight, .vrRaiseViewer, .vrLowerViewer: true
+        default: false
         }
     }
 
@@ -191,7 +202,7 @@ public enum Command: Equatable, Sendable {
         switch self {
         case .seek, .frameStep, .frameBackStep, .keyframeStep, .keyframeBackStep, .markPrev, .markNext, .scrub,
              .multiplySpeed, .setSpeed, .stepSpeed, .addVolume, .addAutoColorStrength, .addVibranceStrength,
-             .addArtifactStrength, .scrubEdge, .zoom, .ignore:
+             .addArtifactStrength, .scrubEdge, .zoom, .vrTiltLeft, .vrTiltRight, .vrRaiseViewer, .vrLowerViewer, .ignore:
             return true
         default:
             return false
@@ -254,6 +265,17 @@ public enum Command: Equatable, Sendable {
         case .saveClip: return "save-clip"
         case let .zoom(step): return step.map { "zoom \(formatNumber($0))" } ?? "zoom"
         case .zoomReset: return "zoom-reset"
+        case .vrAuto: return "vr-auto"
+        case .vr180: return "vr-180"
+        case .vr360: return "vr-360"
+        case .vrOrdinary: return "vr-ordinary"
+        case .vrNextEye: return "vr-next-eye"
+        case .vrStabilization: return "vr-stabilization"
+        case .vrLevelView: return "vr-level-view"
+        case .vrTiltLeft: return "vr-tilt-left"
+        case .vrTiltRight: return "vr-tilt-right"
+        case .vrRaiseViewer: return "vr-shift-up"
+        case .vrLowerViewer: return "vr-shift-down"
         case .playlistPrev: return "playlist-prev"
         case .playlistNext: return "playlist-next"
         case .togglePlaylist: return "toggle-playlist"
@@ -270,6 +292,7 @@ public enum Command: Equatable, Sendable {
         case .toggleVibrance: return "toggle-vibrance"
         case .toggleScrubAudio: return "toggle-scrub-audio"
         case .toggleScrubAudioPitch: return "toggle-scrub-audio-pitch"
+        case let .toggleMouseScrub(remember): return remember ? "toggle-mouse-scrub remember" : "toggle-mouse-scrub"
         case .toggleSubjectFocus: return "toggle-subject-focus"
         case .cycleSubjectFocus: return "cycle-subject-focus"
         case .toggleSubjectFocusPanel: return "toggle-subject-focus-panel"
@@ -366,6 +389,17 @@ public enum Command: Equatable, Sendable {
         case ("zoom", nil): return .zoom(nil)
         case ("zoom", .some): return numberArg(0).map { .zoom($0) }
         case ("zoom-reset", nil): return .zoomReset
+        case ("vr-auto", nil): return .vrAuto
+        case ("vr-180", nil): return .vr180
+        case ("vr-360", nil): return .vr360
+        case ("vr-ordinary", nil): return .vrOrdinary
+        case ("vr-next-eye", nil): return .vrNextEye
+        case ("vr-stabilization", nil): return .vrStabilization
+        case ("vr-level-view", nil): return .vrLevelView
+        case ("vr-tilt-left", nil): return .vrTiltLeft
+        case ("vr-tilt-right", nil): return .vrTiltRight
+        case ("vr-shift-up", nil): return .vrRaiseViewer
+        case ("vr-shift-down", nil): return .vrLowerViewer
         case ("playlist-prev", nil): return .playlistPrev
         case ("playlist-next", nil): return .playlistNext
         case ("toggle-playlist", nil): return .togglePlaylist
@@ -382,6 +416,8 @@ public enum Command: Equatable, Sendable {
         case ("toggle-vibrance", nil): return .toggleVibrance
         case ("toggle-scrub-audio", nil): return .toggleScrubAudio
         case ("toggle-scrub-audio-pitch", nil): return .toggleScrubAudioPitch
+        case ("toggle-mouse-scrub", nil): return .toggleMouseScrub(remember: false)
+        case ("toggle-mouse-scrub", "remember"): return args.count == 1 ? .toggleMouseScrub(remember: true) : nil
         case ("toggle-subject-focus", nil): return .toggleSubjectFocus
         case ("cycle-subject-focus", nil): return .cycleSubjectFocus
         case ("toggle-subject-focus-panel", nil): return .toggleSubjectFocusPanel
@@ -431,6 +467,8 @@ public struct InputMap: Equatable {
 
     /// `key-layout=classic`: the mpv-style keys FrameScrub started with.
     public static let defaultConfig = """
+    Ctrl+Alt+s toggle-mouse-scrub
+    Ctrl+Alt+Shift+s toggle-mouse-scrub remember
     h toggle-subject-focus
     H cycle-subject-focus
     Alt+h toggle-subject-focus-panel
@@ -577,6 +615,8 @@ public struct InputMap: Equatable {
     /// `key-layout=left-hand`: everything frequent under the left hand (pairs: the left key goes back, the right one
     /// forward), while the right hand stays on the mouse or TourBox.
     public static let leftHandConfig = """
+    Ctrl+Alt+s toggle-mouse-scrub
+    Ctrl+Alt+Shift+s toggle-mouse-scrub remember
     h toggle-subject-focus
     H cycle-subject-focus
     Alt+h toggle-subject-focus-panel
@@ -702,6 +742,20 @@ public struct InputMap: Equatable {
     /// Chords bound by a secondary text and not rebound since.
     private var secondary: Set<KeyChord> = []
 
+    private static let vrKeys = """
+    Ctrl+Meta+0 vr-auto
+    Ctrl+Meta+1 vr-180
+    Ctrl+Meta+2 vr-360
+    Ctrl+Meta+3 vr-ordinary
+    Ctrl+Meta+4 vr-next-eye
+    Ctrl+Meta+5 vr-stabilization
+    Ctrl+Meta+6 vr-level-view
+    Ctrl+Meta+[ vr-tilt-left
+    Ctrl+Meta+] vr-tilt-right
+    Ctrl+Meta+7 vr-shift-up
+    Ctrl+Meta+8 vr-shift-down
+    """
+
     public init(layout: KeyLayout = .classic) {
         switch layout {
         case .classic:
@@ -711,6 +765,7 @@ public struct InputMap: Equatable {
             apply(Self.leftHandSecondaryConfig, source: "left-hand", secondary: true, layer: .leftHand)
             apply(Self.pointerConfig, source: "default", layer: .builtIn)
         }
+        apply(Self.vrKeys, source: "default", layer: .builtIn)
     }
 
     /// An exact command surface without the player's default bindings (for example, browser history).

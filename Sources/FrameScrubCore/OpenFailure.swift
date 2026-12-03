@@ -12,8 +12,8 @@ public struct OpenFailure: Equatable, Sendable {
     /// A reason worded by the caller (a Stash scene whose share cannot be found, Stash spec §2.3).
     private let ownReason: String?
 
-    public init(reason: String, detail: String) {
-        kind = .other
+    public init(kind: Kind = .other, reason: String, detail: String) {
+        self.kind = kind
         self.detail = detail
         ownReason = reason
     }

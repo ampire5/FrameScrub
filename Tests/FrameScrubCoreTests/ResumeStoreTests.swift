@@ -61,6 +61,20 @@ import Testing
         #expect(try JSONDecoder().decode(ResumeEntry.self, from: bare).duration == nil)
     }
 
+    @Test func vrViewSurvivesIndependentPositionAndColorSaves() async throws {
+        let s = store()
+        let key = "vr-test-video"
+        let view = VRResumeState(mode: .ordinary)
+        s.setVR(view, forKey: key)
+        s.save(ResumeEntry(position: 12), forKey: key)
+        await s.flush()
+        let entry = try #require(durableEntries(at: s.url)[key])
+        #expect(entry.vr == view)
+        #expect(entry.position == 12)
+        let legacy = #"{"position":3,"updated":0}"#.data(using: .utf8)!
+        #expect(try JSONDecoder().decode(ResumeEntry.self, from: legacy).vr == nil)
+    }
+
     @Test func aSaveKeepsWhatAnotherStoreWroteMeanwhile() throws {
         let player = store()
         let other = ResumeStore(url: player.url)

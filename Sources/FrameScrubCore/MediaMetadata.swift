@@ -1,3 +1,4 @@
+import CoreGraphics
 import CFFmpeg
 import Foundation
 import HomeScreenModel
@@ -7,7 +8,7 @@ import HomeScreenModel
 /// flags distinguish absence from values omitted by bounds; HDR presence flags retain malformed declarations.
 /// Persist `readerVersion` with the snapshot; re-probe older versions when new fields are needed.
 public struct MediaMetadata: Codable, Sendable, Equatable {
-    public static let currentReaderVersion = 2
+    public static let currentReaderVersion = 3
     public static let readerVersion = currentReaderVersion
     public var readerVersion: Int
     public var facts: FileFacts
@@ -73,10 +74,24 @@ public struct MediaMetadata: Codable, Sendable, Equatable {
         public var baseLayerSignalCompatibilityID: UInt8
     }
 
+    public struct Spherical: Codable, Equatable, Sendable {
+        public var format: VRFormat
+        public var orientation: VROrientation
+        public var bounds: CGRect
+        public var source: VRSource { VRSource(format: format, orientation: orientation, bounds: bounds) }
+    }
+
+    public func vrSource(videoStreamIndex: Int) -> VRSource? {
+        streams.first { $0.index == videoStreamIndex && $0.kind == .video }?.spherical?.source
+    }
+
     public struct Stream: Codable, Sendable, Equatable {
         public enum Kind: String, Codable, Sendable { case video, audio, subtitle, data, attachment, unknown }
         public var index: Int
         public var kind: Kind
+        /// Container track ID for matching a bounded sample-description lookup.
+        public var trackID: Int? = nil
+        public var spherical: Spherical? = nil
         public var codec: String
         public var profile: String?
         public var level: String?
@@ -126,6 +141,9 @@ public struct MediaMetadata: Codable, Sendable, Equatable {
 }
 
 extension MediaSource {
+    public var vrSource: VRSource? { videoStreamIndex >= 0 ? sphericalMetadata(videoStream.pointee.codecpar.pointee)?.source : nil }
+    public var videoTrackID: Int { videoStreamIndex >= 0 ? Int(videoStream.pointee.id) : -1 }
+
     /// Call on this source's owning queue. Copies only bounded header metadata; no extra I/O.
     public var metadata: MediaMetadata {
         let fc = formatContext.pointee
@@ -172,7 +190,8 @@ extension MediaSource {
             var layout = p.ch_layout
             var buffer = [CChar](repeating: 0, count: 256)
             let layoutResult = audio ? av_channel_layout_describe(&layout, &buffer, buffer.count) : -1
-            return .init(index: Int(st.index), kind: kind,
+            return .init(index: Int(st.index), kind: kind, trackID: Int(st.id),
+                         spherical: video ? sphericalMetadata(p) : nil,
                          codec: metadataText(avcodec_get_name(p.codec_id)) ?? "unknown",
                          profile: metadataText(avcodec_profile_name(p.codec_id, p.profile)),
                          level: MediaFormat.level(p.level, codec: p.codec_id),
@@ -272,4 +291,40 @@ private func metadataSideData<T>(_ parameters: AVCodecParameters, _ type: AVPack
     guard let side = av_packet_side_data_get(parameters.coded_side_data, parameters.nb_coded_side_data, type),
           side.pointee.size >= MemoryLayout<T>.size, let data = side.pointee.data else { return nil }
     return UnsafeRawPointer(data).loadUnaligned(as: T.self)
+}
+
+private func sphericalMetadata(_ parameters: AVCodecParameters) -> MediaMetadata.Spherical? {
+    guard let sphere = metadataSideData(parameters, AV_PKT_DATA_SPHERICAL, as: AVSphericalMapping.self) else { return nil }
+    let projection: VRProjection
+    var bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+    switch sphere.projection {
+    case AV_SPHERICAL_EQUIRECTANGULAR: projection = .equirectangular360
+    case AV_SPHERICAL_HALF_EQUIRECTANGULAR:
+        projection = .equirectangular180
+        bounds = CGRect(x: 0.25, y: 0, width: 0.5, height: 1)
+    case AV_SPHERICAL_EQUIRECTANGULAR_TILE:
+        guard let tile = VRSource.tiledCoverage(left: sphere.bound_left, right: sphere.bound_right,
+                                                top: sphere.bound_top, bottom: sphere.bound_bottom) else { return nil }
+        (projection, bounds) = tile
+    default: return nil
+    }
+    var layout: VRStereoLayout = .mono
+    var reversed = false
+    if av_packet_side_data_get(parameters.coded_side_data, parameters.nb_coded_side_data, AV_PKT_DATA_STEREO3D) != nil {
+        guard let stereo = metadataSideData(parameters, AV_PKT_DATA_STEREO3D, as: AVStereo3D.self) else { return nil }
+        switch stereo.type {
+        case AV_STEREO3D_2D: break
+        case AV_STEREO3D_SIDEBYSIDE: layout = .sideBySide
+        case AV_STEREO3D_TOPBOTTOM: layout = .topBottom
+        default: return nil
+        }
+        if layout != .mono && (stereo.view == AV_STEREO3D_VIEW_LEFT || stereo.view == AV_STEREO3D_VIEW_RIGHT) { return nil }
+        reversed = layout != .mono && (stereo.flags & AV_STEREO3D_FLAG_INVERT) != 0
+    }
+    let angle = 65_536.0
+    let orientation = VROrientation(yaw: Double(sphere.yaw) / angle, pitch: Double(sphere.pitch) / angle,
+                                    roll: Double(sphere.roll) / angle)
+    guard abs(orientation.yaw) <= 180, abs(orientation.pitch) <= 90, abs(orientation.roll) <= 180 else { return nil }
+    return .init(format: .init(projection: projection, stereoLayout: layout, reversedEyes: reversed),
+                 orientation: orientation, bounds: bounds)
 }

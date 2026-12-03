@@ -36,6 +36,7 @@ public final class FrameCache: @unchecked Sendable {
     private var undecodable = Set<Int>()
     private var budget: Int
     private var used = 0
+    private var seekLandings: [ClosedRange<Int>] = []
     private var focus = 0
     private var backShare = 0.6
     private var keepsForwardFramesReady = false
@@ -106,6 +107,12 @@ public final class FrameCache: @unchecked Sendable {
             evictLocked()
             scheduleMigrationLocked()
         }
+    }
+
+    /// Soft eviction priority for the two paused landing neighborhoods. Both tiers
+    /// still count toward the same budget; only the focus can exceed it on its own.
+    func keepSeekLandings(_ ranges: [ClosedRange<Int>]) {
+        lock.withLock { seekLandings = ranges }
     }
 
     public func frame(_ n: Int) -> DecodedFrame? { lock.withLock { frames[n] } }
@@ -231,6 +238,7 @@ public final class FrameCache: @unchecked Sendable {
             residentRanges = nil
             packDistances.removeAll()
             packingDirty = false
+            seekLandings.removeAll()
             largestDecodedFrameBytes = 0
             undecodable.removeAll()
             used = 0
@@ -243,7 +251,7 @@ public final class FrameCache: @unchecked Sendable {
         lock.withLock {
             guard used + bytes > budget else { return true }
             let victims = (Array(frames.keys) + Array(packed.keys)).filter { k in k != focus && !kept.contains { $0.contains(k) } }
-                .sorted { score($0) > score($1) }
+                .sorted { evictionScore($0) > evictionScore($1) }
             for k in victims {
                 guard used + bytes > budget else { break }
                 removeLocked(k)
@@ -363,11 +371,15 @@ public final class FrameCache: @unchecked Sendable {
 
     private func evictLocked() {
         guard used > budget else { return }
-        let victims = (Array(frames.keys) + Array(packed.keys)).filter { $0 != focus }.sorted { score($0) > score($1) }
+        let victims = (Array(frames.keys) + Array(packed.keys)).filter { $0 != focus }.sorted { evictionScore($0) > evictionScore($1) }
         for k in victims {
             guard used > budget else { break }
             removeLocked(k)
         }
+    }
+
+    private func evictionScore(_ number: Int) -> Double {
+        seekLandings.contains { $0.contains(number) } ? -1 : score(number)
     }
 
     private func score(_ k: Int) -> Double {

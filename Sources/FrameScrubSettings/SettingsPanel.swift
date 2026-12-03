@@ -18,16 +18,19 @@ public struct SettingsPanelContext {
     public var translateKey: (UInt16, Bool) -> String?
     /// The menus' shortcuts for the Key Bindings page, read-only.
     public var menuRows: @MainActor () -> [(input: String, title: String)]
+    public var openFilmstripSettings: @MainActor () -> Void
 
     public init(inputPreferences: InputPreferences, iconChoices: @escaping @MainActor () -> [IconChoice] = { [] },
                 iconChoice: (@MainActor (String) -> IconChoice?)? = nil,
                 translateKey: @escaping (UInt16, Bool) -> String? = { _, _ in nil },
-                menuRows: @escaping @MainActor () -> [(input: String, title: String)] = { [] }) {
+                menuRows: @escaping @MainActor () -> [(input: String, title: String)] = { [] },
+                openFilmstripSettings: @escaping @MainActor () -> Void = {}) {
         self.inputPreferences = inputPreferences
         self.iconChoices = iconChoices
         self.iconChoice = iconChoice
         self.translateKey = translateKey
         self.menuRows = menuRows
+        self.openFilmstripSettings = openFilmstripSettings
     }
 }
 
@@ -66,7 +69,13 @@ public struct SettingsPanelContext {
             gestureModel = GestureTableModel(preferences: context.inputPreferences)
             let model = SettingsModel(store: store)
             self.model = model
-            controller = SettingsWindowController(pages: pages(), model: model, autosaveName: autosaveName,
+            let pages = pages()
+            // The controller builds and retains the restored page during initialization. Resolve a direct
+            // Settings link first so the window only constructs the requested page on its first presentation.
+            if let page, pages.contains(where: { $0.id == page }) {
+                UserDefaults.standard.set(page, forKey: lastPageDefaultsKey)
+            }
+            controller = SettingsWindowController(pages: pages, model: model, autosaveName: autosaveName,
                                                   lastPageDefaultsKey: lastPageDefaultsKey, style: .plain)
             // No tab bar, + or Window menu tab items.
             controller?.window?.tabbingMode = .disallowed
@@ -96,5 +105,9 @@ public struct SettingsPanelContext {
     /// The player switched the wheel mode (SmartShift): the row follows. Nothing before the window was first shown.
     public static func wheelFreeSpinDidChange() {
         store?.wheelFreeSpinDidChange()
+    }
+
+    public static func playbackControlsDidChange() {
+        store?.playbackControlsDidChange()
     }
 }

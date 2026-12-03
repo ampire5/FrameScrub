@@ -59,19 +59,19 @@ struct NavigationJourney {
     }
 
     @MainActor static func drawProgress(in track: NSRect, time: Double, duration: Double,
-                                       origin: Double? = nil, hover: Double? = nil) {
+                                       origin: Double? = nil, hover: Double? = nil, prominent: Bool = false) {
         guard track.width > 0, duration > 0 else { return }
         let target = track.minX + track.width * min(1, max(0, time / duration))
         let radius = track.height / 2
-        NSColor(white: 0.12, alpha: 0.43).setFill()
+        NSColor(white: 0.12, alpha: prominent ? 0.82 : 0.43).setFill()
         NSBezierPath(roundedRect: track.insetBy(dx: -0.5, dy: -0.7),
                      xRadius: radius + 0.5, yRadius: radius + 0.5).fill()
         let shape = NSBezierPath(roundedRect: track, xRadius: radius, yRadius: radius)
         NSGraphicsContext.saveGraphicsState()
         shape.addClip()
-        NSColor(white: 1, alpha: 0.26).setFill()
+        NSColor(white: 1, alpha: prominent ? 0.40 : 0.26).setFill()
         track.fill()
-        NSColor.systemCyan.withAlphaComponent(0.43).setFill()
+        NSColor.systemCyan.withAlphaComponent(prominent ? 0.72 : 0.43).setFill()
         NSRect(x: track.minX, y: track.minY, width: target - track.minX, height: track.height).fill()
         let start = origin.map { track.minX + track.width * min(1, max(0, $0 / duration)) }
         if let start {
@@ -81,7 +81,8 @@ struct NavigationJourney {
         if let hover {
             let x = track.minX + track.width * hover
             if abs(x - target) > 3 {
-                let tick = NSRect(x: x - 0.5, y: track.midY - 2, width: 1, height: 4)
+                let tick = NSRect(x: x - 0.5, y: track.midY - (prominent ? 3 : 2),
+                                  width: 1, height: prominent ? 6 : 4)
                 NSColor(white: 0.08, alpha: 1).setFill()
                 tick.insetBy(dx: -1, dy: -0.5).fill()
                 NSColor.white.setFill()
@@ -93,7 +94,9 @@ struct NavigationJourney {
             NSColor(white: 1, alpha: 0.85).setFill()
             NSRect(x: start - 0.5, y: track.midY - 2, width: 1, height: 4).fill()
         }
-        let dot = NSBezierPath(ovalIn: NSRect(x: target - 2.25, y: track.midY - 2.25, width: 4.5, height: 4.5))
+        let dotRadius: CGFloat = prominent ? 3.5 : 2.25
+        let dot = NSBezierPath(ovalIn: NSRect(x: target - dotRadius, y: track.midY - dotRadius,
+                                              width: dotRadius * 2, height: dotRadius * 2))
         NSColor(white: 0.08, alpha: 1).setStroke()
         dot.lineWidth = 1
         dot.stroke()

@@ -17,6 +17,9 @@ Page Down to scroll and press Esc to close.
 | Input | Action |
 |---|---|
 | Two-finger horizontal swipe (trackpad) | Pause and step frames (faster swipe = bigger steps) |
+| ⌃⌥S | Toggle Mouse Scrub for the current video. Horizontal mouse movement steps frames with the pointer hidden. Esc leaves the mode. |
+| ⌃⌥⇧S | Toggle Mouse Scrub on file open. Settings → Scrolling has the sensitivity and auto-activation switch. |
+| Playback → Mouse Scrub Sensitivity | Pick a multiplier or use Custom to enter an exact value in Settings → Scrolling. |
 | … with Shift (trackpad) | Fast frame scrubbing (×`scrub-fast-multiplier`) |
 | Hold the trackpad click over the video with one finger and swipe sideways with two others | Swipe left for the next video, right for the previous. Reverse direction while holding the click to step back. |
 | Wheel (vertical) | Pause and step frames (`scrub`) |
@@ -110,7 +113,7 @@ modes and Play Marks Only work mirrored.
 | ⌘C | Copy the frame to the clipboard (size follows `save-scale`); in a text field it copies the text |
 | ⇧⌘O | Show the saved frames in Finder (also: click the "Saved: …" message) |
 | F8 | Playlist panel (a click on a row opens that file) |
-| ⌘F | Filter the playlist by name (part of the name, any case); Return opens the first match, Esc clears it. While a filter is on, PgUp / PgDn move through the matches and the title shows `3 / 7 (48)` |
+| ⌘F | Filter the playlist by name (part of the name, any case). In List and Strip, ↑ / ↓ browse matches while the current video keeps playing. Return opens the highlighted result. Esc clears the query and returns focus to the player. The panel shows the match count and a **Clear** button while the filter is active. The title keeps the full playlist position. Previous and Next follow the matches in folders and the original order in page queues. |
 | F9 | Folder order: name → newest first → largest first (also the menu at the top of the playlist; saved as `playlist-sort`) |
 | ⌘⌫ | Move the video to the Trash and open the next one. On a volume without a Trash (most SMB shares) it asks first, then deletes for good |
 | ↩, ⌘↑, double click | Show the video in its folder: Home's Folders on it, the video selected, wherever it was opened from (`show-in-folder`; also File › Show in Folder). ⌘[ / Esc come back to it, and from then on Back goes to that folder |
@@ -133,14 +136,14 @@ modes and Play Marks Only work mirrored.
 | `⌥l` | Segments: lock playback to the segment under the position / unlock (`⇧⌥f` in left-hand) |
 | `Ctrl+j` `Ctrl+k` `Ctrl+l` | Shuttle: back / stop / forward (see the left-hand table) |
 | `s` | Save current frame (the picture flashes faintly, as it does for ⌘C) |
-| `S` | Export the A-B range (a sheet asks which frames and what size; press again or `Esc` to cancel a running export) |
+| `S` | Export A–B frames. If a point is missing, use Set Start or Set End beside the timeline. Review the range, file count, format and destination before exporting. Press `S` again or `Esc` to cancel a running export. |
 | `I` / `O` | Cut marks: mark in / mark out. `I` opens a mark here (or moves the start of the mark you are in or the open one), `O` closes it here (or moves the end of the mark you are in, or of the nearest one to the left). Marks are green on the seek bar, kept with the file's position, and never touch the A-B loop |
 | `{` / `}` | Previous / next mark edge |
 | `k` | Move the start of the mark here to the nearest keyframe, so its clip has no lead-in |
 | `M` / `x` / `X` | Add the A-B loop as a mark / delete the mark here (or the open one) / delete all marks |
 | `P` | Play only the marks: playback jumps over the rest and pauses after the last mark |
 | ⌘Z / ⇧⌘Z | Undo / redo mark changes (also the clearing by ⌘⇧C) |
-| ⌘⇧C | Save the marks as video clips without re-encoding: separate files, joined into one, or everything except the marked (a sheet asks when there are several marks; `clip-mode`, `clip-confirm`). Each clip starts on the keyframe at or before its mark; clips are written one at a time in the background, and the marks are cleared |
+| ⌘⇧C | Save the marks as video clips without re-encoding: separate files, joined into one, or everything except the marked (a sheet asks when there are several marks; `clip-mode`, `clip-confirm`). In the sheet, click a mode or use 1–3 or ↑/↓ to select it. Save or Return writes the clips. The sheet updates as soon as indexing finishes. Each clip starts on the keyframe at or before its mark; clips are written one at a time in the background, and the marks are cleared |
 | `f` | Full screen |
 | `v` | Vibrance on / off for this file: livelier dull colours, saturated colours and skin tones nearly untouched (also Playback > Colour; strength `vibrance`; see [Colour memory](#colour-memory)) |
 | `c` | Auto colour (tone curve, shadows and highlights, vibrance; strength and parts in `auto-color-strength` / `auto-color-filters`): analysed again after every scene cut and applied only to scenes it changes by at least `auto-color-threshold`; again to turn it off (press twice to recompute). Remembered for this file (see [Colour memory](#colour-memory)). SDR only |
@@ -168,6 +171,9 @@ Actions: `scrub`, `scrub fast`, `scrub invert`, `seek N [exact|keyframes]`, `add
 `multiply speed N`, `step-speed up/down`, `playlist-prev`, `playlist-next`, `ignore`. Example: `TRACKPAD_UP seek 5` /
 `TRACKPAD_DOWN seek -5` makes vertical swipes seek instead of changing volume. A regular wheel fires a command once
 per notch.
+In Settings › Mouse & Trackpad, the profile shows the current Back and Forward press actions, including
+custom bindings. Select Zoom in a gesture’s action menu to restore continuous pinch zoom or set a
+scroll zoom step in stops (one stop doubles the scale).
 
 `MBTN_RIGHT+` holds the right mouse button: by default `MBTN_RIGHT+WHEEL_…` and `MBTN_RIGHT+TRACKPAD_…` are
 `scrub fast`. The middle button is `MBTN_MID`: by default a click is `cycle fullscreen` (`MBTN_LEFT_DBL` is `show-in-folder`), and the
@@ -324,14 +330,17 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
 - A file that cannot be opened leaves its reason on screen (missing, no permission, network drive not responding,
   read error, not a video or damaged, no video track) with the technical message underneath; Return tries again
   (handy once a sleeping NAS wakes up), PgUp / PgDn go on to the neighbours.
-- The pointer hides when it rests on the video for 1.5 s (with the playback controls), on a key press and while scrubbing;
-  moving the mouse brings it back. The seek bar stays while the pointer rests on it.
+- Moving the pointer shows the playback controls. They stay visible on pause in a window and hide during playback
+  when the pointer leaves them. Fullscreen also hides them on pause. Press Tab on the video to show and focus the
+  controls, then use Tab or Shift-Tab to navigate and Escape to return focus to the video. To keep the controls up
+  in either mode, choose **View → Always Show Playback Controls**.
 - The seek bar shows cut marks in green, with the lead-in each clip gets from the keyframe before its mark in a
   fainter green, and an open mark from its start to the playhead.
-- The film's three-icon capsule (also in the context menu) selects Whole File Lens, Segment, or Whole File.
-  Whole File Lens keeps one fixed set of samples across the file: a compact magnified region follows the playhead,
-  leaving distant geometry and pictures untouched. Whole File uses the same samples without magnification.
-  Segment keeps samples on an absolute time grid: the pictures move continuously through a fixed central lens,
+- The filmstrip's icons select **Playhead Focus**, **Fixed Intervals**, or **Full Duration**. Hover an icon to see its name.
+  In a narrow window, **Timeline** opens a menu with the same modes, Filmstrip Settings and Pin Filmstrip.
+  Playhead Focus keeps one fixed set of samples across the file: a compact magnified region follows the playhead,
+  leaving distant geometry and pictures untouched. Full Duration uses the same samples without magnification.
+  Fixed Intervals keeps samples on an absolute time grid: the pictures move continuously through a fixed central lens,
   and only newly entering samples need images. Playback never changes an existing cell's sampled time.
   The view choice is remembered and does not seek or pause. The overview remains a direct whole-file seek control.
   Dragging captures the input projection while the displayed film continues through its lens; release causes no
@@ -339,7 +348,7 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   The overview follows `seek-mode`; clicking a film cell selects its displayed time precisely. Small pointer jitter
   remains a click; dragging starts after 6 pt. Scrolling the overview steps the hover preview's keyframes.
   A film click seeks immediately while the presentation coasts for 80–160 ms at the default setting.
-  In paused Whole File Lens, the playhead moves to the clicked frame within the existing view.
+  In paused Playhead Focus, the playhead moves to the clicked frame within the existing view.
   The lens follows the playhead again as playback resumes or the position changes through another control.
   Uncheck Inertial Filmstrip Motion in the Filmstrip sliders panel or context menu to turn it off.
   macOS Reduce Motion also skips the effect.
@@ -351,7 +360,7 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   Drag a green handle at the bottom of the filmstrip to move that edit boundary. The video follows the
   edited frame, and an Original inset appears when the starting frame is cached. Release to commit one undo
   step, or press Esc to restore the original boundary.
-  Slow dragging gives finer control, including in Whole File view, and briefly catches on nearby editing marks.
+  Slow dragging gives finer control, including in Full Duration view, and briefly catches on nearby editing marks.
   Keep dragging to pass the mark, or reverse to leave it immediately. Hold Option while dragging for direct
   movement without the precision curve or mark catch.
   Enable Show Frames During Filmstrip Seeks in the Filmstrip sliders panel to preview a paused jump when the
@@ -364,23 +373,26 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   Clicking again, dragging, or issuing an editing command ends the preview.
   Thumbnails keep the picture's proportions, rotation and current aspect/crop. Hovering highlights a cell and
   enlarges its cached picture over the film without changing its height or reading the file again.
+  With VoiceOver on, playback controls stay visible. The timeline slider reports the current position
+  and accepts adjustments in seconds on both regular videos and virtual cuts.
   The sliders button beside the three view icons opens a live dropdown directly from the film; Right-click ›
-  Time Lens… opens the same retained panel. Filmstrip height (36–96 pt, default 48 pt) resizes the strip live and
+  Filmstrip Settings… opens the same panel. Filmstrip height (36–96 pt, default 48 pt) resizes the strip live and
   is remembered; hiding and pinning remain separate controls. Magnification (1–3.8×), lens area (8–75%) and outside density (0.5–8×)
   are independent. Magnification/area change only geometry, reusing the existing images and sample times.
   Thumbnail crop (0–100%) blends between full-picture fit and horizontal centre crop without changing density.
-  Seconds per thumbnail (0.1–30 s) applies only to Segment. Lens controls are inactive in the unmagnified Whole File
+  Seconds per thumbnail (0.1–30 s) applies only to Fixed Intervals. Lens controls are inactive in the unmagnified Full Duration
   view. Reset restores height 48 pt, magnification/density 2.75×, area 30%, crop 70%, step 1 s.
   Values are remembered; changing them does not seek. Option-scroll adjusts outside density in whole-file modes,
-  or the time step in Segment. Missing pictures can fill while the dropdown stays open; gestures/foreground still win.
+  or the time step in Fixed Intervals. Missing pictures can fill while the dropdown stays open; gestures/foreground still win.
   Hover always shows the complete picture. Zero crop keeps full-picture cells.
   Enlarged hover pictures stay clear of the playback/view controls; edge previews reduce their footprint when
   necessary. Transport and view buttons stay above pictures and receive clicks first. Moving directly into a
   capsule dismisses the hover and keeps the film revealed, without leaving and re-entering the timeline.
   Narrow cells omit timestamps when they would overlap; hover retains the full timestamp.
 - Moving the pointer shows the progress bar and a compact playback capsule with Play/Pause, ±10 seconds, mute,
-  volume, explicit playback rates and full screen. Playback chrome hides after 1.5 s without movement away from
-  its active controls. An enabled filmstrip opens on entering its lower reveal zone, folds 0.15 s after leaving
+  volume, explicit playback rates and full screen. Controls stay visible while paused in a window. During playback
+  and in full screen they follow the pointer and hide away from their active controls. Tab focuses the controls and
+  keeps them visible until focus returns to the video. An enabled filmstrip opens on entering its lower reveal zone, folds 0.15 s after leaving
   (including releasing a drag outside), and stays when pinned. Its empty space collapses with it.
   View › Show/Fold Filmstrip (⌘L) opens or folds it. When opened with the pointer outside, it stays open until
   the pointer enters and leaves the reveal zone or you fold it by command. View › Pin Filmstrip (⇧⌘L) remembers the full strip.
@@ -389,7 +401,7 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   The full strip takes precedence while open and folding it restores the mini strip if pinned.
   The same actions are in its context menu. Folding by command suppresses immediate re-opening until the pointer
   leaves the zone. Pinning the film does not force the playback chrome to remain visible.
-- **Settings → Speed & Seeking → Show a brief filmstrip while navigating** is on by default. It shows the first
+- **Settings → Speed & Seeking → Auto-Show Mini Filmstrip** is on by default. It shows the first
   origin and latest landing of a series of jumps or scrubs on a whole-file scale, with nearby cached pictures when
   available. The center tile marks the landing. Width and height can be set independently in the same settings section.
   The pin button opens and pins the full filmstrip. An open filmstrip shows the two marks on its own track.
@@ -398,8 +410,8 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   Sample steps animate the film geometry for 180 ms at the default setting, reuse cached pictures and stop
   at the visible sample ends. Starting a film scroll or drag pauses playback and enables scrub filling.
   Option-scroll changes this view's outside density or step.
-  Right-click the timeline for thumbnail sizes, Hide Filmstrip and Always Show Playback Controls. Existing editing
-  commands and the mouse's viewing/editing profiles remain available; this stage adds no editing toolbar.
+  Right-click the timeline for thumbnail sizes and Hide Filmstrip. Always Show Playback Controls is also available
+  in View and in Settings › Speed & Seeking. Editing commands and the mouse's viewing/editing profiles remain available.
 - Film thumbnails load through one utility decoder while the film is revealed and visible, during playback too.
   Ready images are shared with hover previews; matching keyframes already in the playback cache are converted
   to thumbnails off the main thread before requesting another decode. Ready samples fill first, then missing
@@ -569,7 +581,7 @@ Tour, C1 and C2 act on a press** and are never held for a combination.
 | Tour | Save frame | |
 | C1 | Set A-B point | Copy frame |
 | C2 | Back to before the last seek | |
-| Tall | — | Export the A-B range |
+| Tall | — | Export A–B frames |
 | Short | — | Speed 1× |
 | Top | — | Full screen |
 | Tall + Short | Reveal saved frames | |
@@ -593,6 +605,8 @@ scrub-fast-multiplier=10        # 1…100: fast scrubbing (Shift, or Shift+⌥+w
 scrub-accel=yes                 # no: no acceleration — one frame per wheel notch / scrub-px-per-frame, however fast
 scrub-trackpad-momentum=no     # yes: let a horizontal two-finger scrub over the video continue after release
 scrub-trackpad-momentum-distance=1  # 0.5…2: distance multiplier after release
+mouse-scrub-auto=no             # yes: enable Mouse Scrub when opening a video
+mouse-scrub-sensitivity=0.25    # 0.05…10: multiplier on raw horizontal mouse movement before scrub acceleration
 wheel-precision=no              # yes: Logitech mice get free spin and Precision Scroll (or the ratchet, by SmartShift) in the player
 wheel-precision-mode=frames     # frames | fps — Precision Scroll scrubs wheel-precision-frames a notch, or wheel-precision-time of video
 wheel-precision-frames=6        # 0.5…6: frames a notch of Precision Scroll moves a plain scrub (6 = a frame per wheel event)
@@ -730,6 +744,60 @@ key-layout=classic              # classic (the original mpv-style keys) | left-h
 app-icon=horse                  # Dock icon while running: horse, or a picture of yours: ~/.config/framescrub/icons/<name>.png (or .icns), or a path
 ```
 
+On the “Couldn’t open video” screen, Return or keypad Enter activates the highlighted button.
+For a damaged file or a missing video track, this opens the file chooser. For a disconnected drive or a missing file, it retries the same source.
+
+### VR playback on a standard display
+
+**View → VR** selects the video format and presents a single perspective view. FrameScrub supports
+180° and 360° equirectangular mono, side-by-side and top-and-bottom video, including reversed eye
+order. Google VR180 camera video uses its embedded meshes and can stabilize the picture using its
+camera-motion track in MP4/MOV with ordinary sample tables. Fragmented camera-motion tracks use
+the camera-relative view. **Auto** uses the selected track's projection and panorama crop, including older MP4
+files whose 180° coverage is recorded as a crop. Without supported metadata,
+it also recognizes filenames with explicit coverage and packing, such as `clip_VR180_8K_SBS.mp4`
+and `clip_360_TB.mp4`. Choose **180°** or **360°** and set **Stereo Layout** for other equirectangular
+sources. **Ordinary View (2D)** shows the packed picture. The **VR** button in the playback controls
+opens the same menu. In VR, a wide transport also shows direct **180°** and **360°** buttons, Reset View and
+Switch Eye for stereo. In narrower windows the menu keeps those actions reachable.
+
+Drag the picture to look around. Hold ⇧ and drag up or down to raise or lower the viewer while keeping the same
+viewing direction and zoom. **VR → Viewer Height** shows the offset relative to the estimated recording height.
+At **−50%** the viewpoint is halfway down to the assumed ground plane. Use **Reset Height** to return to the
+recorded view at **0%**. The adjustment assumes a level floor below the world horizon and a distant background above it.
+Hold ⌥ and drag horizontally to tilt the horizon. **Level Horizon**
+removes the tilt while keeping the viewing direction and zoom. Pinch, ⌘+scroll, right-button drag,
+and ⌘= / ⌘− change the field of view around the center. Press ⌘0 to reset the viewing direction, tilt,
+height and zoom. Scrub, step and seek while looking in the same direction. Choose either eye for stereo sources.
+FrameScrub restores the format, viewing angle and height
+when you resume a file, library scene or web item with a stable identity. A direct stream can restore
+its view while the same player window is open. Each gallery item without a stable ID starts with its own view.
+In a virtual cut, returning to a source restores that source's view.
+
+| Default key | VR command in `input.conf` |
+|---|---|
+| ⌃⌘0 | Auto detection (`vr-auto`) |
+| ⌃⌘1 | 180° projection (`vr-180`) |
+| ⌃⌘2 | 360° projection (`vr-360`) |
+| ⌃⌘3 | Ordinary view (`vr-ordinary`) |
+| ⌃⌘4 | Switch eye (`vr-next-eye`) |
+| ⌃⌘5 | Toggle camera stabilization (`vr-stabilization`) |
+| ⌃⌘6 | Level horizon (`vr-level-view`) |
+| ⌃⌘7 / ⌃⌘8 | Raise / lower the viewer by 5 percentage points (`vr-shift-up`, `vr-shift-down`) |
+| ⌃⌘[ / ⌃⌘] | Tilt left / right by 5° (`vr-tilt-left`, `vr-tilt-right`) |
+
+These keys can be changed in **Settings → Key Bindings**. The VR menu displays the effective bindings.
+The vertical field of view starts at 60° and can go from 20° to 140°. VR uses the same **Scaling on screen**
+setting as 2D. **Automatic** and **MetalFX** can use MetalFX for enlargement. For reduction, all quality
+modes sample the perspective at higher resolution within the render budget, then use Lanczos to smooth
+fine detail and diagonals. **Bilinear** projects directly at the display size.
+
+The timeline hover picture follows the current direction, while the filmstrip faces forward.
+**Save Frame** and **Copy Frame** use the current view. **Export A–B Frames** takes one view at
+confirmation, then uses it throughout the range. At `1×`, the saved view has the same backing-pixel
+dimensions as the visible video. Choose **Source Picture** in the range dialog to export the packed
+source. Sharpness, blur and duplicate filters assess the picture selected for export.
+
 ### Video pages, galleries, and streams
 
 Use **File › Open URL…** for a video page, gallery, or direct HTTP(S) media
@@ -816,9 +884,13 @@ Seeking stays quick on high-bitrate files from network volumes (SMB/NFS/AFP):
   reader divides the same bandwidth, so playback gets what the others leave. In this mode: only the playing reader reads
   ahead, and ~40 s of video instead of 3 s (the read cache is at least 512 MiB), which rides out the seconds-long stalls
   shares have; the seek-bar preview, the black-bar sampler and the backward decoder read only the blocks they need; the preview
-  starts the first hover thumbnail immediately, then limits uncached hover reads to one per 250 ms. A paused,
-  folded filmstrip prepares one thumbnail at a time and stops speculative reads for that batch if a miss takes
-  250 ms or longer. Black bars are looked for on 4 keyframes (not 10), 20 s after the file opened. While paused,
+  starts the first hover thumbnail immediately. Further cold previews start at most once per 250 ms by default.
+  On mounted network volumes, automatic mode measures ordinary 2 MiB reads as you use the player. Responsive
+  sequential reads and seeks with headroom for the current video shorten hover and visible filmstrip intervals
+  to 125 or 62.5 ms. Recent opens on the same mount share these measurements. A slow read or foreground demand
+  can restore the longer interval. Forced gentle mode and HTTP use 250 ms. Before you hover, the folded
+  filmstrip prepares one screenful of thumbnails for a mounted file, including during playback. It waits for
+  foreground frames and gives playback a 250 ms break after a thumbnail takes at least 250 ms. Black bars are looked for on 4 keyframes (not 10), 20 s after the file opened. While paused,
   FrameScrub keeps 8 s of decoded frames above the playhead and 3 s below (not what the whole `cache-size` holds), so
   the file is not read for frames nobody asked for. `FRAMESCRUB_READ_TRACE=<file>` logs every read of the file by reader.
 - With a key held, the picture follows the seeks with the frames that are ready on the way; the backward

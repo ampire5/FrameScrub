@@ -23,11 +23,26 @@ import HomeScreenModel
         view?.location == .source(Self.everythingID) && everythingPage.containsKeyboardFocus
     }
 
+    var preparingRecent = false
+    private(set) var preparedBrowser: HomeBrowserView?
+
+    func initialToolbarSource(for browser: HomeBrowserView) -> String? {
+        guard preparingRecent else { return nil }
+        preparedBrowser = browser
+        return HomeRecent.source
+    }
+
+    func takePreparedBrowser() -> HomeBrowserView? {
+        defer { preparedBrowser = nil }
+        return preparedBrowser
+    }
+
     weak var view: HomeBrowserView?
     var catalogs: [String: PluginCatalogSource] = [:]
     var onCut: ((PluginCatalogSource, String, Bool) -> Void)?
     var onCatalogNavigation: (() -> Void)?
     var onSidebarChange: (() -> Void)?
+    var onRecentEmpty: ((Bool) -> Void)?
     var filesInUse: (() -> [URL])?
     private var changingFiles = false
 
@@ -613,6 +628,7 @@ import HomeScreenModel
         default: return
         }
         active.continuation.yield(BrowserListing(entries: entries, complete: true))
+        if active.location == .source(HomeRecent.source) { onRecentEmpty?(entries.isEmpty) }
     }
 
     private func pictureFailed(_ url: URL, _ failure: RecentThumbnailer.Failure) {
@@ -809,8 +825,7 @@ import HomeScreenModel
         }
         return source == HomeRecent.stash
             ? HomeSourceInfo(title: "Stash", page: stashPage())
-            : HomeSourceInfo(title: "Recent", sortKeys: [.date, .name], groupsByDate: true, noun: "video",
-                             emptyHint: "Drop a video here or choose File → Open (⌘O).")
+            : HomeSourceInfo(title: "Recent", sortKeys: [.date, .name], groupsByDate: true, noun: "video")
     }
 
     // MARK: Favorites and sidebar
@@ -971,7 +986,9 @@ import HomeScreenModel
         let store = factsStore
         return AsyncThrowingStream { continuation in
             let id = self.keepListing(continuation, at: .source(HomeRecent.source))
-            continuation.yield(BrowserListing(entries: first.filter { !self.unreadable.contains($0) }, complete: true))
+            let entries = first.filter { !unreadable.contains($0) }
+            continuation.yield(BrowserListing(entries: entries, complete: true))
+            onRecentEmpty?(entries.isEmpty)
             let task = Task { @MainActor [weak self] in
                 let loaded = await Task.detached(priority: .utility) {
                     let resume = ResumeStore()

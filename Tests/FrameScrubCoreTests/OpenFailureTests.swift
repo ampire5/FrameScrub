@@ -63,6 +63,12 @@ import CFFmpeg
         }
     }
 
+    @Test func streamReasonKeepsRecoveryKind() {
+        let failure = OpenFailure(kind: .noVideo, reason: "No playable stream", detail: "")
+        #expect(failure.kind == .noVideo)
+        #expect(failure.reason == "No playable stream")
+    }
+
     @Test func ownReasonIsShown() {
         let failure = OpenFailure(reason: #"No share for S:\Media\a.mp4"#, detail: "Mount the share")
         #expect(failure.reason == #"No share for S:\Media\a.mp4"#)

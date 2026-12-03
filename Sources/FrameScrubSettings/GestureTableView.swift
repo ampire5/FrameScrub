@@ -5,9 +5,9 @@ import SwiftUI
 struct GestureTableView: View {
     @ObservedObject var model: GestureTableModel
 
-    private enum Kind: String, CaseIterable, Identifiable {
-        case scrub = "Scrub frames", scrubFast = "Scrub frames fast", seek = "Seek (seconds)", volume = "Volume",
-             speed = "Speed (factor)", speedStep = "Speed (step)", playlist = "Previous / next video", ignore = "Nothing", zoom = "Zoom (not available yet)"
+    enum Kind: String, CaseIterable, Identifiable {
+        case scrub = "Scrub frames", scrubFast = "Scrub frames fast", seek = "Seek", volume = "Volume",
+             speed = "Speed (factor)", speedStep = "Speed (step)", playlist = "Previous / next video", ignore = "Nothing", zoom = "Zoom"
         var id: String { rawValue }
     }
 
@@ -25,7 +25,7 @@ struct GestureTableView: View {
         }
     }
 
-    private static func action(for kind: Kind, keeping old: GestureActionKind) -> GestureActionKind {
+    static func action(for kind: Kind, device: GestureDevice, keeping old: GestureActionKind) -> GestureActionKind {
         switch kind {
         case .scrub: return .scrub
         case .scrubFast: return .scrubFast
@@ -35,14 +35,19 @@ struct GestureTableView: View {
         case .speedStep: return .speedStep
         case .playlist: return .playlist
         case .ignore: return .ignore
-        case .zoom: return old
+        case .zoom:
+            if case .zoom = old { return old }
+            return device == .pinch ? .zoomContinuous : .zoom(0.25)
         }
     }
 
-    private static func parameter(of action: GestureActionKind) -> Double? {
+    static func parameter(of action: GestureActionKind) -> (value: Double, unit: String, spokenUnit: String)? {
         switch action {
-        case let .seek(v, _), let .volume(v), let .speed(v): return v
-        default: return nil
+        case let .seek(value, _): (value, "s", "seconds")
+        case let .volume(value): (value, "%", "percentage points")
+        case let .speed(value): (value, "×", "multiplier")
+        case let .zoom(value): (value, "stops", "stops")
+        default: nil
         }
     }
 
@@ -51,6 +56,7 @@ struct GestureTableView: View {
         case let .seek(_, precision): return .seek(max(0.001, value), precision)
         case .volume: return .volume(max(0.1, value))
         case .speed: return .speed(max(1.001, value))
+        case .zoom: return .zoom(max(0.001, value))
         default: return action
         }
     }
@@ -69,6 +75,21 @@ struct GestureTableView: View {
         let axis = row.device == .pinch ? "" : (row.axis == .horizontal ? " ←→" : " ↑↓")
         let held = row.modifiers.contains(.rightButton) ? "RMB + " : ""    // the right mouse button is held
         return held + parts.joined() + (parts.isEmpty ? "" : " ") + device + axis
+    }
+
+    static func spokenTitle(of row: GestureBinding) -> String {
+        let modifiers: [(Modifiers, String)] = [
+            (.rightButton, "Right mouse button"), (.ctrl, "Control"), (.alt, "Option"),
+            (.shift, "Shift"), (.meta, "Command"),
+        ]
+        var parts = modifiers.compactMap { row.modifiers.contains($0.0) ? $0.1 : nil }
+        switch row.device {
+        case .trackpad, .wheel:
+            parts.append(row.device == .wheel ? "Mouse wheel" : "Trackpad")
+            parts.append(row.axis == .horizontal ? "horizontal" : "vertical")
+        case .pinch: parts.append("Pinch")
+        }
+        return parts.joined(separator: " ")
     }
 
     var body: some View {
@@ -92,8 +113,10 @@ struct GestureTableView: View {
                         }
                     }
                 }.frame(width: 130)
+                .accessibilityLabel("Add gesture binding")
                 Spacer()
                 Button("Reset to defaults") { model.reset() }
+                    .accessibilityLabel("Reset gesture bindings to defaults")
             }
             if let message = model.errorMessage { Text(message).foregroundColor(.red).font(.callout) }
         }.padding(12)
@@ -105,32 +128,39 @@ struct GestureTableView: View {
     }
 
     private func rowView(_ row: GestureBinding) -> some View {
-        let isZoom = Self.kind(of: row.action) == .zoom
-        // Width: 150 + 180 + 56 + Invert ~65 + 3 gaps x 6 = ~469, inside the card's content width.
+        let gesture = Self.spokenTitle(of: row)
+        let action = Self.actionTitle(of: row.action)
         return HStack(spacing: 6) {
             Text(Self.title(of: row)).lineLimit(1).truncationMode(.tail).help(Self.title(of: row))
-                .frame(width: 150, alignment: .leading)
+                .frame(width: 145, alignment: .leading)
+                .accessibilityHidden(true)
             Picker("", selection: Binding(get: { Self.kind(of: row.action) }, set: { kind in
                 var new = current(of: row)
-                new.action = Self.action(for: kind, keeping: new.action)
+                new.action = Self.action(for: kind, device: row.device, keeping: new.action)
                 model.update(current(of: row), new)
             })) {
-                // Zoom is listed only on rows that already have it; it cannot be chosen.
-                ForEach(Kind.allCases.filter { $0 != .zoom || isZoom }) { Text($0.rawValue).tag($0) }
-            }.labelsHidden().frame(width: 180)
+                ForEach(Kind.allCases) { Text($0.rawValue).tag($0) }
+            }.labelsHidden().frame(width: 160)
+                .accessibilityLabel("\(gesture) action")
             // Fixed columns, empty where a row has no such setting, so the Invert boxes line up.
             Group {
-                if let value = Self.parameter(of: row.action) {
-                    TextField("", value: Binding(get: { value }, set: { number in
-                        var new = current(of: row)
-                        new.action = Self.with(parameter: number, new.action)
-                        model.update(current(of: row), new)
-                    }), formatter: Self.numberFormatter).textFieldStyle(.roundedBorder)
+                if let parameter = Self.parameter(of: row.action) {
+                    HStack(spacing: 3) {
+                        TextField("", value: Binding(get: { parameter.value }, set: { number in
+                            var new = current(of: row)
+                            new.action = Self.with(parameter: number, new.action)
+                            model.update(current(of: row), new)
+                        }), formatter: Self.numberFormatter)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("\(gesture), \(action), \(parameter.spokenUnit)")
+                        Text(parameter.unit).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize().accessibilityHidden(true)
+                    }
                 } else {
                     Color.clear
                 }
             }
-            .frame(width: 56, height: 20)
+            .frame(width: 78, height: 20)
             if row.action != .ignore && row.action != .zoomContinuous {
                 Toggle("Invert", isOn: Binding(get: { row.invert }, set: { value in
                     var new = current(of: row)
@@ -138,6 +168,7 @@ struct GestureTableView: View {
                     model.update(current(of: row), new)
                 }))
                 .toggleStyle(.checkbox)
+                .accessibilityLabel("Invert \(gesture), \(action)")
             }
         }
     }
@@ -154,7 +185,9 @@ struct GestureTableView: View {
     private func modifierItem(_ device: GestureDevice, _ axis: GestureAxis, _ modifiers: Modifiers, _ title: String) -> some View {
         let new = GestureBinding(device: device, axis: axis, modifiers: modifiers, action: .ignore)
         let exists = model.rows.contains { $0.sameGesture(as: new) }
-        return Button(title) { if !exists { model.add(new) } }.disabled(exists)
+        return Button(title) { if !exists { model.add(new) } }
+            .disabled(exists)
+            .accessibilityLabel("Add \(Self.spokenTitle(of: new)) binding")
     }
 }
 

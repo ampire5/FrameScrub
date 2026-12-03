@@ -76,6 +76,32 @@ final class HapticLog {
         #expect(store.entry(for: video)?.position == 0)
     }
 
+    @Test func upcomingCutResumeUsesThePreparedSourceIdentity() throws {
+        let store = temporaryStore()
+        let player = PlayerCore(config: Config(), enableAudio: false, resumeStore: store)
+        let video = Fixtures.url(Fixtures.anamorphic)
+        let prepared = try player.preparation(for: video)()
+        defer { prepared.discard() }
+        let localKey = try #require(ResumeStore.key(for: video, size: prepared.readCache?.fileSize))
+        let localView = VRResumeState(mode: .manual(.init(projection: .equirectangular180)))
+        store.setVR(localView, forKey: localKey)
+        #expect(player.vrResume(for: prepared) == localView)
+        let page = try #require(URL(string: "https://example.test/gallery"))
+        let itemKey = ResumeStore.webKey(page: page, itemID: "second")
+        let resolved = PreparedOpen(url: page, policy: .local, readCache: prepared.readCache, source: prepared.source,
+                                    identity: nil, isResolvedPage: true, isWebStream: true, webResumeKey: itemKey)
+        let webView = VRResumeState(mode: .ordinary)
+        store.setVR(webView, forKey: itemKey)
+        #expect(player.vrResume(for: resolved) == webView)
+        #expect(player.vrResume == nil)
+        let libraryKey = "library|example|scene"
+        let libraryView = VRResumeState(mode: .automatic, eye: .right)
+        player.storeVRResume(libraryView, libraryKey: libraryKey)
+        #expect(player.vrResume(for: prepared, libraryKey: libraryKey) == libraryView)
+        #expect(player.vrResume(for: resolved, libraryKey: libraryKey) == libraryView)
+        #expect(player.vrResume(for: prepared) == localView)
+    }
+
     @Test func preparationWithoutDisplayDoesNotRecordViewing() async throws {
         let store = temporaryStore()
         var config = Config()
@@ -106,7 +132,7 @@ final class HapticLog {
         let format = ResolvedVideo.Format(id: "high", width: 1920, height: 1080, fps: 30,
                                           codec: "avc1", videoBitrateKbps: 2500)
 
-        func open(itemID: String, mediaURL: URL, landingTime: Double? = nil) async throws {
+        func open(itemID: String?, mediaURL: URL, landingTime: Double? = nil) async throws {
             let resolved = ResolvedVideo(title: "Video", video: .init(url: mediaURL, headers: [:]), audio: nil,
                                          itemID: itemID, selectedFormat: format)
             let prepare = player.preparation(for: page, resolved: resolved)
@@ -116,6 +142,8 @@ final class HapticLog {
         }
 
         try await open(itemID: "first", mediaURL: server.url)
+        let view = VRResumeState(mode: .manual(.init(projection: .equirectangular360)), viewpoint: .init(yaw: 35))
+        player.storeVRResume(view)
         #expect(player.stats?.resolvedWebTitle == "Video")
         #expect(player.statsText.contains("high · avc1 · 1920 × 1080 · 30 fps · 2.5 Mbit/s"))
         player.seek(toFrame: 45)
@@ -133,16 +161,26 @@ final class HapticLog {
         second.query = "token=second"
         let secondURL = try #require(second.url)
         try await open(itemID: "different", mediaURL: secondURL)
+        #expect(player.vrResume == nil)
         #expect(player.position == 0)
         #expect(player.marks.isEmpty)
 
         try await open(itemID: "first", mediaURL: secondURL)
+        #expect(player.vrResume == view)
         #expect(player.position == 590)
         #expect(player.marks.segments == [CutSegment(start: 45, end: 90)])
 
         try await open(itemID: "first", mediaURL: secondURL, landingTime: 5)
         #expect(player.position == 150)
         #expect(player.marks.segments == [CutSegment(start: 45, end: 90)])
+
+        try await open(itemID: nil, mediaURL: server.url)
+        player.storeVRResume(view)
+        try await open(itemID: nil, mediaURL: secondURL)
+        #expect(player.vrResume == nil)
+        player.close()
+        await player.flushUserState()
+        #expect(store.entry(forKey: ResumeStore.webKey(page: page, itemID: "")) == nil)
     }
 
     @Test func webPlaybackReportsTerminalRangeFailureOnce() async throws {
@@ -446,6 +484,82 @@ final class HapticLog {
         player.perform(.copyFrame)
         #expect(await eventually { delegate.copied.count == 1 })
         #expect(delegate.copied[0].frame == 590)
+    }
+
+    @Test func pendingVRSaveAndCopyKeepTheirOwnCommandTimeFraming() async throws {
+        let (player, delegate, _) = try makePlayer(configure: { $0.autoplay = false })
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true && player.displayedFrame == 0 })
+        let first = try #require(delegate.frames.last)
+        let source = VRSource(format: .init(projection: .equirectangular360))
+        let priorView = VRViewSnapshot(source: source, pixelSize: CGSize(width: 80, height: 40))
+        var view = VRViewSnapshot(source: source, viewpoint: .init(yaw: 24, pitch: 10, verticalFOV: 50),
+                                  pixelSize: CGSize(width: 150, height: 96),
+                                  cameraOrientation: SIMD4(0, 0.38268343, 0, 0.9238795))
+        player.capturePresentedFrame = { .frame(first, priorView) }
+        player.captureVRView = { _ in view }
+        player.seek(toFrame: 590)
+        player.perform(.screenshot)
+        view.pixelSize = CGSize(width: 216, height: 144)
+        let copiedView = view
+        player.perform(.copyFrame)
+        view.viewpoint = .init(yaw: -30)
+        view.cameraOrientation = nil
+        player.captureVRView = nil
+        #expect(await eventually { player.lastSavedURL != nil && delegate.copied.count == 1 })
+        let saved = try #require(player.lastSavedURL)
+        #expect(imageProperties(saved)[kCGImagePropertyPixelWidth] as? Int == 150)
+        let copied = try #require(delegate.copied.first)
+        #expect(copied.frame == 590)
+        let image = try #require(CGImageSourceCreateWithData(copied.data as CFData, nil)
+            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        #expect(image.width == 216 && image.height == 144)
+        let delivered = try #require(delegate.frames.last { $0.number == 590 })
+        let expected = try FrameImageRenderer().pngData(delivered, rotationClockwise: 0, view: copiedView).data
+        #expect(copied.data == expected)
+    }
+
+    @Test func playingVRSaveAndCopyUseTheLastPresentedPictureAndItsCompleteView() async throws {
+        let (player, delegate, _) = try makePlayer(configure: { $0.autoplay = false; $0.frameFormat = .png })
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true && player.displayedFrame == 0 })
+        let first = try #require(delegate.frames.last)
+        player.seek(toFrame: 5)
+        #expect(await eventually { player.displayedFrame == 5 })
+        let next = try #require(delegate.frames.last)
+        let source = VRSource(format: .init(projection: .equirectangular360, stereoLayout: .sideBySide))
+        let firstView = VRViewSnapshot(source: source, viewpoint: .init(yaw: 24, pitch: -15, verticalFOV: 50), eye: .right,
+                                       pixelSize: CGSize(width: 150, height: 96),
+                                       cameraOrientation: SIMD4(0, 0.38268343, 0, 0.9238795))
+        let nextView = VRViewSnapshot(source: source, viewpoint: .init(yaw: -34, pitch: 22, verticalFOV: 44),
+                                      pixelSize: CGSize(width: 216, height: 144),
+                                      cameraOrientation: SIMD4(0, -0.258819, 0, 0.9659258))
+        var presented = PlayerCore.PresentedCapture.frame(first, firstView)
+        player.capturePresentedFrame = { presented }
+        player.captureVRView = { _ in nextView }
+        player.play()
+        player.perform(.screenshot)
+        player.perform(.copyFrame)
+        presented = .frame(next, nextView)
+        player.perform(.screenshot)
+        player.perform(.copyFrame)
+        player.capturePresentedFrame = nil
+        player.captureVRView = nil
+        player.pause()
+
+        try #require(await eventually { player.savedCount == 2 && delegate.copied.count == 2 })
+        let renderer = FrameImageRenderer()
+        for (frame, view) in [(first, firstView), (next, nextView)] {
+            let expected = try renderer.pngData(frame, rotationClockwise: 0, view: view).data
+            #expect(delegate.copied.first { $0.frame == frame.number }?.data == expected)
+        }
+        let folder = try #require(player.lastSavedURL?.deletingLastPathComponent())
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        for (frame, view) in [(first, firstView), (next, nextView)] {
+            let frameSuffix = String(format: "_f%06d_", frame.number)
+            let saved = try #require(files.first { $0.lastPathComponent.contains(frameSuffix) })
+            #expect(imageProperties(saved)[kCGImagePropertyPixelWidth] as? Int == Int(view.pixelSize.width))
+        }
     }
 
     @Test func movingOnCancelsAPendingCopy() async throws {

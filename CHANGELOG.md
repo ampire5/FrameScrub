@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 — 2026-12-03
+
+- Watch stereoscopic VR180 and 360° video in a regular window. Choose the projection and eye, and adjust the view from the transport controls.
+- Use the current VR view in previews and exports. FrameScrub remembers the view for local files and catalog items.
+- Scrub with horizontal mouse movement and search the playlist. Refined transport, filmstrip and export controls keep playback actions close to the timeline.
+- Prepare filmstrip previews sooner and adapt preview work to the speed of mounted volumes.
+
 ## 0.7.0 — 2026-11-26
 
 - Browse local files with Everything and run actions on multiple files in File View.

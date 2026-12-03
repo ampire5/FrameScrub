@@ -27,10 +27,12 @@ public enum ShortcutHelpContent {
     // Scrolls, pinches and mouse clicks that use InputMap are already shown with their effective actions.
     private static let fixedGestures: [(keys: String, title: String)] = [
         ("Hold a trackpad click and swipe with three fingers", "Swipe left for the next video, right for the previous one"),
-        ("Two-finger double tap", "Toggle Fit / 100% at the pointer"),
+        ("Two-finger double tap", "Toggle Fit / 100% in 2D or standard / close view in VR"),
         ("Three-finger double tap", "Enter or leave full screen"),
         ("Force Click", "Show or hide video information"),
-        ("Drag the picture", "Pan when zoomed in, otherwise move the window"),
-        ("Right-button drag up / down", "Zoom at the press point"),
+        ("Drag the picture", "Look around in VR. Pan or move the window in 2D"),
+        ("⌥ + drag left / right in VR", "Tilt the horizon"),
+        ("⇧ + drag up / down in VR", "Raise / lower the viewer"),
+        ("Right-button drag up / down", "Zoom at the press point in 2D or the center in VR"),
     ]
 }

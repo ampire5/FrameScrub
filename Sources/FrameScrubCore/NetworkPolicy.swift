@@ -39,19 +39,29 @@ public struct NetworkPolicy: Equatable, Sendable {
 
     /// The policy for `url` under `mode`; `auto` asks the volume.
     public static func resolve(_ mode: NetworkMode, url: URL) -> NetworkPolicy {
+        resolveForOpen(mode, url: url).policy
+    }
+
+    static func resolveForOpen(_ mode: NetworkMode, url: URL) -> (policy: NetworkPolicy, timing: MountedReadTiming?) {
         switch mode {
-        case .yes: return .network
-        case .no: return .local
-        case .auto: return isOnNetworkVolume(url) ? .network : .local
+        case .yes: return (.network, nil)
+        case .no: return (.local, nil)
+        case .auto:
+            if ByteSources.isRemote(url) { return (.network, nil) }
+            guard let mount = networkMount(url) else { return (.local, nil) }
+            return (.network, MountedReadTimings.shared.timing(for: mount))
         }
     }
 
     /// True for an http(s) address, and for a file whose volume is not local (`MNT_LOCAL` clear in `statfs`).
     public static func isOnNetworkVolume(_ url: URL) -> Bool {
-        if ByteSources.isRemote(url) { return true }
-        guard url.isFileURL else { return false }
+        ByteSources.isRemote(url) || networkMount(url) != nil
+    }
+
+    private static func networkMount(_ url: URL) -> fsid_t? {
+        guard url.isFileURL else { return nil }
         var info = statfs()
-        guard statfs(url.path, &info) == 0 else { return false }
-        return info.f_flags & UInt32(MNT_LOCAL) == 0
+        guard statfs(url.path, &info) == 0 else { return nil }
+        return info.f_flags & UInt32(MNT_LOCAL) == 0 ? info.f_fsid : nil
     }
 }

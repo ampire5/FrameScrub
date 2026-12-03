@@ -12,6 +12,31 @@ import Testing
         return (filler, cache)
     }
 
+    @Test func coldPreviewYieldsDuringBackwardFillAfterFocusIsReady() async throws {
+        let (source, index) = try openIndexed(Fixtures.h264)
+        let cache = FrameCache(budgetBytes: 96 << 20)
+        let filler = CacheFiller(url: source.url, index: index, cache: cache,
+                                 estimatedFrameBytes: source.estimatedFrameBytes, playbackLookahead: 30)
+        let decoder = try VideoDecoder(source: source, index: index)
+        try decoder.seek(toFrame: 250)
+        let focus = try #require(try decoder.nextFrame())
+        cache.insert(focus)
+        filler.setFocus(focus.number + 1, mode: .paused)
+        filler.setFocus(focus.number, mode: .paused, direction: -1)
+        let yielded = Mutex(false)
+        let resumed = Mutex(false)
+        filler.onColdPreviewMayResume = { resumed.withLock { $0 = true } }
+        filler.onInsert = { [weak filler] number in
+            if number < focus.number, cache.hasReadyFrame(focus.number), filler?.shouldYieldColdPreview == true {
+                yielded.withLock { $0 = true }
+            }
+        }
+        filler.start()
+        defer { filler.stop() }
+        try #require(await eventually { yielded.withLock { $0 } })
+        #expect(await eventually { resumed.withLock { $0 } && !filler.shouldYieldColdPreview })
+    }
+
     @Test func aNetworkPolicyKeepsThePausedWindowSmall() async throws {
         let (source, index) = try openIndexed(Fixtures.h264)
         let cache = FrameCache(budgetBytes: 400 << 20)
@@ -50,6 +75,34 @@ import Testing
         #expect(!cache.contains(315))
         cache.budgetBytes = 200 << 20
         #expect(await eventually { cache.contains(315) && cache.contains(275) })
+    }
+
+    @Test func repeatedDeepJumpsKeepBothLandingsAndTheirExactPrerollUnderPressure() async throws {
+        let (filler, cache) = try makeFiller(Fixtures.h264, budgetMiB: 72)
+        filler.start()
+        defer { filler.stop() }
+        for target in [200, 450, 200, 450] {
+            filler.setFocus(target, mode: .paused, supersedesRead: true)
+            try #require(await eventually { (target - 8...target).allSatisfy(cache.hasReadyFrame) })
+            for number in (target - 8...target).reversed() {
+                filler.setFocus(number, mode: .paused, direction: -1)
+                let frame = try #require(cache.frame(number))
+                #expect(readFrameNumber(frame.pixelBuffer) == number)
+            }
+            if target == 450 {
+                #expect((192...200).allSatisfy(cache.contains))
+            }
+            #expect(cache.usedBytes <= cache.budgetBytes)
+        }
+        // Region fill can reclaim the former landings. A budget reduction still
+        // admits the requested focus even when neither landing neighborhood fits.
+        filler.setRegions([300...330], advance: .repeating)
+        cache.budgetBytes = 12 << 20
+        filler.setFocus(315, mode: .paused, supersedesRead: true)
+        try #require(await eventually { cache.hasReadyFrame(315) })
+        #expect(!cache.contains(200))
+        #expect(!cache.contains(450))
+        #expect(cache.usedBytes <= cache.budgetBytes)
     }
 
     @Test func aColdPausedJumpAheadInTheSameGOPKeepsTheForwardDecoderPosition() async throws {

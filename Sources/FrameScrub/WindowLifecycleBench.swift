@@ -5,11 +5,14 @@ import Synchronization
 
 /// Uses the real player window and local fixture copies. Only the I/O delays are injected.
 final class WindowLifecycleBench: Sendable {
-    enum Mode: String { case home, open, close, hover }
+    enum Mode: String { case home, launch, picture, open, close, hover }
     let mode: Mode
     let directory: URL
     let urls: [URL]
     let delay: TimeInterval
+    let immediateHome = ProcessInfo.processInfo.environment["FRAMESCRUB_BENCH_IMMEDIATE_HOME"] == "1"
+    let firstHomeLimit = ProcessInfo.processInfo.environment["FRAMESCRUB_BENCH_HOME_LIMIT_MS"].flatMap(Double.init)
+    var skipsHomePreparation: Bool { mode == .picture && ProcessInfo.processInfo.environment["FRAMESCRUB_BENCH_BASELINE_PICTURE"] == "1" }
     var openLimit: Int { ProcessInfo.processInfo.environment["FRAMESCRUB_BENCH_OPEN_LIMIT"] == "1" ? 1 : 2 }
     let gate = DispatchSemaphore(value: 0)
     struct Work {

@@ -65,6 +65,20 @@ import Testing
         #expect((3...6).contains(ahead))
     }
 
+    @Test func landingPreferenceStillYieldsToByteLimitAndResetsWithFile() {
+        let cache = FrameCache(budgetBytes: 400)
+        cache.setFocus(100, backShare: 0.5)
+        cache.keepSeekLandings([5...6, 99...100])
+        for n in [5, 6, 99, 100, 101, 102] { cache.insert(frame(n)) }
+        #expect(cache.cachedRanges() == [5...6, 99...100])
+        cache.budgetBytes = 100
+        #expect(cache.cachedRanges() == [100...100])
+        cache.removeAll()
+        cache.budgetBytes = 200
+        for n in [5, 99, 100] { cache.insert(frame(n)) }
+        #expect(cache.cachedRanges() == [99...100])
+    }
+
     @Test func shrinkingBudgetEvicts() {
         let cache = FrameCache(budgetBytes: 1000)
         cache.setFocus(0, backShare: 0.6)

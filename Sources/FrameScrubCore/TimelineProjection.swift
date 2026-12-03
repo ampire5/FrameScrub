@@ -3,7 +3,11 @@ import Foundation
 public enum TimelineFilmMode: Int, CaseIterable, Sendable {
     case lens, segment, overview
     public var title: String {
-        switch self { case .lens: return "Whole File Lens"; case .segment: return "Segment"; case .overview: return "Whole File" }
+        switch self {
+        case .lens: "Playhead Focus"
+        case .segment: "Fixed Intervals"
+        case .overview: "Full Duration"
+        }
     }
 }
 

@@ -4,7 +4,7 @@ import FrameScrubCore
 import FrameScrubSettings
 import SettingsKit
 
-/// `FrameScrubBench settings [--rounds N] [--settle MS] [--shots DIR] [--start ID]` (docs/bench/2026-10-27-settings.md),
+/// `FrameScrubBench settings [--rounds N] [--settle MS] [--shots DIR] [--start ID | --restore ID] [--open-only]` (docs/bench/2026-10-27-settings.md),
 /// after LoupeBench's: the main thread's work per page switch of the settings window — the real window and pages over
 /// an empty framescrub.conf and input.conf in a temp dir, shown on screen, opened on the first page. A round goes down
 /// the sidebar to the last page and back up to the first, one ↓ or ↑ key event at a time sent to the window itself
@@ -16,24 +16,33 @@ import SettingsKit
 /// Mouse & Trackpad page (none of the stops may be on a page that is not open). `--shots DIR` saves a picture of the
 /// window after each first visit to a page (DIR/<page>.png); the pictures' time is not counted. `--start ID` opens the
 /// window on that page and goes from it to the last page and back. The window's frame and last page go to
-/// FrameScrubBench's own defaults, not FrameScrub's.
+/// FrameScrubBench's own defaults. `--restore ID` exercises ordinary ⌘, with that remembered page.
+/// `--open-only` ends after the first open and three close/reopen measurements.
 enum SettingsBench {
     static func main(_ arguments: [String]) -> Never {
         var rounds = 3, settle = 1500
-        var shots: String?, start: String?
+        var shots: String?, start: String?, restore: String?
+        var openOnly = false
         var args = arguments[...]
         while let arg = args.popFirst() {
             if arg == "--rounds", let n = args.popFirst().flatMap(Int.init), n > 0 { rounds = n; continue }
             if arg == "--settle", let n = args.popFirst().flatMap(Int.init), n > 0 { settle = n; continue }
             if arg == "--shots", let dir = args.popFirst() { shots = dir; continue }
             if arg == "--start", let page = args.popFirst() { start = page; continue }
+            if arg == "--restore", let page = args.popFirst() { restore = page; continue }
+            if arg == "--open-only" { openOnly = true; continue }
             fail("settings: unknown argument \(arg)")
         }
-        MainActor.assumeIsolated { run(rounds: rounds, settle: settle, shots: shots, start: start) }
+        if start != nil && restore != nil { fail("settings: choose --start or --restore") }
+        MainActor.assumeIsolated {
+            run(rounds: rounds, settle: settle, shots: shots, start: start ?? restore,
+                restore: restore != nil, openOnly: openOnly)
+        }
         exit(0)
     }
 
-    @MainActor private static func run(rounds: Int, settle: Int, shots: String?, start: String?) {
+    @MainActor private static func run(rounds: Int, settle: Int, shots: String?, start: String?,
+                                       restore: Bool, openOnly: Bool) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("settings-bench-\(getpid())")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -49,17 +58,42 @@ enum SettingsBench {
         let context = SettingsPanelContext(inputPreferences: InputPreferences(url: input, layout: .classic),
                                            iconChoices: { [IconChoice(word: "horse", section: "Built-in")] })
         // `--start ID`: the window opens on that page and the rounds go from it to the last page and back.
-        let allIDs = SettingsPanel.pages().map(\.id)
+        let pages = SettingsPanel.pages()
+        let allIDs = pages.map(\.id)
         let ids = Array(allIDs.drop { start != nil && $0 != start })
         if ids.isEmpty { fail("settings: no page \(start ?? "")") }
-        let titles = Dictionary(uniqueKeysWithValues: SettingsPanel.pages().map { ($0.id, $0.title) })
+        let titles = Dictionary(uniqueKeysWithValues: pages.map { ($0.id, $0.title) })
 
-        let open = threadCPU()
-        SettingsPanel.show(store: store, context: context, page: ids[0])
-        app.activate()
-        spin(settle)
-        print(String(format: "open (on %@): %.0f ms", titles[ids[0]]!, threadCPU() - open))
-        guard let window = NSApp.windows.first(where: { $0.title == titles[ids[0]] }) else { fail("settings: no window") }
+        if restore { UserDefaults.standard.set(ids[0], forKey: "settingsLastPage") }
+        func measureOpen(_ label: String) {
+            let open = threadCPU()
+            SettingsPanel.show(store: store, context: context, page: restore ? nil : ids[0])
+            app.activate()
+            let presented = threadCPU() - open
+            let block = max(presented, spin(settle, firstBlockAdds: presented))
+            print(String(format: "%@ (on %@): %.0f ms, show %.0f ms, longest turn %.0f ms",
+                         label, titles[ids[0]]!, threadCPU() - open, presented, block))
+        }
+        func visibleWindow() -> NSWindow {
+            guard let window = app.windows.first(where: { $0.isVisible && $0.title == titles[ids[0]] }) else {
+                fail("settings: expected the selected page in a visible window")
+            }
+            return window
+        }
+        measureOpen("open")
+        let window = visibleWindow()
+        for index in 1...3 {
+            SettingsPanel.close()
+            spin(settle)
+            guard !window.isVisible else { fail("settings: window did not close") }
+            measureOpen("reopen \(index)")
+            guard visibleWindow() === window else { fail("settings: window was rebuilt on reopen") }
+        }
+
+        if openOnly {
+            SettingsPanel.close()
+            return
+        }
 
         // The window's first key press sets up text input for the search field (~40 ms once, M4 Max): a ← that moves
         // only the insertion point takes it, so the first switch measures the page, not that.

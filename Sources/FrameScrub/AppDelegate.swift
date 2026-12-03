@@ -488,14 +488,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// ⌘,: the settings window, made on the first call (never at launch).
     @MainActor @objc func showPreferences(_ sender: Any?) {
+        showPreferences(page: nil)
+    }
+
+    private func showPreferences(page: String?) {
         guard let preferences, let gestureBindings else { return }
         let store = settingsStore ?? makeSettingsStore(preferences)
         let context = SettingsPanelContext(
             inputPreferences: gestureBindings,
             iconChoices: { AppIconSwitcher.choices(current: preferences.config.appIcon) },
             translateKey: { KeyboardLayout.latin(keyCode: $0, shift: $1) },
-            menuRows: { Self.menuShortcutRows() })
-        SettingsPanel.show(store: store, context: context)
+            menuRows: { Self.menuShortcutRows() },
+            openFilmstripSettings: { [weak self] in self?.openFilmstripSettingsFromPreferences() })
+        SettingsPanel.show(store: store, context: context, page: page)
     }
 
     @MainActor private func makeSettingsStore(_ preferences: PreferencesStore) -> FrameScrubSettingsStore {
@@ -505,8 +510,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             clearColor: { [weak self] key, level in self?.controller?.clearColor(key, on: level) })
         // The window's wheel row: the player sets the Logitech wheel to the new mode.
         store.onWheelFreeSpinWrite = { [weak self] in self?.controller?.updatePrecisionWheel() }
+        store.onPlaybackControlsWrite = { [weak self] shown in self?.controller?.setAlwaysShowPlaybackControls(shown) }
         settingsStore = store
         return store
+    }
+
+    private func openFilmstripSettingsFromPreferences() {
+        guard let controller, controller.hasOpenFile, !controller.showsHome,
+              let window = controller.window else {
+            let alert = NSAlert()
+            alert.messageText = "Open a video first"
+            alert.informativeText = "Filmstrip settings are shown directly on the video's timeline."
+            if let settings = NSApp.keyWindow { alert.beginSheetModal(for: settings) }
+            return
+        }
+        SettingsPanel.close()
+        window.makeKeyAndOrderFront(nil)
+        controller.showFilmstripSettings()
     }
 
     @MainActor @objc func cleanUpMediaCache(_ sender: Any?) {
@@ -533,11 +553,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         return rows
     }
     @objc private func toggleFilmstrip(_ sender: Any?) { controller?.toggleFilmstrip() }
+    @objc private func toggleAlwaysShowPlaybackControls(_ sender: Any?) {
+        guard let controller else { return }
+        controller.setAlwaysShowPlaybackControls(!controller.alwaysShowPlaybackControls)
+    }
     @objc private func pinFilmstrip(_ sender: Any?) { controller?.pinFilmstrip() }
     @objc private func toggleMiniFilmstripAutoShow(_ sender: Any?) { controller?.toggleMiniFilmstripAutoShow() }
     @objc private func pinMiniFilmstrip(_ sender: Any?) { controller?.pinMiniFilmstrip() }
 
     private func addFilmstripCommands(to menu: NSMenu) {
+        menu.addItem(withTitle: "Always Show Playback Controls", action: #selector(toggleAlwaysShowPlaybackControls(_:)),
+                     keyEquivalent: "").target = self
         let film = menu.addItem(withTitle: "Show Filmstrip", action: #selector(toggleFilmstrip(_:)), keyEquivalent: "l")
         film.target = self
         let pinFilm = menu.addItem(withTitle: "Pin Filmstrip", action: #selector(pinFilmstrip(_:)), keyEquivalent: "L")
@@ -647,6 +673,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             entry.target = self
             submenu.addItem(entry)
         }
+        item.submenu = submenu
+        return item
+    }
+
+    private static let mouseScrubSensitivityPresets = [0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 1.0]
+
+    private static func mouseScrubSensitivityLabel(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...4))) + "×"
+    }
+
+    @objc private func setMouseScrubSensitivity(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? Double else { return }
+        preferences.updateCoalesced(["mouse-scrub-sensitivity"], onError: { [weak self] error in
+            self?.controller?.showMessage("Cannot save settings: \(error)", duration: 4)
+        }) { $0.mouseScrubSensitivity = value }
+        controller?.showMessage("Mouse Scrub · \(Self.mouseScrubSensitivityLabel(value))")
+    }
+
+    @objc private func editMouseScrubSensitivity(_ sender: NSMenuItem) {
+        showPreferences(page: "scrolling")
+    }
+
+    private func makeMouseScrubSensitivityMenu() -> NSMenuItem {
+        let item = NSMenuItem(title: "Mouse Scrub Sensitivity", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: item.title)
+        for value in Self.mouseScrubSensitivityPresets {
+            let entry = NSMenuItem(title: Self.mouseScrubSensitivityLabel(value),
+                                   action: #selector(setMouseScrubSensitivity(_:)), keyEquivalent: "")
+            entry.representedObject = value
+            entry.target = self
+            submenu.addItem(entry)
+        }
+        submenu.addItem(.separator())
+        let custom = NSMenuItem(title: "Custom…", action: #selector(editMouseScrubSensitivity(_:)), keyEquivalent: "")
+        custom.target = self
+        submenu.addItem(custom)
         item.submenu = submenu
         return item
     }
@@ -797,6 +859,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func toggleHomeSidebar(_ sender: Any?) { controller?.toggleHomeSidebar() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(setMouseScrubSensitivity(_:)) {
+            guard let value = item.representedObject as? Double, let preferences else { return false }
+            item.state = preferences.config.mouseScrubSensitivity == value ? .on : .off
+            return true
+        }
+        if item.action == #selector(editMouseScrubSensitivity(_:)) {
+            guard let preferences else { return false }
+            let value = preferences.config.mouseScrubSensitivity
+            let isCustom = !Self.mouseScrubSensitivityPresets.contains(value)
+            item.state = isCustom ? .on : .off
+            item.title = isCustom ? "Custom (\(Self.mouseScrubSensitivityLabel(value)))…" : "Custom…"
+            return true
+        }
         if item.action == #selector(webOpenAction(_:)) {
             let title = controller?.webActionTitle
             item.title = title ?? "Reconnect Stream"
@@ -825,6 +900,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if item.action == #selector(toggleFilmstrip(_:)) {
             item.title = controller?.filmstripShown == true ? "Fold Filmstrip" : "Show Filmstrip"
             return controller?.currentURL != nil && controller?.showsHome != true
+        }
+        if item.action == #selector(toggleAlwaysShowPlaybackControls(_:)) {
+            item.state = controller?.alwaysShowPlaybackControls == true ? .on : .off
+            return controller != nil
         }
         if item.action == #selector(pinFilmstrip(_:)) {
             item.state = controller?.filmstripPinned == true ? .on : .off
@@ -915,7 +994,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// Keys handled by input.conf are not menu key equivalents (the menu would take them before the player and
     /// rebinding would stop working), so the key in effect is drawn after the title in the shortcut column's place.
     private func showKeyHint(on item: NSMenuItem, box: CommandBox, title: String) {
-        guard let map = controller?.currentInputMap, let hint = KeyHelp.menuHint(for: box.command, in: map) else {
+        let hint = controller.flatMap { KeyHelp.menuHint(for: box.command, in: $0.currentInputMap) }
+        Self.showInputKeyHint(on: item, title: title, hint: hint)
+    }
+
+    static func showInputKeyHint(on item: NSMenuItem, title: String, hint: String?) {
+        guard let hint else {
             item.attributedTitle = nil
             item.title = title
             return
@@ -1028,6 +1112,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         viewMenu.addItem(commandItem("Fit to Screen", .windowFit, key: "4"))
         viewMenu.addItem(commandItem("Float on Top", .cycleOntop, key: "", modifiers: []))   // T stays an input.conf binding
         viewMenu.addItem(commandItem("Show Stats", .stats, key: "", modifiers: []))   // i stays an input.conf binding
+        let vrItem = NSMenuItem(title: "VR", action: nil, keyEquivalent: "")
+        vrItem.submenu = VRMenu { [weak self] in self?.controller }
+        viewMenu.addItem(vrItem)
         addFilmstripCommands(to: viewMenu)
         let icon = viewMenu.addItem(withTitle: "App Icon…", action: #selector(showIconPicker(_:)), keyEquivalent: "i")
         icon.keyEquivalentModifierMask = [.control, .option, .command]
@@ -1067,20 +1154,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             ("Back to Before the Last Seek", .revertSeek), nil,
             ("Faster", .stepSpeed(1)), ("Slower", .stepSpeed(-1)), ("Normal Speed", .setSpeed(1)),
             ("Scrub Audio", .toggleScrubAudio), ("Natural Scrub Pitch", .toggleScrubAudioPitch), nil,
-            ("Set A-B Range Point", .abLoop), ("Save Frame", .screenshot), ("Export A-B Range…", .exportRange),
-            ("Save Marks as Clips…", .saveClip), nil,
+            ("Set or Clear A–B Range", .abLoop), ("Save Frame", .screenshot), ("Export A–B Frames…", .exportRange),
+            ("Save Clips from Marks…", .saveClip), nil,
             ("Previous Video in Folder", .playlistPrev), ("Next Video in Folder", .playlistNext),
         ] {
             if let (title, command) = entry {
                 playbackMenu.addItem(commandItem(title, command, key: "", modifiers: none))
+                if command == .toggleScrubAudioPitch { playbackMenu.addItem(makeMouseScrubSensitivityMenu()) }
                 if command == .abLoop { playbackMenu.addItem(makeABLoopModeMenu()) }
                 if command == .saveClip {
-                    let marksItem = NSMenuItem(title: "Marks", action: nil, keyEquivalent: "")
-                    let marksMenu = NSMenu(title: "Marks")
+                    let marksItem = NSMenuItem(title: "Clip Marks", action: nil, keyEquivalent: "")
+                    let marksMenu = NSMenu(title: "Clip Marks")
                     for (title, command): (String, Command) in [
                         ("Mark In", .markIn), ("Mark Out", .markOut), ("Previous Mark Edge", .markPrev),
                         ("Next Mark Edge", .markNext), ("Mark Start to Keyframe", .markSnap),
-                        ("Add A-B Loop as Mark", .markLoop), ("Delete Mark Here", .markDelete),
+                        ("Add A–B Range as Clip Mark", .markLoop), ("Delete Mark Here", .markDelete),
                         ("Delete All Marks", .markClear), ("Play Marks Only", .playMarks),
                     ] {
                         marksMenu.addItem(commandItem(title, command, key: "", modifiers: none))

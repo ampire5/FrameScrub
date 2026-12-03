@@ -18,8 +18,22 @@ import Testing
 
     @Test func everyPageKeyIsAConfKey() {
         for key in rows.compactMap(\.key) {
-            #expect(Config.keys.contains(key) || key == FrameScrubSettingsStore.wheelFreeSpinKey || FrameScrubSettingsStore.thumbnailKeys.contains(key), "\(key)")
+            #expect(Config.keys.contains(key) || FrameScrubSettingsStore.windowKeys.contains(key), "\(key)")
         }
+    }
+
+    @Test func playbackControlsAndFilmstripOptionsAreSearchable() {
+        let search = SettingsSearch(pages: SettingsPanel.pages())
+        #expect(search.matches("always show playback controls").contains {
+            $0.page == "speed" && $0.rowID == "timeline-controls-always"
+        })
+        #expect(search.matches("Filmstrip Settings").contains {
+            $0.page == "speed" && $0.rowID == "#Filmstrip Settings"
+        })
+        #expect(search.matches("Auto-Show Mini Filmstrip").contains {
+            $0.page == "speed" && $0.rowID == "navigation-filmstrip"
+        })
+        #expect(search.matches("Prefer higher video bitrate").map(\.page) == ["performance"])
     }
 
     @Test func everyConfKeyIsOnAPage() {
@@ -36,7 +50,7 @@ import Testing
 
     @Test func choicesAreValues() {
         for row in rows {
-            guard let key = row.key, key != FrameScrubSettingsStore.wheelFreeSpinKey, !FrameScrubSettingsStore.thumbnailKeys.contains(key) else { continue }
+            guard let key = row.key, !FrameScrubSettingsStore.windowKeys.contains(key) else { continue }
             switch row.kind {
             case .choice(let items):
                 for item in items {

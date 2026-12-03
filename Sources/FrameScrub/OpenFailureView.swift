@@ -1,4 +1,5 @@
 import AppKit
+import FrameScrubCore
 
 /// Recovery actions and diagnostics for a file or scene that could not open.
 final class OpenFailureView: NSView {
@@ -13,6 +14,8 @@ final class OpenFailureView: NSView {
     private let retry = NSButton(title: "Try Again", target: nil, action: nil)
     private let open = NSButton(title: "Open Another…", target: nil, action: nil)
     private let back = NSButton(title: "Back", target: nil, action: nil)
+
+    private var defaultButton: NSButton { open.keyEquivalent == "\r" ? open : retry }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -35,10 +38,7 @@ final class OpenFailureView: NSView {
             field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
         retry.target = self; retry.action = #selector(retryClicked)
-        retry.keyEquivalent = "\r"
-        retry.toolTip = "Try again (Return)"
         open.target = self; open.action = #selector(openClicked)
-        open.toolTip = "Open another video (⌘O)"
         back.target = self; back.action = #selector(backClicked)
         back.toolTip = "Go back (⌘W)"
         let actions = NSStackView(views: [back, open, retry])
@@ -64,14 +64,30 @@ final class OpenFailureView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(file name: String, reason: String, detail: String?, backTitle: String) {
+    func show(file name: String, failure: OpenFailure, backTitle: String) {
         file.stringValue = name
         file.toolTip = name
-        self.reason.stringValue = reason
-        self.detail.stringValue = detail ?? ""
-        self.detail.toolTip = detail
-        self.detail.isHidden = detail?.isEmpty ?? true
+        reason.stringValue = failure.reason
+        detail.stringValue = failure.detail
+        detail.toolTip = failure.detail
+        detail.isHidden = failure.detail.isEmpty
         back.title = backTitle
+
+        let chooseAnother = failure.kind == .damaged || failure.kind == .noVideo
+        // Clear the previous equivalent before assigning the new AppKit default.
+        let secondary = chooseAnother ? retry : open
+        let primary = chooseAnother ? open : retry
+        secondary.keyEquivalent = ""
+        primary.keyEquivalent = "\r"
+        retry.toolTip = chooseAnother ? "Try again" : "Try again (Return)"
+        open.toolTip = chooseAnother ? "Open another video (Return or ⌘O)" : "Open another video (⌘O)"
+    }
+
+    func handleReturn(_ event: NSEvent) -> Bool {
+        guard !isHidden, event.keyCode == 36 || event.keyCode == 76,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
+        if !event.isARepeat { defaultButton.performClick(nil) }
+        return true
     }
 
     @objc private func retryClicked() { onRetry?() }
