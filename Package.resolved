@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ampire5/HomeScreenKit.git",
       "state" : {
-        "revision" : "b2061d753abf0bb03c7dcd411c002b2152725fa1",
+        "revision" : "8c060d2e9e8067f6fdd86146e6a94014fc8c06b4",
         "version" : "0.16.4"
       }
     },
