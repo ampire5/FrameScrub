@@ -980,6 +980,35 @@ final class HapticLog {
         #expect(player.position == 16)
     }
 
+    @Test func countsFramesBypassedByPlaybackWithoutCountingSeeks() async throws {
+        var now = 1000.0
+        let (player, _, _) = try makePlayer(now: { now }, configure: { $0.hwdec = .no })
+        defer { player.close() }
+        try #require(await ready(player))
+        let index = try #require(player.index)
+        try #require(await eventually { [3, 12, 14].allSatisfy { player.cache.hasReadyFrame($0) } })
+
+        player.play()
+        now += index.seconds(forFrame: 3)
+        player.tick()
+        #expect(player.displayedFrame == 3)
+        #expect(player.playbackSkippedFrames == 2)
+
+        player.seek(toFrame: 12)
+        #expect(player.displayedFrame == 12)
+        #expect(player.playbackSkippedFrames == 2)
+        now += index.seconds(forFrame: 14) - index.seconds(forFrame: 12)
+        player.tick()
+        #expect(player.displayedFrame == 14)
+        #expect(player.playbackSkippedFrames == 3)
+
+        player.pause()
+        player.scrub(by: -2)
+        #expect(player.playbackSkippedFrames == 3)
+        player.close()
+        #expect(player.playbackSkippedFrames == 0)
+    }
+
     @Test func speedAndVolumeCommands() throws {
         let (player, delegate, _) = try makePlayer()
         defer { player.close() }

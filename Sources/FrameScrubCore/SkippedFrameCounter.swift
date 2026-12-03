@@ -1,5 +1,5 @@
-/// "Skipped frames" in the stats: frames replaced by the next one before they reached the screen. Redrawing
-/// a frame that is already on screen (a fade, a setting change) neither counts nor hides a skip.
+/// The view's contribution to "Skipped frames": deliveries replaced before draw submission.
+/// Redrawing a frame for a fade or setting change does not add a skip.
 public struct SkippedFrameCounter: Sendable {
     public private(set) var skipped = 0
     private var undrawn = false

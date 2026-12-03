@@ -29,7 +29,7 @@ final class VideoView: NSView {
     /// The pointer came into the view or left it.
     var onEnterExit: (() -> Void)?
     var onOpenFile: ((URL) -> Void)?
-    var onTick: (() -> Void)?
+    var onTick: ((Int?, PlaybackRefresh?) -> Void)?
     /// Called once, after the next picture is sent to the screen (then cleared).
     var onNextPicture: (() -> Void)?
     var onBenchPresented: (@MainActor @Sendable (Double) -> Void)?
@@ -78,6 +78,9 @@ final class VideoView: NSView {
     private let commandQueue: MTLCommandQueue
     private let context: CIContext
     private let metalLayer = CAMetalLayer()
+    private lazy var drawableSource = VideoDrawableSource(layer: metalLayer)
+    private var acquiringDrawable = false
+    private var drawableRefresh: Int?
     private let outputColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
     private var image: CIImage?
     let lowLatency = LowLatencyDisplay()
@@ -133,6 +136,7 @@ final class VideoView: NSView {
     private var diagnosticPlaying = true
     private var lastArrivalNumber: Int?
     private var diagnosticEpoch = UUID()
+    private var frameTraceArrival: Int?
     private var lastOutputProbeHash: UInt32?
     private var diagnosticGroup: String {
         let settings = SubjectFocusSettings.shared
@@ -253,6 +257,9 @@ final class VideoView: NSView {
         metalLayer.wantsExtendedDynamicRangeContent = true
         metalLayer.colorspace = outputColorSpace
         metalLayer.framebufferOnly = false
+        if ProcessInfo.processInfo.environment["FRAMESCRUB_DIAGNOSTIC_TWO_DRAWABLES"] == "1" {
+            metalLayer.maximumDrawableCount = 2
+        }
         metalLayer.isOpaque = true
         metalLayer.backgroundColor = NSColor.black.cgColor
         layer = metalLayer
@@ -371,12 +378,15 @@ final class VideoView: NSView {
         skipCounter.reset()
         presentationLedger.reset(); presentationTicket = nil; lastPresentationAt = nil
         lastArrivalNumber = nil; diagnosticEpoch = UUID()
+        frameTraceArrival = nil
+        PlaybackFrameTrace.shared?.record(.resetView)
         submittedSinceDisplayTick = false
         needsRender = blank
     }
 
     /// `playing`: false while paused, so a frame stepped or scrubbed to gets a finer mask.
     func show(_ frame: DecodedFrame, playing: Bool = true) {
+        frameTraceArrival = PlaybackFrameTrace.shared?.record(.arrival(frame: frame.number, pts: frame.pts, playing: playing))
         traceVR("delivery", "pts=\(frame.pts) playing=\(playing) active=\(vrActive)")
         cancelFilmSeekPreview()
         if PlaybackDiagnostics.enabled {
@@ -734,10 +744,8 @@ final class VideoView: NSView {
         needsRender = true
     }
 
-    private func renderBlack() {
-        let size = metalLayer.drawableSize
-        guard size.width > 0, size.height > 0, let drawable = metalLayer.nextDrawable(),
-              let commandBuffer = commandQueue.makeCommandBuffer() else { return }
+    private func renderBlack(_ drawable: CAMetalDrawable, size: CGSize) {
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
         needsRender = false
         let destination = CIRenderDestination(width: Int(size.width), height: Int(size.height),
                                               pixelFormat: metalLayer.pixelFormat, commandBuffer: commandBuffer) {
@@ -750,12 +758,20 @@ final class VideoView: NSView {
     }
 
     @objc private func displayLinkFired(_ link: CADisplayLink) {
+        let visible = window?.occlusionState.contains(.visible) == true
+        let traceRefresh: Int?
+        if let trace = PlaybackFrameTrace.shared {
+            let size = metalLayer.drawableSize
+            traceRefresh = trace.record(.refresh(timestamp: link.timestamp, target: link.targetTimestamp,
+                                                  width: Int(size.width), height: Int(size.height),
+                                                  visible: visible))
+        } else { traceRefresh = nil }
         if Self.traceVRPresentation {
-            let visible = window?.occlusionState.contains(.visible) == true
             traceVR(visible ? "visible tick" : "occluded tick", "dirty=\(needsRender) active=\(vrActive) parked=\(isParkedOnHome)")
         }
         updateFilmSeekRenderBudget(link)
-        onTick?()
+        let refresh = visible ? PlaybackRefresh(timestamp: link.timestamp, targetTimestamp: link.targetTimestamp) : nil
+        onTick?(traceRefresh, refresh)
         if let effectClock { lowLatency.tick(at: effectClock()) }
         advanceFilmSeekPreview()
         zoomPan.tick(timestamp: link.timestamp, targetTimestamp: link.targetTimestamp)
@@ -764,20 +780,59 @@ final class VideoView: NSView {
         // A newer picture can always use this tick. Only an idle tick
         // opens an early submission slot for the next interval.
         submittedSinceDisplayTick = false
-        render()
+        render(traceRefresh: traceRefresh)
         if vrActive, !vrTransportPlaying,
            window?.occlusionState.contains(.visible) != true || (!needsRender && filmSeekPreview == nil) {
             link.isPaused = true
         }
     }
 
-    private func render() {
-        guard needsRender, !retainingOldDrawable, !benchHoldVRPresentation else { return }
-        guard let image else { renderBlack(); return }
-        if window?.occlusionState.contains(.visible) == false {
-            traceVR("render occluded", "current pts=\(currentFrame?.pts.description ?? "none")")
+    private var hasVisibleRenderDemand: Bool {
+        needsRender && !retainingOldDrawable && !benchHoldVRPresentation && !isParkedOnHome &&
+            frameLink != nil && window?.occlusionState.contains(.visible) == true
+    }
+
+    private var hasOlderFocusMask: Bool {
+        guard !vrActive, subjectFocus != nil, let frame = currentFrame, let mask = focusMask else { return false }
+        return mask.frame < frame.number
+    }
+
+    private func render(traceRefresh: Int? = nil) {
+        guard hasVisibleRenderDemand else { return }
+        if hasOlderFocusMask, CACurrentMediaTime() - frameShownAt < Self.maskWait { return }
+        if filmSeekRenderSample != nil, canPreviewFilmSeek, filmSeekPreview != nil || cachedSeekPreview != nil { return }
+        let size = metalLayer.drawableSize
+        guard size.width >= 1, size.height >= 1 else { return }
+        if let traceRefresh { drawableRefresh = traceRefresh }
+        guard !acquiringDrawable else { return }
+        acquiringDrawable = true
+        drawableSource.acquire { [weak self] result in self?.drawableReady(result, requestedSize: size) }
+    }
+
+    private func drawableReady(_ result: VideoDrawableSource.Result, requestedSize: CGSize) {
+        acquiringDrawable = false
+        let traceRefresh = drawableRefresh
+        drawableRefresh = nil
+        // AppKit still owns the render state. A newer delivery can replace the picture, and a
+        // resized, closed or parked view can discard this drawable without submitting it.
+        guard hasVisibleRenderDemand, metalLayer.drawableSize == requestedSize else { return }
+        guard let drawable = result.drawable else {
+            if let trace = PlaybackFrameTrace.shared, let arrival = frameTraceArrival,
+               let render = trace.record(.renderBegin(arrival: arrival, refresh: traceRefresh)) {
+                trace.record(.renderFailed(render: render, stage: "drawable"))
+            }
+            traceVR("drawable unavailable", "size=\(requestedSize)")
+            retryPausedVRDraw()
             return
         }
+        let size = CGSize(width: drawable.texture.width, height: drawable.texture.height)
+        guard abs(size.width - requestedSize.width) < 1, abs(size.height - requestedSize.height) < 1 else { return }
+        if let image { draw(image, into: drawable, size: size, acquisition: result, traceRefresh: traceRefresh) }
+        else { renderBlack(drawable, size: size) }
+    }
+
+    private func draw(_ image: CIImage, into drawable: CAMetalDrawable, size: CGSize,
+                      acquisition: VideoDrawableSource.Result, traceRefresh: Int?) {
         var previewFrame: DecodedFrame?
         var previewThumbnail: CGImage?
         if let preview = filmSeekPreview {
@@ -808,8 +863,6 @@ final class VideoView: NSView {
             hdr = imageIsHDR
         }
         let frameNumber = previewFrame?.number ?? currentFrame?.number ?? 0
-        let size = metalLayer.drawableSize
-        guard size.width > 0, size.height > 0 else { return }
         let aspect = geometry.aspect(of: sourceImage.extent.size)   // of the shown picture: cropped, in square pixels
         let fittedSize = size.width / size.height > aspect
             ? CGSize(width: (size.height * aspect).rounded(), height: size.height)
@@ -818,27 +871,26 @@ final class VideoView: NSView {
         let now = CACurrentMediaTime()
         let diagnosticStart = PlaybackDiagnostics.enabled ? now : 0
         var effectGraphMilliseconds = 0.0
-        var waited = false
-        if !vrActive, subjectFocus != nil, let frame = currentFrame, let mask = focusMask, mask.frame < frame.number {
-            if now - frameShownAt < Self.maskWait { return }   // its own mask is on the way; keeps needsRender set
-            waited = true
-        }
+        let waited = hasOlderFocusMask
+        if waited, now - frameShownAt < Self.maskWait { return }   // its own mask is still on the way
         let cpuStart = Self.focusLog ? Self.threadCPUTime() : 0   // the main thread's own CPU time, not the wall clock
         let foreground = !isPreview && (vrActive || vrExportTracksForeground?() == true) ? vrExportForeground : nil
         foreground?.beginProjection()
         var submittedForeground = false
         defer { if !submittedForeground { foreground?.endProjection() } }
-        guard let drawable = metalLayer.nextDrawable() else {
-            traceVR("drawable unavailable", "size=\(size)")
+        let trace = isPreview ? nil : PlaybackFrameTrace.shared
+        let traceRender = frameTraceArrival.flatMap { trace?.record(.renderBegin(arrival: $0, refresh: traceRefresh)) }
+        if let traceRender { trace?.record(.drawable(render: traceRender, wait: acquisition.traceWait)) }
+        traceVR("drawable", "size=\(size)")
+        if PlaybackDiagnostics.enabled, !isPreview {
+            PlaybackDiagnostics.shared.record("drawable_acquire_ms", acquisition.duration * 1000,
+                                              group: diagnosticGroup)
+        }
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+            if let traceRender { trace?.record(.renderFailed(render: traceRender, stage: "commandBuffer")) }
             retryPausedVRDraw()
             return
         }
-        traceVR("drawable", "size=\(size)")
-        if PlaybackDiagnostics.enabled, !isPreview {
-            PlaybackDiagnostics.shared.record("drawable_acquire_ms", (PlaybackDiagnostics.now() - diagnosticStart) * 1000,
-                                              group: diagnosticGroup)
-        }
-        guard let commandBuffer = commandQueue.makeCommandBuffer() else { retryPausedVRDraw(); return }
         needsRender = false
         let fit = fittedSize.height / geometry.cropRect(in: sourceImage.extent.size).height
         if !vrActive, !isPreview, abs(fit - displayRatio) > 0.001 {
@@ -935,6 +987,7 @@ final class VideoView: NSView {
             _ = try context.startTask(toRender: composed, to: destination)
             traceVR("CI", "encoded")
         } catch {
+            if let traceRender { trace?.record(.renderFailed(render: traceRender, stage: "encode")) }
             traceVR("CI error", String(describing: error))
             retryPausedVRDraw()
             return
@@ -1052,10 +1105,28 @@ final class VideoView: NSView {
                 if time > 0 { DispatchQueue.main.async { callback(time) } }
             }
         }
+        if let trace, let traceRender {
+            commandBuffer.addCompletedHandler { buffer in
+                trace.record(.gpu(render: traceRender, start: buffer.gpuStartTime, end: buffer.gpuEndTime,
+                                  completed: buffer.status == .completed))
+            }
+            if !dropPresentation {
+                drawable.addPresentedHandler { drawable in
+                    trace.record(.present(render: traceRender, displayedAt: drawable.presentedTime))
+                }
+            }
+        }
         if !dropPresentation { commandBuffer.present(drawable) }
         if let foreground {
             commandBuffer.addCompletedHandler { _ in foreground.endProjection() }
             submittedForeground = true
+        }
+        if let trace, let traceRender {
+            commandBuffer.addScheduledHandler { _ in trace.record(.scheduled(render: traceRender)) }
+            let activeScaler = (llImage == nil ? scaler : llScaler)!
+            let metalFX: Bool? = projectedView != nil ? vrUsesScaler && zoomScaler.lastChoice == .metalFX
+                : atFit ? activeScaler.lastChoice == .metalFX : nil
+            trace.record(.submit(render: traceRender, metalFX: metalFX, requestsPresentation: !dropPresentation))
         }
         commandBuffer.commit()
         submittedSinceDisplayTick = true
@@ -1455,6 +1526,35 @@ extension VideoView: NSMenuItemValidation {
         case #selector(undo(_:)): canUndo()
         case #selector(redo(_:)): canRedo()
         default: true
+        }
+    }
+}
+
+/// Only drawable acquisition runs here. AppKit continues to own the layer configuration and video state.
+private final class VideoDrawableSource: @unchecked Sendable {
+    // The acquired drawable transfers to the main thread before any access to its texture or presentation.
+    struct Result: @unchecked Sendable {
+        let drawable: CAMetalDrawable?
+        let duration: Double
+        let traceWait: Int?
+    }
+
+    private let layer: CAMetalLayer
+    private let queue = DispatchQueue(label: "framescrub.video-drawable", qos: .userInteractive)
+
+    init(layer: CAMetalLayer) { self.layer = layer }
+
+    func acquire(completion: @escaping @MainActor @Sendable (Result) -> Void) {
+        queue.async { [self] in
+            autoreleasepool {
+                let start = CACurrentMediaTime()
+                let drawable = layer.nextDrawable()
+                let end = CACurrentMediaTime()
+                let traceWait = PlaybackFrameTrace.shared?.record(
+                    .drawableWait(startedAt: start, acquired: drawable != nil, onMainThread: Thread.isMainThread), at: end)
+                let result = Result(drawable: drawable, duration: end - start, traceWait: traceWait)
+                DispatchQueue.main.async { completion(result) }
+            }
         }
     }
 }

@@ -322,14 +322,18 @@ public final class AudioOutput: @unchecked Sendable {
         let seconds = Double(playerTime.sampleTime) / playerTime.sampleRate
         guard seconds >= 0 else { return }   // not heard yet
         let host = AVAudioTime.seconds(forHostTime: nodeTime.hostTime)
-        let first = state.withLock { s in
-            guard s.generation == g else { return false }
+        let trace = PlaybackFrameTrace.shared
+        let (first, traceSample) = state.withLock { s -> (Bool, PlaybackFrameTrace.Event?) in
+            guard s.generation == g else { return (false, nil) }
             let first = s.heardSeconds == nil
             s.heardSeconds = seconds
             s.heardAtHost = host
             s.starting = false
-            return first
+            let event: PlaybackFrameTrace.Event? = trace == nil ? nil
+                : .audio(host: host, media: s.startSeconds + seconds, rate: Double(s.rate), generation: g)
+            return (first, event)
         }
+        if let traceSample { trace?.record(traceSample) }
         if first, let requestedAt {
             PlaybackDiagnostics.shared.record("start_to_clock_sample_ms", (PlaybackDiagnostics.now() - requestedAt) * 1000,
                                               group: "playback.audio")

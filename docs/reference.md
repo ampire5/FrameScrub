@@ -735,6 +735,7 @@ stats-font-size=12              # 8…40 points, text size of the stats panel (i
 hold-speed=2                    # 0.1…16, speed while the hold key (w, or / in classic) is held
 speed-step=0.25                 # 0.01…4, what [ ] add to or take from the speed
 keep-speed=yes                  # yes: the speed set with [ ] stays for the next video in the window (shown when it opens; Backspace resets to 1×); no: every video starts at 1×. Reverse, the shuttle's speeds and the hold speed never carry over
+video-sync=audio                # audio (default) | display-resample (match a compatible display refresh rate at 1×)
 scrub-audio=yes                 # yes: sound in pause — a piece per step, tape while scrubbing (⌥m toggles it)
 scrub-audio-length=80           # 20…500 ms, length of the piece a single step plays
 scrub-audio-pitch=tape          # tape: the scrub pitch follows the speed; natural: the sound's own pitch (⇧⌥m toggles it)
@@ -743,6 +744,13 @@ segment-advance=repeat          # repeat | next — at the end of a locked segme
 key-layout=classic              # classic (the original mpv-style keys) | left-hand
 app-icon=horse                  # Dock icon while running: horse, or a picture of yours: ~/.config/framescrub/icons/<name>.png (or .icns), or a path
 ```
+
+**Settings → Speed & Seeking → Playback synchronization → Match display refresh** enables
+`video-sync=display-resample`. Forward 1× playback matches constant-rate video to a stable display
+when a whole number of refreshes per frame needs at most a 1% speed adjustment. For example,
+60000/1001 fps plays at 60 fps on a 60 Hz display. Audio tempo follows the display schedule while
+keeping its pitch, and playback uses the original frames. Variable-rate video, incompatible
+displays, reverse and manual speed use the ordinary clock.
 
 On the “Couldn’t open video” screen, Return or keypad Enter activates the highlighted button.
 For a damaged file or a missing video track, this opens the file chooser. For a disconnected drive or a missing file, it retries the same source.
@@ -974,6 +982,9 @@ and copied frames (`save-color=yes`) get the file's colour.
 
 - On a large monitor the frame is enlarged with MetalFX (Lanczos when MetalFX is unavailable, bilinear with
   `scale=bilinear`) and reduced with Lanczos (bilinear with `scale=bilinear`). `i` shows "Scaling: …" (the scaler in use) and "Skipped frames: N".
+  Skipped frames includes source frames bypassed during continuous 1× playback and delivered pictures
+  replaced before Metal submission. The count resets on open and measures frame numbers, independently of
+  screen refresh intervals or repeated imagery in the file.
 - HDR video is tone-mapped to the display: on a screen without HDR headroom it is shown as SDR.
 - Apple low-latency Super Resolution (`ll-sr=auto|1.5|2|4`, off by default) processes native SDR frames,
   including paused frames. Automatic selects a supported factor for the window size; any remaining enlargement
@@ -981,8 +992,9 @@ and copied frames (`save-color=yes`) get the file's colour.
   There is no source downsampling to meet the model's size limit. HDR bypasses these effects.
 - Apple low-latency interpolation (`ll-interpolation=2|4`, default 1/off) creates intermediate pictures only
   during forward playback at normal speed, using the next consecutive cached frame and the existing playback
-  clock. It does not change source frame numbers, scrubbing, audio, or saved frames. Missing or late results
-  show the original. Display settings and View > Apple Low Latency control both effects.
+  clock. Interpolation does not change source frame numbers, scrubbing, audio, or saved frames. Missing or late
+  results show the original. Match display refresh uses original pictures. Display settings and View > Apple
+  Low Latency control both effects.
 - `temporal-noise=yes` enables Apple's Temporal Noise Filter at native resolution, including supported 4K and
   10-bit HDR. The default `temporal-noise-mode=paused` processes after the frame stays still for 120 ms;
   `always` also attempts playback processing, which currently misses 4K presentation deadlines. Strength is `temporal-noise-strength=0…1` (default 0.5). It uses up to one previous and two next cached

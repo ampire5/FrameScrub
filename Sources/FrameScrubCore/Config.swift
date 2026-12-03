@@ -272,6 +272,7 @@ public struct Config: Equatable, Sendable {
     public var keepSpeed = true
     /// What `[` / `]` (step-speed) add to or take from the speed.
     public var speedStep = 0.25
+    public var videoSync = VideoSyncMode.audio
     /// A short piece of sound on every frame change in pause (`⌥m` toggles it).
     public var scrubAudio = true
     /// Milliseconds, the length of that piece.
@@ -317,7 +318,7 @@ public struct Config: Equatable, Sendable {
         "artifact-grain", "artifact-grain-amount", "artifact-grain-size", "artifact-grain-base", "artifact-grain-adaptation", "artifact-enabled", "artifact-antiring", "artifact-deband", "artifact-chroma", "artifact-strength", "artifact-antiring-strength", "artifact-deband-strength", "artifact-deband-threshold", "artifact-deband-radius", "artifact-deband-iterations", "artifact-texture-protection", "artifact-chroma-strength", "artifact-compare", "artifact-dither",
         "ll-sr", "ll-interpolation", "temporal-noise", "temporal-noise-strength", "temporal-noise-mode", "save-scale",
         "vibrance", "vibrance-on", "auto-color", "auto-color-strength", "auto-color-filters", "auto-color-vibrance-gain", "auto-color-interval", "auto-color-threshold", "auto-color-full", "save-color", "ontop", "stats-font-size",
-        "hold-speed", "speed-step", "keep-speed", "scrub-audio", "scrub-audio-length", "scrub-audio-pitch", "ab-loop", "segment-advance", "key-layout",
+        "hold-speed", "speed-step", "keep-speed", "video-sync", "scrub-audio", "scrub-audio-length", "scrub-audio-pitch", "ab-loop", "segment-advance", "key-layout",
         "app-icon",
     ]
 
@@ -460,6 +461,7 @@ public struct Config: Equatable, Sendable {
         case "hold-speed": return formatNumber(holdSpeed)
         case "speed-step": return formatNumber(speedStep)
         case "keep-speed": return yesNo(keepSpeed)
+        case "video-sync": return videoSync.rawValue
         case "scrub-audio": return yesNo(scrubAudio)
         case "scrub-audio-length": return String(scrubAudioLengthMs)
         case "scrub-audio-pitch": return scrubAudioPitch.rawValue
@@ -687,6 +689,7 @@ public struct Config: Equatable, Sendable {
         case "hold-speed": guard let v = double(0.1...16) else { return false }; holdSpeed = v
         case "speed-step": guard let v = double(0.01...4), v > 0 else { return false }; speedStep = v
         case "keep-speed": guard let v = bool() else { return false }; keepSpeed = v
+        case "video-sync": guard let mode = VideoSyncMode(rawValue: value.lowercased()) else { return false }; videoSync = mode
         case "scrub-audio": guard let v = bool() else { return false }; scrubAudio = v
         case "scrub-audio-length": guard let v = int(20...500) else { return false }; scrubAudioLengthMs = v
         case "scrub-audio-pitch": guard let v = ScrubPitch(rawValue: value.lowercased()) else { return false }; scrubAudioPitch = v

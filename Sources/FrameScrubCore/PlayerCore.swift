@@ -113,6 +113,9 @@ public final class PlayerCore {
     public private(set) var position = 0
     public private(set) var isPaused = true
     public private(set) var speed = 1.0
+    private var displaySync = DisplayPlaybackSync()
+    private var displayVideoRate: Double?
+    private var displayAudioRate: Double?
     /// +1 forward, −1 backward (reverse playback spec §2); while paused, the way playback goes on.
     public private(set) var direction = 1
     /// The speed came from the shuttle (2, 4, 8×): Space after a pause plays on at 1×, a speed set with [ ] stays.
@@ -155,6 +158,9 @@ public final class PlayerCore {
     private var lastViewedAt: Date?
     private var viewingVisible = true
     public private(set) var displayedFrame: Int?
+    /// Source frames bypassed before delivery during uninterrupted 1× playback.
+    public private(set) var playbackSkippedFrames = 0
+    private var playbackGapAnchor: Int?
     /// Seek latencies (spec §5).
     public private(set) var seekTimer = SeekTimer()
     public private(set) var indexStatus = IndexStatus.approximate
@@ -533,6 +539,7 @@ public final class PlayerCore {
         clock.audioSeconds = nil
         clock.audioStarting = nil
         clock.stop()
+        resetDisplayPlayback()
         cache.removeAll()
         readCache?.close()
         readCache = nil
@@ -559,6 +566,8 @@ public final class PlayerCore {
         position = 0
         isPaused = true
         displayedFrame = nil
+        playbackSkippedFrames = 0
+        playbackGapAnchor = nil
         clockWaitsForPicture = false
         seekTimer = SeekTimer()
         indexStatus = .approximate
@@ -574,7 +583,9 @@ public final class PlayerCore {
             applyVolume()
         }
         let cacheChanged = newConfig.cacheSizeMiB != config.cacheSizeMiB
+        let syncChanged = newConfig.videoSync != config.videoSync
         config = newConfig
+        if syncChanged { resetDisplayPlayback() }
         applyScrubAudioSettings()
         filler?.preferHardware = newConfig.hwdec.prefersHardware
         if cacheChanged {
@@ -785,6 +796,7 @@ public final class PlayerCore {
             if let frame = pendingScreenshot?.frame { pendingScreenshot?.frame = remap(frame) }
             if let frame = pendingCopy?.frame { pendingCopy?.frame = remap(frame) }
             displayedFrame = nil
+            playbackGapAnchor = nil
         }
         index = exact
         if let time = pendingHandoffTime {
@@ -852,6 +864,7 @@ public final class PlayerCore {
         clockWaitsForPicture = false
         clock.stop()
         audio?.pause()
+        resetDisplayPlayback()
         primeScrubAudio()
         scrubAudio?.playbackStopped()
         refocus(direction: 0)
@@ -954,7 +967,7 @@ public final class PlayerCore {
     /// Advances playback to the clock; call on every display refresh.
     private var diagnosticLastTick: (host: Double, media: Double)?
 
-    public func tick() {
+    public func tick(traceRefresh: Int? = nil, displayRefresh: PlaybackRefresh? = nil) {
         checkPendingScreenshot()
         // Before the starting frame is on screen the clock stands still: following it would move off the start. The frame
         // may be in already (shown before the playhead came to it, or decoded unseen): it starts the clock here.
@@ -966,7 +979,22 @@ public final class PlayerCore {
             diagnosticLastTick = nil
             return
         }
-        let seconds = clock.seconds
+        let clockAt = traceRefresh == nil ? 0 : CACurrentMediaTime()
+        let matchDisplay = config.videoSync == .displayResample && speed == 1 && direction > 0
+        let audioTime = matchDisplay ? audio?.currentSeconds : nil
+        let mediaTime = audioTime ?? clock.seconds
+        let clockFrame = index.frameNumber(forSeconds: max(mediaTime, 0))
+        let timing: DisplayPlaybackSync.Timing?
+        if matchDisplay, let displayRefresh, let frameDuration = index.constantFrameDuration,
+           audioTime != nil || audio?.isStarting != true {
+            timing = displaySync.update(refresh: displayRefresh, frameDuration: frameDuration,
+                                        mediaTime: mediaTime, frame: clockFrame, audioTime: audioTime)
+            applyDisplayTiming(timing)
+        } else {
+            timing = nil
+            if matchDisplay { resetDisplayPlayback() }
+        }
+        let seconds = timing?.seconds ?? mediaTime
         if PlaybackDiagnostics.enabled {
             let host = CACurrentMediaTime(), report = PlaybackDiagnostics.shared
             if let previous = diagnosticLastTick {
@@ -978,8 +1006,8 @@ public final class PlayerCore {
             }
             diagnosticLastTick = (host, seconds)
         }
-        var n = index.frameNumber(forSeconds: max(seconds, 0))
         let last = index.frameCount - 1
+        var n = timing.map { min($0.frame, last) } ?? clockFrame
         let atEnd = direction > 0 && n >= last && seconds >= index.seconds(forFrame: last) + 1 / (info?.frameRate ?? 30)
         let atStart = direction < 0 && seconds < index.seconds(forFrame: 0)
         if let bounds = virtualPlaybackBounds {
@@ -1040,7 +1068,13 @@ public final class PlayerCore {
             osd("Start of file")
             return
         }
-        guard n != position else { return }
+        guard n != position else {
+            if let traceRefresh {
+                traceSelection(traceRefresh, clock: seconds, clockAt: clockAt, index: index,
+                               target: n, ready: cache.hasReadyFrame(n), output: nil)
+            }
+            return
+        }
         position = n   // not held: the edges above keep playback inside the segments
         updateExportForegroundDecode()
         announceSegment()
@@ -1049,7 +1083,8 @@ public final class PlayerCore {
         if (hlsSession != nil || isWebStream), direction > 0, holdForWebPicture(n) { return }
         // Skipping frames (spec §3): the decoded frame nearest the clock between it and the one on screen, within two
         // seconds of the clock — further back is another place (a seek), not a skipped stretch.
-        if PlaybackDiagnostics.enabled, cache.frame(n) == nil {
+        let targetFrame = cache.frame(n)
+        if PlaybackDiagnostics.enabled, targetFrame == nil {
             PlaybackDiagnostics.shared.record("frame_cache_miss", 1, group: "playback.tick")
         }
         let reach = Int(2 * speed * (info?.frameRate ?? 30)) + 1
@@ -1057,11 +1092,36 @@ public final class PlayerCore {
             direction < 0 ? (shown > n ? n...min(shown - 1, n + reach) : nil)
                 : (shown < n ? max(shown + 1, n - reach)...n : nil)
         }
-        if let frame = cache.frame(n) ?? passed.flatMap({ cache.nearest(to: n, within: $0) }), frame.number != displayedFrame {
+        let selected = targetFrame ?? passed.flatMap { cache.nearest(to: n, within: $0) }
+        let output = selected.flatMap { $0.number != displayedFrame ? $0 : nil }
+        if let traceRefresh {
+            traceSelection(traceRefresh, clock: seconds, clockAt: clockAt, index: index,
+                           target: n, ready: targetFrame != nil, output: output?.number)
+        }
+        if let frame = output {
             display(frame)
             noteShown()
         }
         delegate?.playerStateDidChange(self)
+    }
+
+    private func traceSelection(_ refresh: Int, clock: Double, clockAt: Double, index: FrameIndex,
+                                target: Int, ready: Bool, output: Int?) {
+        var readyBypassed: Int?
+        if let previous = displayedFrame, let output {
+            let gap = abs(output - previous) - 1
+            // Confirm cache readiness at the selection point for short skips. Seeks and large jumps
+            // must not turn a diagnostic into a scan of the cache on the main thread.
+            if (1...32).contains(gap) {
+                readyBypassed = ((min(previous, output) + 1)..<max(previous, output)).reduce(into: 0) { count, frame in
+                    if cache.hasReadyFrame(frame) { count += 1 }
+                }
+            }
+        }
+        PlaybackFrameTrace.shared?.record(.selection(refresh: refresh, clock: clock, clockAt: clockAt,
+                                                      previous: displayedFrame, target: target, targetPTS: index.pts(forFrame: target),
+                                                      ready: ready, output: output, readyBypassed: readyBypassed,
+                                                      exactIndex: index.isExact))
     }
 
     /// Hold both clocks for a cold web frame so a stalled read cannot look like the media ended.
@@ -1276,17 +1336,19 @@ public final class PlayerCore {
 
     /// Backward the clock runs on the host time at a negative rate and the audio waits (spec §3).
     private func restartClock() {
+        resetDisplayPlayback()
         // The frame playback starts on is not on screen yet (a new file, a seek the decoder has not reached; a stand-in
         // near it does not count): the clock and the sound start with it (`display`, `tick`), so the sound never runs
         // ahead of a decoder that is still on its way there. An undecodable frame does not hold playback.
         clockWaitsForPicture = displayedFrame != position && !cache.isUndecodable(position)
+        playbackGapAnchor = displayedFrame == position ? position : nil
         guard !clockWaitsForPicture else {
             clock.stop()
             audio?.pause()
             return
         }
         clock.followsAudio = direction > 0
-        clock.rate = speed * Double(direction)
+        applyClockRates()
         let start = max(currentSeconds, virtualPlaybackBounds?.lowerBound ?? currentSeconds)
         clock.start(at: start)
         if direction > 0 { audio?.play(fromSeconds: start, until: virtualPlaybackBounds?.upperBound) } else { audio?.pause() }
@@ -1409,6 +1471,18 @@ public final class PlayerCore {
         guard pendingHandoffTime == nil, !waitsForHandoffPicture || frame.number == position else { return }
         waitsForHandoffPicture = false
         StartupTrace.markOnce("first frame to view")
+        if !isPaused, !clockWaitsForPicture, speed == 1 {
+            if let previous = playbackGapAnchor {
+                let advance = (frame.number - previous) * direction
+                if advance > 0 { playbackGapAnchor = frame.number }
+                if advance > 1 {
+                    playbackSkippedFrames += advance - 1
+                    if PlaybackDiagnostics.enabled {
+                        PlaybackDiagnostics.shared.record("playback_gap_frames", Double(advance - 1), group: "playback.tick")
+                    }
+                }
+            } else { playbackGapAnchor = frame.number }
+        }
         displayedFrame = frame.number
         if viewingVisible { recordActualView() }
         delegate?.player(self, display: frame)
@@ -1637,10 +1711,39 @@ public final class PlayerCore {
     private func applySpeed(_ value: Double) {
         // With audio the clock follows the audio, whose time-pitch unit only spans 1/32…32.
         let range = audio != nil ? AudioOutput.rateRange : 0.01...100
-        speed = min(max(value, range.lowerBound), range.upperBound)
-        clock.rate = speed * Double(direction)
-        audio?.rate = Float(speed)
+        let next = min(max(value, range.lowerBound), range.upperBound)
+        let changed = next != speed
+        if changed { playbackGapAnchor = nil }
+        speed = next
+        if changed || direction != 1 { resetDisplayPlayback() }
+        applyClockRates()
         if !isPaused && direction < 0 { filler?.setReverseDemand(speed: speed, framesPerSecond: info?.frameRate ?? 30) }
+    }
+
+    private func resetDisplayPlayback() {
+        displaySync.reset()
+        applyDisplayTiming(nil)
+    }
+
+    private func applyDisplayTiming(_ timing: DisplayPlaybackSync.Timing?) {
+        let changed = displayVideoRate != timing?.videoRate || displayAudioRate != timing?.audioRate
+        if changed {
+            displayVideoRate = timing?.videoRate
+            displayAudioRate = timing?.audioRate
+            applyClockRates()
+        }
+        if changed || timing?.audioError != nil {
+            PlaybackFrameTrace.shared?.record(.displaySync(videoRate: timing?.videoRate, audioRate: timing?.audioRate,
+                                                           audioError: timing?.audioError,
+                                                           refreshesPerFrame: timing?.refreshesPerFrame))
+        }
+    }
+
+    private func applyClockRates() {
+        let rate = (displayVideoRate ?? speed) * Double(direction)
+        if clock.rate != rate { clock.rate = rate }
+        let audioRate = Float(displayAudioRate ?? speed)
+        if let audio, audio.rate != audioRate { audio.rate = audioRate }
     }
 
     /// What the hold-speed key changed, to put back on release (backlog 4.5); nil while not held.

@@ -8,13 +8,22 @@ public struct FrameIndex: Sendable {
     public let zeroPTS: Int64
     public let frameCount: Int
     public let isExact: Bool
+    /// Duration of a source picture if the exact PTS fit one cadence to within the stream's timestamp resolution.
+    public let constantFrameDuration: Double?
     private let ptsList: [Int64]
     private let keyframeList: [Int]
     private let ticksPerFrame: Double
 
     public init(pts: [Int64], keyframePTS: Set<Int64>, timeBase: Double, zeroPTS: Int64? = nil) {
         let sorted = Array(Set(pts)).sorted()
-        var keys = sorted.indices.filter { keyframePTS.contains(sorted[$0]) }
+        var keys: [Int] = []
+        let first = Double(sorted.first ?? 0)
+        let step = (Double(sorted.last ?? 0) - first) / Double(max(1, sorted.count - 1))
+        var constant = sorted.count >= 3 && step > 0 && timeBase.isFinite && timeBase > 0
+        for (frame, pts) in sorted.enumerated() {
+            if keyframePTS.contains(pts) { keys.append(frame) }
+            if constant, abs(Double(pts) - first - Double(frame) * step) > 1 { constant = false }
+        }
         if keys.first != 0 { keys.insert(0, at: 0) }
         ptsList = sorted
         keyframeList = keys
@@ -22,6 +31,7 @@ public struct FrameIndex: Sendable {
         self.zeroPTS = zeroPTS ?? sorted.first ?? 0
         frameCount = sorted.count
         isExact = true
+        constantFrameDuration = constant ? step * timeBase : nil
         ticksPerFrame = 0
     }
 
@@ -32,6 +42,7 @@ public struct FrameIndex: Sendable {
         zeroPTS = startPTS
         self.frameCount = frameCount
         isExact = false
+        constantFrameDuration = nil
         self.ticksPerFrame = ticksPerFrame
     }
 

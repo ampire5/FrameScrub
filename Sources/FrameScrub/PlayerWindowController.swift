@@ -2736,7 +2736,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         core.onColdPreviewMayResume = { [weak self] in self?.filmstripLoader?.resume() }
         core.onDisplayReferencesChange = { [weak self] in self?.refreshLowLatency() }
         videoView.effectClock = { [weak self] in self?.core.clock.seconds ?? 0 }
-        videoView.onTick = { [weak self] in self?.core.tick() }
+        videoView.onTick = { [weak self] trace, refresh in
+            self?.core.tick(traceRefresh: trace, displayRefresh: refresh)
+        }
         seekBar.onSeek = { [weak self] fraction in
             guard let self else { return }
             if let session = virtualCut {
@@ -6152,7 +6154,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func refreshStats() {
         guard statsPanel.isShown else { return }
         let picture = PictureStats(
-            scaler: videoView.scalerText, skippedFrames: videoView.skippedFrames, aspect: aspectStatus,
+            scaler: videoView.scalerText, skippedFrames: core.playbackSkippedFrames + videoView.skippedFrames, aspect: aspectStatus,
             colour: videoView.colorCorrection.statusText(autoFrame: autoColorFrame, autoPending: autoColorPending,
                                                          interval: core.config.autoColorInterval,
                                                          autoDelta: autoColorDelta, saved: core.config.saveColor,
@@ -6372,12 +6374,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
               let frame = lastFrame, let index = core.index else { return }
         let start = index.seconds(forFrame: frame.number)
         let end = frame.number + 1 < index.frameCount ? index.seconds(forFrame: frame.number + 1) : start
-        let candidate = core.cache.frame(frame.number + 1)
+        let candidate = core.config.videoSync == .audio ? core.cache.frame(frame.number + 1) : nil
         let canInterpolate = candidate.map {
             LLPresentation.canInterpolate(frame: frame.number, next: $0.number, start: start, end: end,
                                           playing: !core.isPaused, speed: core.speed, direction: core.direction)
         } ?? false
-        let settings = core.config.lowLatency.forPlayback(playing: !core.isPaused)
+        var settings = core.config.lowLatency.forPlayback(playing: !core.isPaused)
+        if core.config.videoSync == .displayResample { settings.intermediateFrames = 0 }
         videoView.lowLatency.noiseOnPause = core.config.lowLatency.noiseActive && !settings.noiseActive
         var noiseReferences: [TemporalNoiseReference] = []
         if settings.noiseActive {
