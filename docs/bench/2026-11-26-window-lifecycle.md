@@ -125,10 +125,14 @@ leaving hover invalidates a pending result.
 
 Build a debug executable with the project's FFmpeg dependency, then run from a desktop session. Pass an existing
 empty state directory and distinct fixture paths. Use three or more videos for `home`, ten for `open` or `close`,
-one local video for `launch`, and one GOP-25 fixture for `hover`.
+one local video for `launch` or `info-panel`, and one GOP-25 fixture for `hover`. The `cursor` check
+temporarily positions the pointer in the test window. Keep that window in front and use a local video long
+enough to keep playing for the idle delay.
 
 ```sh
 FRAMESCRUB_STARTUP_TRACE=1 .build/debug/FrameScrub --bench-window-lifecycle launch "$state_dir" "$media_dir/0.mp4"
+.build/debug/FrameScrub --bench-window-lifecycle info-panel "$state_dir" "$media_dir/0.mp4"
+.build/debug/FrameScrub --bench-window-lifecycle cursor "$state_dir" Tests/Fixtures/h264_cfr_gop250.mp4
 FRAMESCRUB_BENCH_WRITE_DELAY=0.5 .build/debug/FrameScrub --bench-window-lifecycle home "$state_dir" "$media_dir"/*.mp4
 FRAMESCRUB_BENCH_OPEN_LIMIT=1 .build/debug/FrameScrub --bench-window-lifecycle open "$state_dir" "$media_dir"/*.mp4
 .build/debug/FrameScrub --bench-window-lifecycle open "$state_dir" "$media_dir"/*.mp4

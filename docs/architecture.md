@@ -426,6 +426,8 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   HomeScreenKit starts sidebar and listing requests when Home is presented. The player releases preparation on
   transfer or shutdown and reuses the installed Home on later visits. When Home covers a closed file,
   the Metal video view parks its display link and resumes on the next open.
+  While Home is shown, the controller hides the player's Info panel and stops its refresh timer. Returning to
+  an open video restores the panel according to the saved visibility preference.
 - Browser → `FrameScrubHomeSource` → listings/posters/catalog → HomeScreenKit UI. Playlist navigation and
   persisted sort/history are application responsibilities at the integration boundary.
   The completed Recent listing also drives `HomeRecentEmptyState`. Its native Open Video button uses the same
@@ -586,6 +588,10 @@ blocking the main thread. Successful writes refresh the current scene from the s
 before that scene was closed and reopened; stale detail reads cannot overwrite the refreshed snapshot.
 App Logitech input is bridged through MouseService
 (`LogiMouseBridge`); LogiHIDPP also supplies shared hardware types. See [kit workflow](kits.md).
+
+The player window restarts a one-shot cursor deadline on pointer activity over the video. After 1.5 seconds
+it checks for controls and overlays under the pointer before asking AppKit to hide it until motion. Home,
+loss of window focus and scrubbing cancel that deadline. Wheel scrubbing and Mouse Scrub own their own hides.
 
 The optional Mouse Scrub mode is local to the player. `MouseMotionInput` reads Game Controller's
 unaccelerated mouse deltas and parks and hides the cursor while the player owns the mode. The window scales the
