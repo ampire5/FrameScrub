@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import Synchronization
 
@@ -77,16 +78,6 @@ public struct ExportResult: Equatable, Sendable {
     }
 }
 
-public final class CancellationFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-
-    public init() {}
-
-    public func cancel() { lock.withLock { cancelled = true } }
-    public var isCancelled: Bool { lock.withLock { cancelled } }
-}
-
 public struct CopiedFrame: Sendable {
     public let data: Data
     public let fallbackReason: String?
@@ -117,62 +108,78 @@ public final class FrameExporter: @unchecked Sendable {
         self.settings = settings
     }
 
-    public func saveFrame(_ frame: DecodedFrame, seconds: Double,
+    public func saveFrame(_ frame: DecodedFrame, seconds: Double, view: VRViewSnapshot? = nil,
                           completion: @escaping @Sendable (Result<SavedFrame, Error>) -> Void) {
         saveQueue.async {
             completion(Result {
                 let (directory, fallback) = try self.outputDirectory()
-                return try self.write(frame, seconds: seconds, into: directory, fallback: fallback, scale: self.settings.saveScale)
+                return try self.write(frame, seconds: seconds, into: directory, fallback: fallback, scale: self.settings.saveScale,
+                                      geometry: self.settings.geometry, view: view)
             })
         }
     }
 
     /// PNG bytes of `frame` for the clipboard. Rendering and upscaling run on the save queue.
-    public func copyFrame(_ frame: DecodedFrame, completion: @escaping @Sendable (Result<CopiedFrame, Error>) -> Void) {
+    public func copyFrame(_ frame: DecodedFrame, view: VRViewSnapshot? = nil,
+                          completion: @escaping @Sendable (Result<CopiedFrame, Error>) -> Void) {
         saveQueue.async {
             completion(Result {
                 let png = try self.renderer.pngData(frame, rotationClockwise: self.rotationClockwise, scale: self.settings.saveScale,
                                                     screen: self.settings.screenPixels, upscaler: self.settings.upscaler,
-                                                    color: self.settings.color, geometry: self.settings.geometry)
+                                                    color: self.settings.color, geometry: self.settings.geometry, view: view)
                 return CopiedFrame(data: png.data, fallbackReason: png.fallbackReason)
             })
         }
     }
 
     public func exportRange(_ range: ClosedRange<Int>, selection: ExportSelection = .all, index: FrameIndex,
+                            view: VRViewSnapshot? = nil, sourcePicture: Bool = false,
+                            cameraOrientation: (@Sendable (Double) -> SIMD4<Float>?)? = nil,
+                            foreground: VRExportForeground? = nil,
                             progress: @escaping @Sendable (Int, Int) -> Void,
                             completion: @escaping @Sendable (Result<ExportResult, Error>) -> Void) -> CancellationFlag {
-        let flag = CancellationFlag()
+        let flag = foreground.map { gate in CancellationFlag(wake: gate.wakeWaiters) } ?? CancellationFlag()
         let thread = Thread {
-            completion(Result { try self.runExport(range, selection: selection, index: index, flag: flag, progress: progress) })
+            completion(Result {
+                try self.runExport(range, selection: selection, index: index, view: sourcePicture ? nil : view,
+                                   geometry: sourcePicture ? .identity : self.settings.geometry, cameraOrientation: cameraOrientation,
+                                   foreground: foreground, flag: flag, progress: progress)
+            })
         }
         thread.qualityOfService = .utility
         thread.start()
         return flag
     }
 
+    /// The paths export will try, before any directory is created or checked for writability.
+    var destination: (primary: URL, fallback: URL, format: ImageFormat) {
+        (folder ?? settings.naming.directory(forVideo: nameURL),
+         FrameNaming.fallbackDirectory(forVideo: nameURL, root: settings.fallbackRoot),
+         settings.format)
+    }
+
     /// The configured directory, or `<fallbackRoot>/<video-name>` when it cannot be written.
     func outputDirectory() throws -> (URL, Bool) {
         let fm = FileManager.default
-        let primary = folder ?? settings.naming.directory(forVideo: nameURL)
+        let (primary, fallback, _) = destination
         if (try? fm.createDirectory(at: primary, withIntermediateDirectories: true)) != nil,
            fm.isWritableFile(atPath: primary.path) {
             return (primary, false)
         }
-        let fallback = FrameNaming.fallbackDirectory(forVideo: nameURL, root: settings.fallbackRoot)
         try fm.createDirectory(at: fallback, withIntermediateDirectories: true)
         return (fallback, true)
     }
 
-    private func write(_ frame: DecodedFrame, seconds: Double, into directory: URL, fallback: Bool, scale: OutputSize) throws -> SavedFrame {
-        let source = settings.geometry.displaySize(of: FrameImageRenderer.uprightSize(of: frame, rotationClockwise: rotationClockwise))
+    private func write(_ frame: DecodedFrame, seconds: Double, into directory: URL, fallback: Bool, scale: OutputSize,
+                       geometry: DisplayGeometry, view: VRViewSnapshot?) throws -> SavedFrame {
+        let source = view?.pixelSize ?? geometry.displaySize(of: FrameImageRenderer.uprightSize(of: frame, rotationClockwise: rotationClockwise))
         let target = scale.targetSize(source: source, screen: settings.screenPixels) ?? source
         let name = settings.naming.fileName(forVideo: nameURL, frame: frame.number, seconds: seconds, format: settings.format,
                                             suffix: scale.suffix(source: source, target: target))
         let url = directory.appendingPathComponent(name)
         let reason = try renderer.write(frame, rotationClockwise: rotationClockwise, format: settings.format,
                            quality: settings.quality, scale: scale, screen: settings.screenPixels, upscaler: settings.upscaler,
-                           color: settings.color, geometry: settings.geometry, to: url)
+                           color: settings.color, geometry: geometry, view: view, to: url)
         var saved = SavedFrame(url: url, usedFallbackDirectory: fallback, fallbackReason: reason)
         saved.inPageFolder = !fallback && folder != nil
         return saved
@@ -180,20 +187,30 @@ public final class FrameExporter: @unchecked Sendable {
 
     /// Decodes the range once. Each window offers its first frame, or with `sharpest` every frame of it competes
     /// (sharp export spec §3.3); `skipBlurry` and `skipDuplicates` then drop windows. Progress counts windows done.
-    private func runExport(_ range: ClosedRange<Int>, selection: ExportSelection, index: FrameIndex, flag: CancellationFlag,
+    private func runExport(_ range: ClosedRange<Int>, selection: ExportSelection, index: FrameIndex,
+                           view: VRViewSnapshot?, geometry: DisplayGeometry, cameraOrientation: (@Sendable (Double) -> SIMD4<Float>?)?,
+                           foreground: VRExportForeground?, flag: CancellationFlag,
                            progress: @escaping @Sendable (Int, Int) -> Void) throws -> ExportResult {
+        @Sendable func mayStart() -> Bool { foreground?.waitForTurn(untilCancelled: flag) ?? true }
+        guard mayStart() else { return ExportResult(written: 0) }
         let (directory, fallback) = try outputDirectory()
         let selected = selection.frames(in: range, index: index)
         guard let first = selected.first else { return ExportResult(written: 0) }
         let windows = settings.sharpest ? selection.windows(in: range, index: index) : []
         let last = settings.sharpest ? range.upperBound : selected[selected.count - 1]
         let wanted = Set(selected)
+        guard mayStart() else { return ExportResult(written: 0) }
         let decoder = try VideoDecoder(source: MediaSource(url: videoURL, readCache: readCache), index: index)
+        guard mayStart() else { return ExportResult(written: 0) }
         try decoder.seek(toFrame: first)
 
         let workers = OperationQueue()
-        workers.maxConcurrentOperationCount = max(1, settings.threads)
-        let slots = DispatchSemaphore(value: max(1, settings.threads) * 2)   // bounds frames held in memory
+        workers.qualityOfService = .utility
+        // Projection and encoding share the measured local image-worker budget (see RecentThumbnailer.localWorkers).
+        let concurrency = view == nil && foreground == nil ? max(1, settings.threads)
+            : max(1, min(settings.threads, RecentThumbnailer.localWorkers))
+        workers.maxConcurrentOperationCount = concurrency
+        let slots = DispatchSemaphore(value: concurrency * 2)   // bounds frames held in memory
         struct Accounting: Sendable {
             var written = 0
             var blurry = 0
@@ -214,15 +231,22 @@ public final class FrameExporter: @unchecked Sendable {
             }
             progress(count, selected.count)
         }
-        /// Queues `frame` for writing; false once the export is cancelled.
-        func save(_ frame: DecodedFrame) -> Bool {
+        struct Candidate {
+            let frame: DecodedFrame
+            let view: VRViewSnapshot?
+        }
+        /// Queues a frame for writing, returning false once the export is cancelled.
+        func save(_ candidate: Candidate) -> Bool {
+            let frame = candidate.frame
             slots.wait()
             if flag.isCancelled { slots.signal(); return false }
             let seconds = index.seconds(forPTS: frame.pts)
             workers.addOperation {
                 defer { slots.signal() }
+                guard mayStart() else { return }
                 do {
-                    _ = try self.write(frame, seconds: seconds, into: directory, fallback: fallback, scale: self.settings.exportScale)
+                    _ = try self.write(frame, seconds: seconds, into: directory, fallback: fallback, scale: self.settings.exportScale,
+                                       geometry: geometry, view: candidate.view)
                     done(.written)
                 } catch {
                     accounting.withLock { if $0.failure == nil { $0.failure = error } }
@@ -232,18 +256,29 @@ public final class FrameExporter: @unchecked Sendable {
             return true
         }
         var duplicateFilter = settings.skipDuplicates.map(DuplicateFilter.init(minimumChange:))
-        /// Saves the frame a window chose unless it repeats the last saved one; false once the export is cancelled.
-        func offer(_ frame: DecodedFrame) -> Bool {
+        func analysisImage(_ candidate: Candidate, maxSide: Int) throws -> CIImage {
+            let image = FrameImageRenderer.image(for: candidate.frame, rotationClockwise: 0, toneMapToSDR: true)
+            guard let view = candidate.view else { return image }
+            let output = settings.exportScale.targetSize(source: view.pixelSize, screen: settings.screenPixels) ?? view.pixelSize
+            let scale = min(1, CGFloat(maxSide) / max(output.width, output.height))
+            let size = CGSize(width: max(1, (output.width * scale).rounded()), height: max(1, (output.height * scale).rounded()))
+            guard let picture = VRProjectionRenderer.project(image, view: view, size: size) else {
+                throw FrameImageRendererError.projectionFailed
+            }
+            return settings.color.apply(to: picture)
+        }
+        func offer(_ candidate: Candidate) throws -> Bool {
+            guard mayStart() else { return false }
             if duplicateFilter != nil {
-                let signature = SceneSignature.of(FrameImageRenderer.image(for: frame, rotationClockwise: 0, toneMapToSDR: true))
+                let signature = SceneSignature.of(try analysisImage(candidate, maxSide: SceneSignature.width * 4))
                 guard duplicateFilter!.keeps(signature) else { done(.duplicate); return true }
             }
-            return save(frame)
+            return save(candidate)
         }
-        func apply(_ decisions: [SharpPicker<DecodedFrame>.Decision]) -> Bool {
+        func apply(_ decisions: [SharpPicker<Candidate>.Decision]) throws -> Bool {
             for decision in decisions {
                 if decision.write {
-                    guard offer(decision.payload) else { return false }
+                    guard try offer(decision.payload) else { return false }
                 } else {
                     done(.blurry)
                 }
@@ -253,30 +288,39 @@ public final class FrameExporter: @unchecked Sendable {
 
         // Without `skipBlurry` every window is written: threshold 0, decided as soon as the next window starts.
         var picker = settings.sharpest || settings.skipBlurry != nil
-            ? SharpPicker<DecodedFrame>(threshold: settings.skipBlurry?.threshold ?? 0, neighbours: settings.skipBlurry?.neighbours ?? 1)
+            ? SharpPicker<Candidate>(threshold: settings.skipBlurry?.threshold ?? 0, neighbours: settings.skipBlurry?.neighbours ?? 1)
             : nil
         var window = -1
         var decodeError: Error?
         // Each frame drains its own autorelease pool (true: go on): what the decoder and the sharpness meter leave
         // autoreleased holds decoded frames, IOSurfaces of VTDecoderXPCService that would pile up for the whole export.
-        while !flag.isCancelled, autoreleasepool(invoking: { () -> Bool in
-            let next: DecodedFrame?
-            do { next = try decoder.nextFrame() } catch { decodeError = error; return false }
-            guard let frame = next, frame.number <= last else { return false }
-            if settings.sharpest {
-                guard frame.number >= range.lowerBound else { return true }
-                while window < 0 || frame.number > windows[window].upperBound { window += 1 }
-            } else {
-                guard wanted.contains(frame.number) else { return true }
-                window += 1
-            }
-            if picker != nil {
-                let decisions = picker!.add(window: window, score: SharpnessMeter.score(frame.pixelBuffer), payload: frame)
-                return apply(decisions)
-            }
-            return offer(frame)
-        }) {}
-        if decodeError == nil, !flag.isCancelled, let decisions = picker?.finish() { _ = apply(decisions) }
+        do {
+            while !flag.isCancelled, try autoreleasepool(invoking: { () throws -> Bool in
+                guard mayStart(), let frame = try decoder.nextFrame(), frame.number <= last else { return false }
+                if settings.sharpest {
+                    guard frame.number >= range.lowerBound else { return true }
+                    while window < 0 || frame.number > windows[window].upperBound { window += 1 }
+                } else {
+                    guard wanted.contains(frame.number) else { return true }
+                    window += 1
+                }
+                // Resolve motion once per candidate, on this worker. A winner keeps the very same view for writing.
+                guard mayStart() else { return false }
+                var frameView = view
+                frameView?.cameraOrientation = cameraOrientation?(index.seconds(forPTS: frame.pts))
+                let candidate = Candidate(frame: frame, view: frameView)
+                if picker != nil {
+                    guard mayStart() else { return false }
+                    let score = try frameView == nil ? SharpnessMeter.score(frame.pixelBuffer)
+                        : SharpnessMeter.score(analysisImage(candidate, maxSide: SharpnessMeter.maxWidth))
+                    return try apply(picker!.add(window: window, score: score, payload: candidate))
+                }
+                return try offer(candidate)
+            }) {}
+            if !flag.isCancelled, let decisions = picker?.finish() { _ = try apply(decisions) }
+        } catch {
+            decodeError = error
+        }
         workers.waitUntilAllOperationsAreFinished()
         let result = accounting.withLock { $0 }
         if let failure = result.failure ?? decodeError { throw failure }

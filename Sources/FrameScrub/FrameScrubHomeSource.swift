@@ -23,11 +23,26 @@ import HomeScreenModel
         view?.location == .source(Self.everythingID) && everythingPage.containsKeyboardFocus
     }
 
+    var preparingRecent = false
+    private(set) var preparedBrowser: HomeBrowserView?
+
+    func initialToolbarSource(for browser: HomeBrowserView) -> String? {
+        guard preparingRecent else { return nil }
+        preparedBrowser = browser
+        return HomeRecent.source
+    }
+
+    func takePreparedBrowser() -> HomeBrowserView? {
+        defer { preparedBrowser = nil }
+        return preparedBrowser
+    }
+
     weak var view: HomeBrowserView?
     var catalogs: [String: PluginCatalogSource] = [:]
     var onCut: ((PluginCatalogSource, String, Bool) -> Void)?
     var onCatalogNavigation: (() -> Void)?
     var onSidebarChange: (() -> Void)?
+    var onRecentEmpty: ((Bool) -> Void)?
     var filesInUse: (() -> [URL])?
     private var changingFiles = false
 
@@ -42,6 +57,7 @@ import HomeScreenModel
     var onMenu: ((URL, String) -> Void)?
 
     private let recentURLs: () -> [URL]
+    private let resumeStore: ResumeStore
     private let stashPage: () -> NSView?
     private let hasStash: () -> Bool
     private let unreadable: UnreadableFiles
@@ -101,20 +117,20 @@ import HomeScreenModel
     }
 
     init(folderSorts: FolderSorts, defaultSort: @escaping () -> BrowserSort, recentURLs: @escaping () -> [URL],
-         thumbnails: ThumbnailStore, thumbnailer: RecentThumbnailer, stashPage: @escaping () -> NSView?,
+         resumeStore: ResumeStore, thumbnails: ThumbnailStore, thumbnailer: RecentThumbnailer, stashPage: @escaping () -> NSView?,
          hasStash: @escaping () -> Bool, unreadable: UnreadableFiles? = nil) {
         self.folderSorts = folderSorts
         self.defaultSort = defaultSort
         self.recentURLs = recentURLs
+        self.resumeStore = resumeStore
         self.stashPage = stashPage
         self.hasStash = hasStash
         self.unreadable = unreadable ?? UnreadableFiles()
-        recentPictures = PictureQueue(store: thumbnails, thumbnailer: thumbnailer, prefix: "recent:", atPosition: true)
+        recentPictures = PictureQueue(store: thumbnails, thumbnailer: thumbnailer, prefix: "recent:", resumeStore: resumeStore)
         // A folder of a few hundred videos: ~40 KB each at 480 px; the newest 2 000 are kept.
         let posters = ThumbnailStore(directory: ThumbnailStore.defaultDirectory.appendingPathComponent("posters"),
                                      limit: 2000, maxSide: ThumbnailStore.configuredSide(poster: true))
-        folderPictures = PictureQueue(store: posters, thumbnailer: RecentThumbnailer(store: posters), prefix: "",
-                                      atPosition: false)
+        folderPictures = PictureQueue(store: posters, thumbnailer: RecentThumbnailer(store: posters), prefix: "")
         folderPictures.onMade = { [weak self] url in self?.coverPosterMade(url) }
         folderPictures.onHave = { [weak self] url in self?.posterIn(url) }
         for queue in [recentPictures, folderPictures] {
@@ -220,7 +236,7 @@ import HomeScreenModel
     /// one pending read, and changes to one listing never read it twice at the same time.
     private lazy var folderReader = LatestOnlyWorker<FolderRead>(
         label: "framescrub.home-listing", qos: .utility, limit: 2, canRunTogether: { $0.id != $1.id }
-    ) { [weak self] request in
+    ) { [weak self, resumeStore] request in
         guard !request.flag.isCancelled else { return }
         if request.recursive, let cached = try? MediaCatalog.shared.recursiveListing(in: request.folder),
            !request.flag.isCancelled {
@@ -250,9 +266,8 @@ import HomeScreenModel
                 try? MediaCatalog.shared.storeRecursiveListing(entries, in: request.folder, scannedAt: scannedAt)
             }
             let urls = entries.filter(\.isFile).map(\.url)
-            let resume = ResumeStore()
             let positions = Dictionary(entries.filter(\.isFile).compactMap { entry -> (String, ResumeEntry)? in
-                guard let size = entry.size, let saved = resume.entry(for: entry.url, size: size) else { return nil }
+                guard let size = entry.size, let saved = resumeStore.entry(for: entry.url, size: size) else { return nil }
                 return (entry.url.path, saved)
             }, uniquingKeysWith: { a, _ in a })
             let facts = FileFactsStore.shared.facts(for: urls)
@@ -501,7 +516,7 @@ import HomeScreenModel
         let folders = ids.compactMap { byID[$0] }.filter { $0.kind == .folder }
         folderCardIDs = folders.filter { !$0.isDimmed }.map(\.id)
         factsTask?.cancel()
-        let store = folderPictures.store, generation = coverGeneration
+        let store = folderPictures.store, generation = coverGeneration, resumeStore = resumeStore
         factsTask = Task { @MainActor [weak self] in
             // A slow listing must not hold up cached covers for the other cards.
             for entry in folders {
@@ -517,9 +532,8 @@ import HomeScreenModel
                     let url = entry.url
                     let read = await Task.detached(priority: .utility) { () -> (CardSummary, [URL])? in
                         guard let entries = try? HomeFolders.entries(in: url) else { return nil }
-                        let store = ResumeStore()
                         let positions = Dictionary(entries.filter(\.isFile).compactMap { item -> (URL, ResumeEntry)? in
-                            guard let size = item.size, let saved = store.entry(for: item.url, size: size) else { return nil }
+                            guard let size = item.size, let saved = resumeStore.entry(for: item.url, size: size) else { return nil }
                             return (item.url, saved)
                         }, uniquingKeysWith: { a, _ in a })
                         return (HomeFolders.summary(of: entries, resume: { positions[$0] }), HomeFolders.coverVideos(entries))
@@ -613,6 +627,7 @@ import HomeScreenModel
         default: return
         }
         active.continuation.yield(BrowserListing(entries: entries, complete: true))
+        if active.location == .source(HomeRecent.source) { onRecentEmpty?(entries.isEmpty) }
     }
 
     private func pictureFailed(_ url: URL, _ failure: RecentThumbnailer.Failure) {
@@ -809,8 +824,7 @@ import HomeScreenModel
         }
         return source == HomeRecent.stash
             ? HomeSourceInfo(title: "Stash", page: stashPage())
-            : HomeSourceInfo(title: "Recent", sortKeys: [.date, .name], groupsByDate: true, noun: "video",
-                             emptyHint: "Drop a video here or choose File → Open (⌘O).")
+            : HomeSourceInfo(title: "Recent", sortKeys: [.date, .name], groupsByDate: true, noun: "video")
     }
 
     // MARK: Favorites and sidebar
@@ -968,14 +982,15 @@ import HomeScreenModel
         let urls = recentURLs()
         recentDimmed = []
         let first = HomeRecent.entries(urls, resume: { positions[$0.path] }, facts: facts, dimmed: [])
-        let store = factsStore
+        let store = factsStore, resumeStore = resumeStore
         return AsyncThrowingStream { continuation in
             let id = self.keepListing(continuation, at: .source(HomeRecent.source))
-            continuation.yield(BrowserListing(entries: first.filter { !self.unreadable.contains($0) }, complete: true))
+            let entries = first.filter { !unreadable.contains($0) }
+            continuation.yield(BrowserListing(entries: entries, complete: true))
+            onRecentEmpty?(entries.isEmpty)
             let task = Task { @MainActor [weak self] in
                 let loaded = await Task.detached(priority: .utility) {
-                    let resume = ResumeStore()
-                    let positions = Dictionary(urls.compactMap { url in resume.entry(for: url).map { (url.path, $0) } },
+                    let positions = Dictionary(urls.compactMap { url in resumeStore.entry(for: url).map { (url.path, $0) } },
                                                uniquingKeysWith: { a, _ in a })
                     return (store.facts(for: urls), positions)
                 }.value

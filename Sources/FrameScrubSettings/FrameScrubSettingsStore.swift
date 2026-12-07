@@ -24,7 +24,11 @@ public final class FrameScrubSettingsStore: SettingsStore {
     /// The window wrote the wheel mode: the player sets the wheel to it.
     public var onWheelFreeSpinWrite: (() -> Void)?
 
+    public nonisolated static let playbackControlsDefaultsKey = "timeline-controls-always"
+    public var onPlaybackControlsWrite: ((Bool) -> Void)?
+
     public nonisolated static let thumbnailKeys: Set<String> = ["thumbnail-format", "thumbnail-quality", "thumbnail-cache-mib", "thumbnail-poster-size", "thumbnail-recent-size"]
+    public nonisolated static let windowKeys = thumbnailKeys.union([wheelFreeSpinKey, playbackControlsDefaultsKey])
 
     private let preferences: PreferencesStore
     private let defaults: UserDefaults
@@ -32,6 +36,7 @@ public final class FrameScrubSettingsStore: SettingsStore {
     private let clearColor: (String, ColorLayerHit.Level) -> Void
     /// The config as last announced, to tell which keys a change touched.
     private var announced: Config
+    private var announcedPlaybackControls: Bool
 
     /// `colorLayers` is the open video's file and folder values (nil: no video); `clearColor` drops one key of one
     /// level (the player redraws).
@@ -43,6 +48,7 @@ public final class FrameScrubSettingsStore: SettingsStore {
         self.colorLayers = colorLayers
         self.clearColor = clearColor
         announced = preferences.config
+        announcedPlaybackControls = defaults.bool(forKey: Self.playbackControlsDefaultsKey)
         preferences.addObserver { [weak self] config in
             if Thread.isMainThread {
                 MainActor.assumeIsolated { self?.preferencesDidChange(config) }
@@ -68,6 +74,13 @@ public final class FrameScrubSettingsStore: SettingsStore {
         announce([Self.wheelFreeSpinKey])
     }
 
+    func playbackControlsDidChange() {
+        let shown = defaults.bool(forKey: Self.playbackControlsDefaultsKey)
+        guard shown != announcedPlaybackControls else { return }
+        announcedPlaybackControls = shown
+        announce([Self.playbackControlsDefaultsKey])
+    }
+
     private func announce(_ keys: [String]) {
         guard !keys.isEmpty else { return }
         NotificationCenter.default.post(name: .settingsStoreDidChange, object: self, userInfo: ["keys": keys])
@@ -85,6 +98,7 @@ public final class FrameScrubSettingsStore: SettingsStore {
         if key == "thumbnail-quality" { return String(Int((ThumbnailEncoding.configured(defaults).quality * 100).rounded())) }
         if key == "thumbnail-cache-mib" { return String(MediaCatalog.configuredImageLimitMiB(defaults)) }
         if key == Self.wheelFreeSpinKey { return wheelFreeSpin ? "yes" : "no" }
+        if key == Self.playbackControlsDefaultsKey { return defaults.bool(forKey: key) ? "yes" : "no" }
         return preferences.config.text(forKey: key).map { Self.shown($0, forKey: key) }
     }
 
@@ -95,6 +109,7 @@ public final class FrameScrubSettingsStore: SettingsStore {
         if key == "thumbnail-quality" { return "80" }
         if key == "thumbnail-cache-mib" { return "256" }
         if key == Self.wheelFreeSpinKey { return "yes" }
+        if key == Self.playbackControlsDefaultsKey { return "no" }
         return Config().text(forKey: key).map { Self.shown($0, forKey: key) } ?? ""
     }
 
@@ -116,7 +131,9 @@ public final class FrameScrubSettingsStore: SettingsStore {
         if key == "thumbnail-format" { return ThumbnailEncoding.Format(rawValue: value) == nil ? "JPEG, HEIC or AVIF" : nil }
         if key == "thumbnail-quality" { return Int(value).map { (10...100).contains($0) } == true ? nil : "10–100" }
         if key == "thumbnail-cache-mib" { return Int(value).map { (16...65536).contains($0) } == true ? nil : "16–65536 MiB" }
-        if key == Self.wheelFreeSpinKey { return ["yes", "no"].contains(value) ? nil : "yes or no" }
+        if key == Self.wheelFreeSpinKey || key == Self.playbackControlsDefaultsKey {
+            return ["yes", "no"].contains(value) ? nil : "yes or no"
+        }
         var config = preferences.config
         guard value.rangeOfCharacter(from: .newlines) == nil, config.set(key, Self.written(value, forKey: key)) else {
             return "Not a valid value"
@@ -137,6 +154,14 @@ public final class FrameScrubSettingsStore: SettingsStore {
             defaults.set(value == "yes", forKey: Self.wheelFreeSpinDefaultsKey)
             announce([key])
             onWheelFreeSpinWrite?()
+            return
+        }
+        if key == Self.playbackControlsDefaultsKey {
+            guard validate(value, forKey: key) == nil else { return }
+            let shown = value == "yes"
+            defaults.set(shown, forKey: key)
+            onPlaybackControlsWrite?(shown)
+            playbackControlsDidChange()
             return
         }
         try preferences.update([key]) { _ = $0.set(key, Self.written(value, forKey: key)) }
@@ -174,9 +199,8 @@ public final class FrameScrubSettingsStore: SettingsStore {
     /// (FrameScrub's defaults do not depend on the Mac).
     public func removeValues(forKeys keys: [String]) throws {
         let defaults = Config()
-        if keys.contains(Self.wheelFreeSpinKey) { try setValue("yes", forKey: Self.wheelFreeSpinKey) }
-        for key in keys where Self.thumbnailKeys.contains(key) { try setValue(defaultValue(forKey: key), forKey: key) }
-        let conf = keys.filter { $0 != Self.wheelFreeSpinKey && !Self.thumbnailKeys.contains($0) }
+        for key in keys where Self.windowKeys.contains(key) { try setValue(defaultValue(forKey: key), forKey: key) }
+        let conf = keys.filter { !Self.windowKeys.contains($0) }
         guard !conf.isEmpty else { return }
         try preferences.update(conf) { config in
             for key in conf { if let text = defaults.text(forKey: key) { _ = config.set(key, text) } }

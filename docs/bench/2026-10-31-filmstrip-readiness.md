@@ -221,3 +221,22 @@ cold-read dwell. The measurements cover the configured network policy on local s
 ```
 
 Add `--network` to use the network reading policy.
+
+## Full screenful before hover, 2026-11-27
+
+Apple M4 Max, macOS 27.2.1, arm64 debug. The folded-view bench starts with
+one decoded keyframe and holds foreground admission closed for the first
+50 ms. Times include that hold. It checks delivery through the actual preview
+decoder with no pointer input and checks that the folded view stays clean.
+
+| File and policy | Ready before reveal | Time to last prepared picture |
+|---|---:|---:|
+| Local H.264 fixture, network policy, previous playback preparation | 1 / 3 | 73 ms |
+| Same fixture and policy, updated playback preparation | 3 / 3 | 90 ms |
+| Same fixture, paused, forced slow-read branch | 3 / 3 | 350 ms |
+| 4.2 GiB MP4 on mounted SMB, network policy | 28 / 28 | 830 ms |
+
+The SMB run exercises real reads, decoding, and the folded view with the
+foreground gate released. The separate playing-film bench drives live playback.
+Folded preparation remains one utility request at a time. A slow successful read
+on a mount now leaves the remaining screenful queued and schedules one wake.

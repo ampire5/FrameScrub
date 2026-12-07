@@ -2,6 +2,27 @@ import Foundation
 import Darwin
 import Synchronization
 
+public struct VRResumeState: Codable, Equatable, Sendable {
+    public enum Mode: Codable, Equatable, Sendable {
+        case automatic, ordinary, manual(VRFormat)
+    }
+
+    public var mode: Mode
+    public var formatForViewpoint: VRFormat?
+    public var viewpoint: VRViewpoint
+    public var eye: VREye
+    public var stabilized: Bool
+
+    public init(mode: Mode = .automatic, formatForViewpoint: VRFormat? = nil,
+                viewpoint: VRViewpoint = VRViewpoint(), eye: VREye = .left, stabilized: Bool = true) {
+        self.mode = mode
+        self.formatForViewpoint = formatForViewpoint
+        self.viewpoint = viewpoint
+        self.eye = eye
+        self.stabilized = stabilized
+    }
+}
+
 public struct ResumeEntry: Codable, Equatable, Sendable {
     public var position: Double
     public var loopA: Double?
@@ -12,18 +33,21 @@ public struct ResumeEntry: Codable, Equatable, Sendable {
     public var duration: Double?
     /// The file's own colour values (`auto-color`, `auto-color-strength`, `vibrance-on`, `vibrance`), as the config spells them (colour memory spec §4).
     public var color: [String: String]?
+    public var vr: VRResumeState?
     /// Actual viewing time, independent of colour edits or background probes. Absent in legacy user records.
     public var lastViewedAt: Date?
     public var updated: Date
 
     public init(position: Double, loopA: Double? = nil, loopB: Double? = nil, marks: [[Double]]? = nil,
-                duration: Double? = nil, color: [String: String]? = nil, lastViewedAt: Date? = nil, updated: Date = Date()) {
+                duration: Double? = nil, color: [String: String]? = nil, vr: VRResumeState? = nil,
+                lastViewedAt: Date? = nil, updated: Date = Date()) {
         self.position = position
         self.loopA = loopA
         self.loopB = loopB
         self.marks = marks
         self.duration = duration
         self.color = color
+        self.vr = vr
         self.updated = updated
         self.lastViewedAt = lastViewedAt
     }
@@ -54,10 +78,12 @@ public final class ResumeStore: @unchecked Sendable {
             var colorWasSet = false
             var color: [String: String]?
             var colorUpdated: Date?
+            var vr: VRResumeState?
+            var vrUpdated: Date?
             var viewedAt: Date?
 
             var updated: Date {
-                [saved?.updated, colorUpdated, viewedAt].compactMap { $0 }.max() ?? .distantPast
+                [saved?.updated, colorUpdated, vrUpdated, viewedAt].compactMap { $0 }.max() ?? .distantPast
             }
 
             func followed(by newer: Mutation) -> Mutation {
@@ -72,13 +98,17 @@ public final class ResumeStore: @unchecked Sendable {
                     result.color = newer.color
                     result.colorUpdated = newer.colorUpdated
                 }
+                if let vr = newer.vr {
+                    result.vr = vr
+                    result.vrUpdated = newer.vrUpdated
+                }
                 result.viewedAt = [viewedAt, newer.viewedAt].compactMap { $0 }.max()
                 return result
             }
 
             func applying(to baseline: ResumeEntry?) -> ResumeEntry? {
                 // Clearing a colour that does not exist creates neither an entry nor an updated bump.
-                guard saved != nil || viewedAt != nil || color != nil || baseline != nil else { return nil }
+                guard saved != nil || viewedAt != nil || color != nil || vr != nil || baseline != nil else { return nil }
                 var entry = baseline ?? ResumeEntry(position: 0, updated: updated)
                 if let saved {
                     entry.position = saved.position
@@ -86,13 +116,20 @@ public final class ResumeStore: @unchecked Sendable {
                     entry.loopB = saved.loopB
                     entry.marks = saved.marks
                     entry.duration = saved.duration
-                    // A first save may seed colour. An existing disk entry owns its colour until setColor.
-                    if baseline == nil { entry.color = saved.color }
+                    // A first save can seed a snapshot. Existing fields have independent writers.
+                    if baseline == nil {
+                        entry.color = saved.color
+                        entry.vr = saved.vr
+                    }
                     entry.updated = max(entry.updated, saved.updated)
                 }
                 if colorWasSet, color != nil || entry.color != nil {
                     entry.color = color
                     entry.updated = max(entry.updated, colorUpdated ?? entry.updated)
+                }
+                if let vr {
+                    entry.vr = vr
+                    entry.updated = max(entry.updated, vrUpdated ?? entry.updated)
                 }
                 entry.lastViewedAt = [entry.lastViewedAt, saved?.lastViewedAt, viewedAt].compactMap { $0 }.max()
                 if let viewedAt { entry.updated = max(entry.updated, viewedAt) }
@@ -316,6 +353,7 @@ public final class ResumeStore: @unchecked Sendable {
             // presence of a colour value, decides whether save may seed colour in foreground memory.
             if let previous = state.entries[key] {
                 entry.color = previous.color
+                entry.vr = previous.vr
                 entry.updated = max(entry.updated, previous.updated)
             }
             let mutation = State.Mutation(saved: entry, viewedAt: entry.lastViewedAt)
@@ -329,6 +367,24 @@ public final class ResumeStore: @unchecked Sendable {
 
     public func color(for video: URL, size: Int64? = nil) -> [String: String]? {
         entry(for: video, size: size)?.color
+    }
+
+    /// Format and camera are edited independently of position, marks, and color.
+    func setVR(_ view: VRResumeState, forKey key: String) {
+        let changed = state.lock.withLock {
+            var entry = state.entries[key] ?? ResumeEntry(position: 0)
+            guard entry.vr != view else { return false }
+            let now = Date()
+            entry.vr = view
+            entry.updated = max(entry.updated, now)
+            state.entries[key] = entry
+            let mutation = State.Mutation(vr: view, vrUpdated: now)
+            state.pending[key] = (state.pending[key] ?? State.Mutation()).followed(by: mutation)
+            state.trim(to: limit)
+            state.changed()
+            return true
+        }
+        if changed, !Thread.isMainThread { state.flush() }
     }
 
     /// Colour edits are visible immediately, independently of resumePlayback. Same durability policy as save.

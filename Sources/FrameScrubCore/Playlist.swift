@@ -52,6 +52,7 @@ public struct Playlist: Equatable, Sendable {
 
     public let files: [URL]
     public let currentIndex: Int
+    private let folderIndex: Int
     /// The folder's videos before the filter.
     public let totalCount: Int
 
@@ -65,13 +66,15 @@ public struct Playlist: Equatable, Sendable {
     /// order of the same entries, so › and ‹ go where Home's next card is.
     public init(current: URL, sort: BrowserSort = .standard, filter: String = "", listing: FolderListing) {
         let me = current.standardizedFileURL
-        let ordered = FolderPlaylist(folder: listing.folder, entries: listing.entries, sort: sort, current: me).urls
+        let folder = FolderPlaylist(folder: listing.folder, entries: listing.entries, sort: sort, current: me)
+        let ordered = folder.urls
+        folderIndex = folder.index
         totalCount = ordered.count
         let needle = filter.trimmingCharacters(in: .whitespaces)
         let videos = needle.isEmpty ? ordered
             : ordered.filter { $0 == me || $0.lastPathComponent.localizedStandardContains(needle) }
         files = videos
-        currentIndex = videos.firstIndex(of: me) ?? 0
+        currentIndex = needle.isEmpty ? folderIndex : (videos.firstIndex(of: me) ?? 0)
     }
 
     public var current: URL { files[currentIndex] }
@@ -88,10 +91,8 @@ public struct Playlist: Equatable, Sendable {
     public var next: URL? { currentIndex + 1 < files.count ? files[currentIndex + 1] : nil }
     public var isFiltered: Bool { files.count != totalCount }
 
-    /// "12 / 48", or "3 / 7 (48)" while a filter hides some files.
-    public var positionText: String {
-        "\(currentIndex + 1) / \(files.count)" + (isFiltered ? " (\(totalCount))" : "")
-    }
+    /// "12 / 48" in the folder's full order.
+    public var positionText: String { "\(folderIndex + 1) / \(totalCount)" }
 
     /// The file to show once the current one is gone: the next one, or the previous one at the end.
     public var neighbourAfterRemoval: URL? { next ?? previous }

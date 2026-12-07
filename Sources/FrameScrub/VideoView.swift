@@ -33,7 +33,45 @@ final class VideoView: NSView {
     /// Called once, after the next picture is sent to the screen (then cleared).
     var onNextPicture: (() -> Void)?
     var onBenchPresented: (@MainActor @Sendable (Double) -> Void)?
+    var onBenchVRPresentation: ((Int64) -> Void)?
     var onDisplayRatioChange: (() -> Void)?
+    var vrSnapshot: ((DecodedFrame, CGSize) -> VRViewSnapshot?)?
+    var onVRLook: ((CGPoint, CGFloat) -> Void)?
+    var onVRTilt: ((Double) -> Void)?
+    var onVRHeightChange: ((Double) -> Void)?
+    var onVRRestoreLook: ((VRViewpoint) -> Void)?
+    var currentVRViewpoint: (() -> VRViewpoint)?
+    var onVRZoom: ((Double) -> Void)?
+    var onVRReset: (() -> Void)?
+    var vrExportForeground: VRExportForeground?
+    var vrExportTracksForeground: (() -> Bool)?
+    private enum VRDragMode { case look, tilt, height }
+    private var vrDrag: (press: CGPoint, last: CGPoint, viewpoint: VRViewpoint, mode: VRDragMode, started: Bool)?
+    private var vrRightPress: (press: CGPoint, last: CGPoint, started: Bool)?
+    private(set) var vrActive = false
+    private var vrUsesScaler = false
+    private(set) var presentedCapture: (frame: DecodedFrame, view: VRViewSnapshot?)?
+    private var tracksCaptureAfterVR = false
+    var captureState: PlayerCore.PresentedCapture {
+        guard vrActive || tracksCaptureAfterVR else { return .ordinary }
+        guard let presentedCapture else { return .waitingForPresentation }
+        return .frame(presentedCapture.frame, presentedCapture.view)
+    }
+    var presentedVRView: (pts: Int64, view: VRViewSnapshot)? {
+        guard let presentedCapture, let view = presentedCapture.view else { return nil }
+        return (presentedCapture.frame.pts, view)
+    }
+    private var pictureEpoch = 0
+    private var submittedPicture = 0
+    private var confirmedPicture = 0
+    private var mayRetryVRDraw = true
+    private var vrTransportPlaying = false
+    private static let traceVRPresentation = ProcessInfo.processInfo.environment["FRAMESCRUB_TRACE_VR_PRESENTATION"] == "1"
+    private var vrTraceCounts: [String: Int] = [:]
+    var benchDropNextVRPresentation = false
+    var benchHoldVRPresentation = false
+    var vrLinkIsIdle: Bool { vrActive && frameLink?.isPaused == true }
+    var viewportPixels: CGSize { metalLayer.drawableSize }
     private(set) var displayRatio = 1.0
 
     private let device: MTLDevice
@@ -117,6 +155,7 @@ final class VideoView: NSView {
     private var panPress = false
     private var imageIsHDR = false
     private var currentFrame: DecodedFrame?
+    private var retainingOldDrawable = false
     private enum FilmSeekPictures {
         case frames([Int], FrameCache)
         case thumbnails([CGImage])
@@ -138,8 +177,24 @@ final class VideoView: NSView {
     private var headroomCheck = 0
     private var immediateRenderQueued = false
     private var submittedSinceDisplayTick = false
-    private var needsRender = false
+    private var needsRender = false {
+        didSet {
+            guard needsRender else { return }
+            mayRetryVRDraw = true
+            wakeVRLink()
+        }
+    }
     private var frameLink: CADisplayLink?
+
+    /// Home covers the closed player. Its Metal surface needs neither a blank drawable nor playback ticks.
+    var isParkedOnHome = false {
+        didSet {
+            guard isParkedOnHome != oldValue else { return }
+            isHidden = isParkedOnHome
+            frameLink?.isPaused = isParkedOnHome
+            if !isParkedOnHome { needsRender = true }
+        }
+    }
     private var rightUsedAsModifier = false
     private var heldTrackpadSwipe = HeldTrackpadSwipe()
     private var videoClick = VideoClick()
@@ -233,6 +288,7 @@ final class VideoView: NSView {
 
     /// The scaler in use, for the stats: "MetalFX", "Lanczos".
     var scalerText: String {
+        if vrActive { return vrUsesScaler ? "VR · \(zoomScaler.statusText)" : "VR · Bilinear projection" }
         let active = zoomPan.isAtFit ? (llImage == nil ? scaler : llScaler)! : (llImage == nil ? zoomScaler : llZoomScaler)!
         let scale = active.statusText.replacingOccurrences(of: "Scaling: ", with: "")
         return scale + "; " + llStatus + "; " + (artifactPipelineError.map { "Filters unavailable: " + $0 } ?? active.artifactStatus)
@@ -252,6 +308,44 @@ final class VideoView: NSView {
     /// The displayed frame without the parts the aspect cuts off (black bars): what auto colour analyses.
     var shownPicture: CIImage? { image.map(geometry.cropped) }
 
+    func setVRActive(_ active: Bool) {
+        guard active != vrActive else { return }
+        let pendingRender = needsRender
+        cancelTrackpadGestures()
+        cancelFilmSeekPreview()
+        if !active { tracksCaptureAfterVR = presentedCapture != nil || submittedPicture > confirmedPicture }
+        vrActive = active
+        vrUsesScaler = false
+        if !active { frameLink?.isPaused = isParkedOnHome }
+        lowLatency.clear()
+        zoomPan.reset()
+        stillToken += 1
+        focusMask = nil
+        masker.reset()
+        rebuildImage()
+        if !active, let frame = currentFrame, subjectFocus != nil { requestMask(for: frame, accurate: false) }
+        if currentFrame == nil { needsRender = pendingRender }
+        refreshVRView()
+    }
+
+    func refreshVRView() {
+        guard currentFrame != nil else { return }
+        needsRender = true
+        schedulePausedRender()
+    }
+
+    func setVRTransportPlaying(_ playing: Bool) {
+        vrTransportPlaying = playing
+        if playing || needsRender { wakeVRLink() }
+        else if vrActive, filmSeekPreview == nil { frameLink?.isPaused = true }
+    }
+
+    private func wakeVRLink() {
+        guard vrActive, !isParkedOnHome, let frameLink, frameLink.isPaused,
+              vrTransportPlaying || window?.occlusionState.contains(.visible) == true else { return }
+        frameLink.isPaused = false
+    }
+
     /// Drops the displayed frame (used when a new file is opened). The old picture stays on screen until the next
     /// one is drawn, unless `blank` paints the view black now (nothing will follow: an error, no file left).
     func clear(blank: Bool = false, keepingPicture: Bool = false) {
@@ -266,6 +360,12 @@ final class VideoView: NSView {
             zoomPan.reset()
         }
         currentFrame = nil
+        pictureEpoch &+= 1
+        submittedPicture = 0
+        confirmedPicture = 0
+        tracksCaptureAfterVR = false
+        retainingOldDrawable = keepingPicture && !blank && (retainingOldDrawable || vrActive)
+        presentedCapture = nil
         focusMask = nil
         masker.reset()
         skipCounter.reset()
@@ -277,6 +377,7 @@ final class VideoView: NSView {
 
     /// `playing`: false while paused, so a frame stepped or scrubbed to gets a finer mask.
     func show(_ frame: DecodedFrame, playing: Bool = true) {
+        traceVR("delivery", "pts=\(frame.pts) playing=\(playing) active=\(vrActive)")
         cancelFilmSeekPreview()
         if PlaybackDiagnostics.enabled {
             let replaced = presentationLedger.replacedBeforeSubmission
@@ -294,6 +395,7 @@ final class VideoView: NSView {
             lastArrivalNumber = frame.number
         }
         skipCounter.frameArrived()
+        retainingOldDrawable = false
         currentFrame = frame
         rebuildImage()
         needsRender = true
@@ -303,7 +405,7 @@ final class VideoView: NSView {
     }
 
     private var canRenderPausedFrame: Bool {
-        frameLink != nil && !framePlaying && image != nil && filmSeekPreview == nil &&
+        !isParkedOnHome && frameLink != nil && !framePlaying && image != nil && filmSeekPreview == nil &&
             subjectFocus == nil && focusDrawn == nil && llImage == nil &&
             previousColor == nil && !zoomPan.isMoving &&
             window?.occlusionState.contains(.visible) == true
@@ -333,7 +435,7 @@ final class VideoView: NSView {
     }
 
     func previewFilmSeek(thumbnails: [CGImage], target: Int, settings: FilmSeekPreviewSettings) {
-        guard currentFrame?.number == target, canPreviewFilmSeek else { return }
+        guard !vrActive, currentFrame?.number == target, canPreviewFilmSeek else { return }
         let budget = filmSeekBudget(available: thumbnails.count, thumbnails: true, settings: settings)
         guard budget.count >= 2 else { return }
         filmSeekPreview = (CACurrentMediaTime(), target, .thumbnails(budget.select(thumbnails)), budget.duration, 0)
@@ -342,7 +444,7 @@ final class VideoView: NSView {
 
     @discardableResult
     func previewCachedSeek(_ thumbnail: CGImage, target: Int) -> Bool {
-        guard image != nil, canPreviewFilmSeek, filmSeekPreview == nil else { return false }
+        guard !vrActive, image != nil, canPreviewFilmSeek, filmSeekPreview == nil else { return false }
         cachedSeekPreview = (target, thumbnail)
         needsRender = true
         schedulePausedRender()
@@ -367,7 +469,7 @@ final class VideoView: NSView {
     }
 
     private var canPreviewFilmSeek: Bool {
-        subjectFocus == nil && focusDrawn == nil && llImage == nil
+        (vrActive || (subjectFocus == nil && focusDrawn == nil && llImage == nil))
             && window?.occlusionState.contains(.visible) == true
     }
 
@@ -462,6 +564,7 @@ final class VideoView: NSView {
     }
 
     private func requestMask(for frame: DecodedFrame, accurate: Bool) {
+        guard !vrActive else { return }
         if !accurate { frameShownAt = CACurrentMediaTime() }
         let settings = SubjectFocusSettings.shared
         masker.submit(.init(pixelBuffer: frame.pixelBuffer, image: rotationClockwise == 0 ? nil : image,
@@ -520,7 +623,7 @@ final class VideoView: NSView {
     private func rebuildImage() {
         guard let frame = currentFrame else { return }
         let plan = ToneMapPlan.resolve(range: frame.dynamicRange, displayHeadroom: headroom)
-        image = FrameImageRenderer.displayImage(for: frame, rotationClockwise: rotationClockwise, plan: plan)
+        image = FrameImageRenderer.displayImage(for: frame, rotationClockwise: vrActive ? 0 : rotationClockwise, plan: plan)
         imageIsHDR = plan != .none && plan != .toSDR
         syncPictureSize()
     }
@@ -558,6 +661,38 @@ final class VideoView: NSView {
 
     // MARK: Display
 
+    private func traceVR(_ stage: String, _ detail: @autoclosure () -> String) {
+        guard Self.traceVRPresentation, vrTraceCounts[stage, default: 0] < 4 else { return }
+        vrTraceCounts[stage, default: 0] += 1
+        print("VR display \(stage): \(detail())")
+    }
+
+    private func retryPausedVRDraw() {
+        guard vrActive || tracksCaptureAfterVR, !vrTransportPlaying else { return }
+        // Give a paused picture one more display interval. New input or visibility
+        // can start a fresh draw if the drawable remains unavailable.
+        let retry = mayRetryVRDraw
+        needsRender = retry
+        mayRetryVRDraw = false
+    }
+
+    private func finishPicture(_ frame: DecodedFrame, view: VRViewSnapshot?, epoch: Int, sequence: Int,
+                               vrDraw: Bool, presentedAt: Double) {
+        guard epoch == pictureEpoch, sequence > confirmedPicture else { return }
+        if presentedAt > 0 {
+            confirmedPicture = sequence
+            if vrActive || vrDraw {
+                presentedCapture = (frame, view)
+            } else {
+                presentedCapture = nil
+                tracksCaptureAfterVR = false
+            }
+            if view != nil { onBenchVRPresentation?(frame.pts) }
+        } else if sequence == submittedPicture, !needsRender {
+            retryPausedVRDraw()
+        }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         cancelTrackpadGestures()
@@ -565,6 +700,7 @@ final class VideoView: NSView {
         frameLink = nil
         guard window != nil else { return }
         let link = displayLink(target: self, selector: #selector(displayLinkFired(_:)))
+        link.isPaused = isParkedOnHome
         link.add(to: .main, forMode: .common)
         frameLink = link
         trackingAreas.forEach(removeTrackingArea)
@@ -614,6 +750,10 @@ final class VideoView: NSView {
     }
 
     @objc private func displayLinkFired(_ link: CADisplayLink) {
+        if Self.traceVRPresentation {
+            let visible = window?.occlusionState.contains(.visible) == true
+            traceVR(visible ? "visible tick" : "occluded tick", "dirty=\(needsRender) active=\(vrActive) parked=\(isParkedOnHome)")
+        }
         updateFilmSeekRenderBudget(link)
         onTick?()
         if let effectClock { lowLatency.tick(at: effectClock()) }
@@ -625,12 +765,19 @@ final class VideoView: NSView {
         // opens an early submission slot for the next interval.
         submittedSinceDisplayTick = false
         render()
+        if vrActive, !vrTransportPlaying,
+           window?.occlusionState.contains(.visible) != true || (!needsRender && filmSeekPreview == nil) {
+            link.isPaused = true
+        }
     }
 
     private func render() {
-        guard needsRender else { return }
+        guard needsRender, !retainingOldDrawable, !benchHoldVRPresentation else { return }
         guard let image else { renderBlack(); return }
-        if window?.occlusionState.contains(.visible) == false { return }
+        if window?.occlusionState.contains(.visible) == false {
+            traceVR("render occluded", "current pts=\(currentFrame?.pts.description ?? "none")")
+            return
+        }
         var previewFrame: DecodedFrame?
         var previewThumbnail: CGImage?
         if let preview = filmSeekPreview {
@@ -654,7 +801,7 @@ final class VideoView: NSView {
         let hdr: Bool
         if let previewFrame {
             let plan = ToneMapPlan.resolve(range: previewFrame.dynamicRange, displayHeadroom: headroom)
-            sourceImage = FrameImageRenderer.displayImage(for: previewFrame, rotationClockwise: rotationClockwise, plan: plan)
+            sourceImage = FrameImageRenderer.displayImage(for: previewFrame, rotationClockwise: vrActive ? 0 : rotationClockwise, plan: plan)
             hdr = plan != .none && plan != .toSDR
         } else {
             sourceImage = image
@@ -672,20 +819,29 @@ final class VideoView: NSView {
         let diagnosticStart = PlaybackDiagnostics.enabled ? now : 0
         var effectGraphMilliseconds = 0.0
         var waited = false
-        if subjectFocus != nil, let frame = currentFrame, let mask = focusMask, mask.frame < frame.number {
+        if !vrActive, subjectFocus != nil, let frame = currentFrame, let mask = focusMask, mask.frame < frame.number {
             if now - frameShownAt < Self.maskWait { return }   // its own mask is on the way; keeps needsRender set
             waited = true
         }
         let cpuStart = Self.focusLog ? Self.threadCPUTime() : 0   // the main thread's own CPU time, not the wall clock
-        guard let drawable = metalLayer.nextDrawable() else { return }
+        let foreground = !isPreview && (vrActive || vrExportTracksForeground?() == true) ? vrExportForeground : nil
+        foreground?.beginProjection()
+        var submittedForeground = false
+        defer { if !submittedForeground { foreground?.endProjection() } }
+        guard let drawable = metalLayer.nextDrawable() else {
+            traceVR("drawable unavailable", "size=\(size)")
+            retryPausedVRDraw()
+            return
+        }
+        traceVR("drawable", "size=\(size)")
         if PlaybackDiagnostics.enabled, !isPreview {
             PlaybackDiagnostics.shared.record("drawable_acquire_ms", (PlaybackDiagnostics.now() - diagnosticStart) * 1000,
                                               group: diagnosticGroup)
         }
-        guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else { retryPausedVRDraw(); return }
         needsRender = false
         let fit = fittedSize.height / geometry.cropRect(in: sourceImage.extent.size).height
-        if !isPreview, abs(fit - displayRatio) > 0.001 {
+        if !vrActive, !isPreview, abs(fit - displayRatio) > 0.001 {
             displayRatio = fit
             DispatchQueue.main.async { [weak self] in self?.onDisplayRatioChange?() }
         }
@@ -738,7 +894,20 @@ final class VideoView: NSView {
                 translationX: ((size.width - fitted.extent.width) / 2).rounded(),
                 y: ((size.height - fitted.extent.height) / 2).rounded()))
         }
-        let placed = place(llImage ?? sourceImage, using: llImage == nil ? scaler : llScaler, zoomScaler: llImage == nil ? zoomScaler : llZoomScaler)
+        let placed: CIImage
+        var projectedView: VRViewSnapshot?
+        if vrActive, let frame = previewFrame ?? currentFrame, let view = vrSnapshot?(frame, size),
+           let projected = projectForDisplay(sourceImage, view: view, hdr: hdr, colored: colored, commandBuffer: commandBuffer) {
+            placed = projected
+            projectedView = view
+        } else {
+            let fallback: CIImage
+            if vrActive, let frame = currentFrame, rotationClockwise != 0 {
+                let plan = ToneMapPlan.resolve(range: frame.dynamicRange, displayHeadroom: headroom)
+                fallback = FrameImageRenderer.displayImage(for: frame, rotationClockwise: rotationClockwise, plan: plan)
+            } else { fallback = llImage ?? sourceImage }
+            placed = place(fallback, using: llImage == nil ? scaler : llScaler, zoomScaler: llImage == nil ? zoomScaler : llZoomScaler)
+        }
         let canvas = CGRect(origin: .zero, size: size)
         var composed = placed.composited(over: CIImage(color: .black).cropped(to: canvas))
         if let previewThumbnail {
@@ -761,7 +930,40 @@ final class VideoView: NSView {
             drawable.texture
         }
         destination.colorSpace = outputColorSpace
-        _ = try? context.startTask(toRender: composed, to: destination)
+        traceVR("graph", "\(projectedView == nil ? "fallback" : "projection") active=\(vrActive) pts=\(currentFrame?.pts.description ?? "none")")
+        do {
+            _ = try context.startTask(toRender: composed, to: destination)
+            traceVR("CI", "encoded")
+        } catch {
+            traceVR("CI error", String(describing: error))
+            retryPausedVRDraw()
+            return
+        }
+        if Self.traceVRPresentation, vrTraceCounts["handler", default: 0] < 4 {
+            vrTraceCounts["handler", default: 0] += 1
+            let pts = currentFrame?.pts
+            commandBuffer.addCompletedHandler { buffer in
+                print("VR display GPU: pts=\(String(describing: pts)) status=\(buffer.status.rawValue) error=\(String(describing: buffer.error))")
+            }
+            drawable.addPresentedHandler { drawable in
+                print("VR display presented: pts=\(String(describing: pts)) time=\(drawable.presentedTime)")
+            }
+        }
+        let dropPresentation = !isPreview && projectedView != nil && benchDropNextVRPresentation
+        if dropPresentation { benchDropNextVRPresentation = false }
+        if !isPreview, vrActive || tracksCaptureAfterVR, let frame = currentFrame {
+            submittedPicture &+= 1
+            let sequence = submittedPicture, epoch = pictureEpoch, view = projectedView, vrDraw = vrActive
+            let finished: @Sendable (Double) -> Void = { [weak self] time in
+                DispatchQueue.main.async { [weak self] in
+                    self?.finishPicture(frame, view: view, epoch: epoch, sequence: sequence, vrDraw: vrDraw, presentedAt: time)
+                }
+            }
+            drawable.addPresentedHandler { finished($0.presentedTime) }
+            commandBuffer.addCompletedHandler { buffer in
+                if buffer.status == .error { finished(0) }
+            }
+        }
         if Self.focusLog {
             focusStats.frames += 1
             if waited { focusStats.waited += 1 }
@@ -843,14 +1045,18 @@ final class VideoView: NSView {
                 }
             }
         }
-        if let callback = onBenchPresented {
+        if let callback = onBenchPresented, !dropPresentation {
             onBenchPresented = nil
             drawable.addPresentedHandler { drawable in
                 let time = drawable.presentedTime
                 if time > 0 { DispatchQueue.main.async { callback(time) } }
             }
         }
-        commandBuffer.present(drawable)
+        if !dropPresentation { commandBuffer.present(drawable) }
+        if let foreground {
+            commandBuffer.addCompletedHandler { _ in foreground.endProjection() }
+            submittedForeground = true
+        }
         commandBuffer.commit()
         submittedSinceDisplayTick = true
         // Sample the existing command buffer. Keep at most one and collect it on the existing display tick.
@@ -865,6 +1071,19 @@ final class VideoView: NSView {
             onNextPicture()
         }
         skipCounter.frameDrawn()
+    }
+
+    private func projectForDisplay(_ source: CIImage, view: VRViewSnapshot, hdr: Bool,
+                                   colored: (CIImage) -> CIImage, commandBuffer: MTLCommandBuffer) -> CIImage? {
+        let size = view.pixelSize
+        let input = VRProjectionRenderer.displayProjectionSize(sourceSize: source.extent.size, view: view, mode: scaleMode)
+        vrUsesScaler = false
+        guard let projection = VRProjectionRenderer.project(source, view: view, size: input) else { return nil }
+        let picture = colored(projection)
+        guard input != size else { return picture }
+        vrUsesScaler = true
+        let mode: ScaleMode = size.height / input.height > 4 ? .lanczos : scaleMode
+        return zoomScaler.scaled(picture, to: size, mode: mode, sharpen: sharpen, hdr: hdr, commandBuffer: commandBuffer)
     }
 
     /// The zoomed picture: only the part in view is cut from the frame (with a margin of two pixels, so the filters
@@ -931,11 +1150,12 @@ final class VideoView: NSView {
             }
         }
         // A pointer drag owns its right press through release; a wheel cannot replace it midway.
-        if NSEvent.pressedMouseButtons & 0b10 != 0, zoomPan.rmbDragging { return }
+        if NSEvent.pressedMouseButtons & 0b10 != 0, zoomPan.rmbDragging || vrRightPress?.started == true { return }
         // Only real scrolling cancels the right click: not zero-delta phase events or momentum.
         if NSEvent.pressedMouseButtons & 0b10 != 0, event.momentumPhase.isEmpty,
            event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
             rightUsedAsModifier = true
+            vrRightPress = nil
             zoomPan.rightUp()   // the held right button scrubs now: it zooms no more
         }
         onScroll?(event)
@@ -960,6 +1180,9 @@ final class VideoView: NSView {
 
     func cancelTrackpadGestures() {
         cancelTrackpadTouches()
+        if vrDrag?.started == true { NSCursor.arrow.set() }
+        vrDrag = nil
+        vrRightPress = nil
         videoClick = VideoClick()
     }
 
@@ -1002,6 +1225,14 @@ final class VideoView: NSView {
 
     private func cancelTrackpadPan() {
         defer { trackpadPanStart = nil }
+        if let drag = vrDrag {
+            vrDrag = nil
+            if drag.started {
+                NSCursor.arrow.set()
+                onVRRestoreLook?(drag.viewpoint)
+            }
+            return
+        }
         guard panPress else { return }
         panPress = false
         if zoomPan.isDragging { NSCursor.arrow.set() }
@@ -1009,21 +1240,35 @@ final class VideoView: NSView {
     }
 
     /// A pinch bound to the continuous zoom (`PINCH_IN/OUT zoom`), about the fingers.
-    func zoomMagnify(_ event: NSEvent) { zoomPan.magnify(event, at: drawablePoint(event)) }
+    func zoomMagnify(_ event: NSEvent) {
+        if vrActive { onVRZoom?(log2(max(0.01, 1 + Double(event.magnification)))) }
+        else { zoomPan.magnify(event, at: drawablePoint(event)) }
+    }
 
-    /// Two-finger double tap (the system's "Smart zoom"): Fit ↔ 100 % at the fingers.
+    /// Smart Zoom swaps the standard and magnified VR apertures, or toggles Fit for ordinary video.
     override func smartMagnify(with event: NSEvent) {
         threeFingerTap.cancel()
         guard zoomAllowed(), !heldTrackpadSwipe.isPressed else { return }
-        zoomPan.smartZoom(at: drawablePoint(event))
+        if vrActive, let viewpoint = currentVRViewpoint?() {
+            let standard = VRViewpoint().verticalFOV
+            let aperture = tan(viewpoint.verticalFOV * .pi / 360)
+            let standardAperture = tan(standard * .pi / 360)
+            onVRZoom?(abs(viewpoint.verticalFOV - standard) < 1e-6 ? 1 : log2(aperture / standardAperture))
+        } else if !vrActive {
+            zoomPan.smartZoom(at: drawablePoint(event))
+        }
     }
 
     /// `zoom N` (a key, or ⌘+scroll, which zooms about the pointer).
     func zoom(by log2Step: Double, atPointer: Bool) {
-        zoomPan.zoom(by: log2Step, at: atPointer ? pointerDrawablePoint : nil)
+        if vrActive { onVRZoom?(log2Step) }
+        else { zoomPan.zoom(by: log2Step, at: atPointer ? pointerDrawablePoint : nil) }
     }
 
-    func zoomToFit() { zoomPan.zoomToFit() }
+    func zoomToFit() {
+        if vrActive { onVRReset?() }
+        else { zoomPan.zoomToFit() }
+    }
 
     /// Event location in the zoom's space: drawable pixels, origin top-left, y down.
     private func drawablePoint(_ event: NSEvent) -> CGPoint {
@@ -1046,10 +1291,29 @@ final class VideoView: NSView {
     override func rightMouseDown(with event: NSEvent) {
         onScrollGestureReset?()
         rightUsedAsModifier = false
-        if zoomAllowed() { zoomPan.rightDown(at: drawablePoint(event)) }
+        guard zoomAllowed() else { return }
+        let point = drawablePoint(event)
+        if vrActive { vrRightPress = (point, point, false) }
+        else { zoomPan.rightDown(at: point) }
     }
 
     override func rightMouseDragged(with event: NSEvent) {
+        if vrActive {
+            guard var drag = vrRightPress, !rightUsedAsModifier || drag.started else { return }
+            let point = drawablePoint(event)
+            let backing = window?.backingScaleFactor ?? 1
+            let dy = (point.y - drag.press.y) / backing
+            if !drag.started {
+                guard abs(dy) >= RMBZoom.clickSlopPoints, abs(dy) >= abs(point.x - drag.press.x) / backing else { return }
+                drag.started = true
+            }
+            let motion = (point.y - drag.last.y) / backing / RMBZoom.pointsPerDoubling(speed: ZoomPan.rmbZoomSpeed)
+            drag.last = point
+            vrRightPress = drag
+            rightUsedAsModifier = true
+            onVRZoom?(-motion)
+            return
+        }
         guard !rightUsedAsModifier || zoomPan.rmbDragging else { return }
         if zoomPan.rightDragged(to: drawablePoint(event), backing: window?.backingScaleFactor ?? 2) {
             rightUsedAsModifier = true
@@ -1058,6 +1322,7 @@ final class VideoView: NSView {
 
     /// MBTN_RIGHT fires on release, and not when the button was used as a modifier (scroll, another button, a zoom).
     override func rightMouseUp(with event: NSEvent) {
+        vrRightPress = nil
         zoomPan.rightUp()
         if !rightUsedAsModifier { onMouseButton?("MBTN_RIGHT") }
     }
@@ -1069,6 +1334,7 @@ final class VideoView: NSView {
     /// right release is no `MBTN_RIGHT`.
     func noteRightUsedAsModifier() {
         rightUsedAsModifier = true
+        vrRightPress = nil
         zoomPan.rightUp()
     }
     override func mouseEntered(with event: NSEvent) { onEnterExit?() }
@@ -1096,6 +1362,12 @@ final class VideoView: NSView {
             videoClick.drag()
             return
         }
+        if vrActive, zoomAllowed(), !event.modifierFlags.contains(.control), let viewpoint = currentVRViewpoint?() {
+            let point = drawablePoint(event)
+            let mode: VRDragMode = event.modifierFlags.contains(.option) ? .tilt : (event.modifierFlags.contains(.shift) ? .height : .look)
+            vrDrag = (point, point, viewpoint, mode, false)
+            return
+        }
         // A zoomed picture larger than the view is grabbed: the drag pans it instead of moving the window.
         panPress = zoomAllowed() && zoomPan.canPan
         if panPress { zoomPan.leftDown(at: drawablePoint(event), time: event.timestamp) }
@@ -1107,8 +1379,30 @@ final class VideoView: NSView {
     /// picture it pans (`ZoomPan`). `performDrag` instead of `isMovableByWindowBackground`, which would swallow the
     /// double click.
     override func mouseDragged(with event: NSEvent) {
+        if heldTrackpadSwipe.isPressed, heldTrackpadSwipe.ownsPress || heldTrackpadSwipe.touchCount > 1 {
+            videoClick.drag()
+            return
+        }
+        if var drag = vrDrag {
+            let point = drawablePoint(event)
+            let slop = RMBZoom.clickSlopPoints * (window?.backingScaleFactor ?? 1)
+            guard drag.started || hypot(point.x - drag.press.x, point.y - drag.press.y) >= slop else { return }
+            if !drag.started { NSCursor.closedHand.set() }
+            videoClick.drag()
+            drag.started = true
+            let delta = CGPoint(x: point.x - drag.last.x, y: point.y - drag.last.y)
+            drag.last = point
+            vrDrag = drag
+            let height = viewportPixels.height
+            guard height > 0 else { return }
+            switch drag.mode {
+            case .look: onVRLook?(delta, height)
+            case .tilt: onVRTilt?(delta.x * 90 / height)
+            case .height: onVRHeightChange?(-delta.y / height)
+            }
+            return
+        }
         videoClick.drag()
-        if heldTrackpadSwipe.isPressed, heldTrackpadSwipe.ownsPress || heldTrackpadSwipe.touchCount > 1 { return }
         if panPress {
             if zoomPan.isDragging { NSCursor.closedHand.set() }
             zoomPan.leftDragged(to: drawablePoint(event), time: event.timestamp)
@@ -1124,13 +1418,16 @@ final class VideoView: NSView {
         let trackpadPress = heldTrackpadSwipe.isPressed
         _ = heldTrackpadSwipe.endPress()
         trackpadPanStart = nil
+        let hadVRPress = vrDrag != nil
+        if vrDrag?.started == true { NSCursor.arrow.set() }
+        vrDrag = nil
         if panPress {
             panPress = false
             if zoomPan.isDragging { NSCursor.arrow.set() }
             zoomPan.leftUp(time: event.timestamp)
         }
         switch videoClick.end() {
-        case 1 where trackpadPress: onLeftClick?()
+        case 1 where trackpadPress || hadVRPress: onLeftClick?()
         case 2: onMouseButton?("MBTN_LEFT_DBL")
         default: break
         }

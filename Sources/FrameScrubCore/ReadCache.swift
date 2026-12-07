@@ -33,6 +33,17 @@ public final class ReadCache: @unchecked Sendable {
     let lock = NSCondition()
     var budget: Int
     var counters = ReadStats()
+    let mountedTiming: MountedReadTiming?
+    private var previousBlockEnd: Int64?
+    // Set once after probing the media, before publishing the prepared session.
+    var mediaBytesPerSecond = 0.0
+
+    func previewInterval(fallback: Double, foregroundBusy: () -> Bool = { false }) -> Double {
+        guard fallback > 0, let mountedTiming else { return fallback }
+        let interval = mountedTiming.interval(mediaBytesPerSecond: mediaBytesPerSecond, now: CACurrentMediaTime())
+        return interval < fallback && !foregroundBusy() ? interval : fallback
+    }
+
     private var recent: [(time: Double, bytes: Int)] = []
     private struct Block { var data: Data; var lastUse: UInt64 }
     private var blocks: [Int64: Block] = [:]
@@ -60,7 +71,12 @@ public final class ReadCache: @unchecked Sendable {
 
     public static let blockSize = 2 << 20
 
-    public init(url: URL, budgetBytes: Int, source: ByteSource? = nil) throws {
+    public convenience init(url: URL, budgetBytes: Int, source: ByteSource? = nil) throws {
+        try self.init(url: url, budgetBytes: budgetBytes, source: source, mountedTiming: nil)
+    }
+
+    init(url: URL, budgetBytes: Int, source: ByteSource?, mountedTiming: MountedReadTiming?) throws {
+        self.mountedTiming = mountedTiming
         self.url = url
         self.source = try source ?? ByteSources.open(url)
         fileSize = self.source.size
@@ -290,10 +306,16 @@ public final class ReadCache: @unchecked Sendable {
     func readFile(at offset: Int64, count: Int, into buffer: UnsafeMutableRawPointer,
                   progress: (@Sendable (Int) -> Bool)? = nil) throws -> Int {
         guard !lock.withLock({ closed }) else { throw POSIXError(.ECANCELED) }
+        let start = mountedTiming != nil && count == Self.blockSize ? CACurrentMediaTime() : nil
         let n = try progress.map { try source.read(at: offset, count: count, into: buffer, progress: $0) }
             ?? source.read(at: offset, count: count, into: buffer)
-        guard !lock.withLock({ closed }) else { throw POSIXError(.ECANCELED) }
-        lock.withLock {
+        let end = start.map { _ in CACurrentMediaTime() }
+        try lock.withLock {
+            guard !closed else { throw POSIXError(.ECANCELED) }
+            if let start, let end, n == Self.blockSize {
+                mountedTiming?.record(sequential: previousBlockEnd == offset, seconds: end - start, now: end)
+                previousBlockEnd = offset + Int64(n)
+            }
             counters.bytesFromFile += Int64(n)
             let now = CACurrentMediaTime()
             recent.append((now, n))

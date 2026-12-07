@@ -44,9 +44,11 @@ public final class PlayerCore {
     public weak var delegate: PlayerCoreDelegate?
     /// Writes the A-B clips (`c`); set by the app.
     public var clipQueue: ClipQueue?
-    /// Called on the main thread when the exact frame index replaces the approximate one.
+    /// A backward decode that blocked the local filmstrip finished.
+    public var onColdPreviewMayResume: (() -> Void)?
     /// Cache-only neighbors became available for the current display effect; no decoding is started here.
     public var onDisplayReferencesChange: (() -> Void)?
+    /// Called on the main thread when the exact frame index replaces the approximate one.
     public var onIndexReady: ((FrameIndex) -> Void)?
     /// Called on the main thread with the fraction of the file the index scan has read (spec §2.2).
     public var onIndexProgress: ((Double) -> Void)?
@@ -89,6 +91,9 @@ public final class PlayerCore {
     public private(set) var readCache: ReadCache?
     /// How hard the open file may be read (`network-mode` and the file's volume), decided when it opens.
     public private(set) var networkPolicy = NetworkPolicy.local
+    public var previewSettle: Double {
+        readCache?.previewInterval(fallback: networkPolicy.previewSettle) { !allowsBackgroundPreview } ?? networkPolicy.previewSettle
+    }
     /// A terminal missing picture has finished foreground work too; side previews must not wait for it forever.
     public var allowsBackgroundPreview: Bool {
         guard let index, index.frameCount > 0, cache.hasReadyFrame(position) || cache.isUndecodable(position) else { return false }
@@ -96,10 +101,14 @@ public final class PlayerCore {
         let next = min(index.frameCount - 1, max(0, position + direction))
         return cache.hasReadyFrame(next) || cache.isUndecodable(next)
     }
-    /// A per-file probe for utility decoder workers. It is never called via the main actor.
+    /// Per-file admission for cold filmstrip work, checked before dispatch and during decode.
     public var previewShouldYield: @Sendable () -> Bool {
-        { [weak filler] in filler?.hasUnresolvedFocus ?? false }
+        { [weak filler] in filler?.shouldYieldColdPreview ?? false }
     }
+    public let vrExportForeground = VRExportForeground()
+    public private(set) var vrExportTracksForeground = false
+    private var exportKeyframeLanding: Int?
+    private var lastExportProgress = 0
     public private(set) var index: FrameIndex?
     public private(set) var position = 0
     public private(set) var isPaused = true
@@ -160,6 +169,9 @@ public final class PlayerCore {
     private let enableAudio: Bool
     private let fallbackRoot: URL
     private let resumeStore: ResumeStore?
+    /// Returning to a direct stream within this window (including a cut) may restore its view.
+    /// Signed addresses belong only to this bounded in-memory cache.
+    private let streamViews = LRUCache<URL, VRResumeState>(capacity: VirtualCutTimeline.maximumRanges)
     /// The bytes of a URL about to open; the default reads a file, or Stash's stream with its API key.
     private let byteSource: @Sendable (URL, Config) throws -> ByteSource
     private let now: () -> Double
@@ -185,8 +197,21 @@ public final class PlayerCore {
     private var scrubAudio: ScrubAudio?
     /// Tests: where scrub audio pieces go instead of the playback audio's engine.
     var snippetSinkOverride: SnippetSink?
-    private var pendingScreenshot: Int?
-    private var pendingCopy: Int?
+    /// Captures the visible VR framing and the orientation known when the user requested this source time.
+    public var captureVRView: ((Double) -> VRViewSnapshot?)?
+    public enum PresentedCapture {
+        case ordinary
+        case waitingForPresentation
+        case frame(DecodedFrame, VRViewSnapshot?)
+    }
+    /// The window supplies the last confirmed drawable and its immutable view during VR viewing.
+    public var capturePresentedFrame: (() -> PresentedCapture)?
+    private struct PendingCapture {
+        var frame: Int
+        let view: VRViewSnapshot?
+    }
+    private var pendingScreenshot: PendingCapture?
+    private var pendingCopy: PendingCapture?
     public private(set) var savedCount = 0
     public private(set) var lastSavedURL: URL?
 
@@ -297,7 +322,7 @@ public final class PlayerCore {
             let selectedWebFormat = resolved?.selectedFormat
             let identity = resolved == nil ? MediaFileIdentity.read(url) : nil
             try cancellation?.check()
-            let policy = NetworkPolicy.resolve(config.networkMode, url: mediaURL)
+            let (policy, timing) = NetworkPolicy.resolveForOpen(config.networkMode, url: mediaURL)
             try cancellation?.check()
             if HLSDemuxInput.matches(mediaURL) {
                 guard expectedVersion == nil else { throw VirtualCutMediaVersion.Changed() }
@@ -323,13 +348,14 @@ public final class PlayerCore {
             } else {
                 bytes = try byteSource(url, config)
             }
-            let readCache = try ReadCache(url: mediaURL, budgetBytes: budget, source: bytes)
+            let readCache = try ReadCache(url: mediaURL, budgetBytes: budget, source: bytes, mountedTiming: timing)
             try cancellation?.watch(readCache)
             if let expectedVersion, try VirtualCutMediaVersion.read(from: readCache) != expectedVersion {
                 throw VirtualCutMediaVersion.Changed()
             }
             let source = try MediaSource(url: mediaURL, readCache: readCache)
             if let identity { FileFactsStore.shared.store(source.metadata, identity: identity) }
+            readCache.mediaBytesPerSecond = source.bytesPerSecond
             readCache.probe = StreamProbe(source)
             if let track = resolved?.audio {
                 try cancellation?.check()
@@ -412,6 +438,12 @@ public final class PlayerCore {
                 self.delegate?.playerStateDidChange(self)
             }
         }
+        filler.onColdPreviewMayResume = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.session == current else { return }
+                self.onColdPreviewMayResume?()
+            }
+        }
         filler.onFocusUnavailable = { [weak self] n in
             DispatchQueue.main.async { self?.focusUnavailable(n, session: current) }
         }
@@ -474,6 +506,9 @@ public final class PlayerCore {
         virtualPlaybackBounds = nil
         exportFlag?.cancel()
         exportFlag = nil
+        vrExportTracksForeground = false
+        exportKeyframeLanding = nil
+        vrExportForeground.setWaitingForPicture(false)
         indexFlag?.cancel()
         indexFlag = nil
         hlsSession?.cancel()
@@ -587,6 +622,8 @@ public final class PlayerCore {
     /// the forward decoder finds the keyframe beyond the current frame in `direction`; `landed` moves there.
     private func seekToKeyframe(toward target: Int, direction: Int, hold: SegmentHold = .glued) {
         landingID += 1
+        exportKeyframeLanding = landingID
+        updateExportForegroundDecode()
         readCache?.cancelReadAhead()
         filler?.requestKeyframe(id: landingID, toward: target, from: position, direction: direction)
         move(toFrame: target, direction: direction, hold: hold)
@@ -594,6 +631,8 @@ public final class PlayerCore {
 
     func landed(_ id: Int, _ n: Int, session current: Int) {
         guard current == session, id == landingID, let index else { return }
+        exportKeyframeLanding = nil
+        defer { updateExportForegroundDecode() }
         let frame = min(max(n, 0), max(index.frameCount - 1, 0))
         // A keyframe outside the locked segments: the seek stays on its target, held inside them (exactness inside the
         // segments beats the keyframe).
@@ -743,8 +782,8 @@ public final class PlayerCore {
             marks = marks.mapped(remap)
             marksHistory = CutHistory()   // earlier states count frames of the old index
             edgeDrag = nil                // so does its original; the next wheel step begins anew from the moved edge
-            pendingScreenshot = pendingScreenshot.map(remap)
-            pendingCopy = pendingCopy.map(remap)
+            if let frame = pendingScreenshot?.frame { pendingScreenshot?.frame = remap(frame) }
+            if let frame = pendingCopy?.frame { pendingCopy?.frame = remap(frame) }
             displayedFrame = nil
         }
         index = exact
@@ -755,7 +794,10 @@ public final class PlayerCore {
         rebuildSegments()   // from the seconds given, not remapped: the exact frames of those times
         if let segments = lockedSegments { position = segments.nearest(position) }
         StartupTrace.mark("exact index ready")
-        if !unchanged { landingID += 1 }   // a pending landing counts frames of the old index
+        if !unchanged {
+            landingID += 1   // a pending landing counts frames of the old index
+            exportKeyframeLanding = nil
+        }
         filler.updateIndex(exact, clearCache: !unchanged)
         if let bounds = virtualPlaybackBounds {
             let first = exact.frameNumber(forSeconds: bounds.lowerBound)
@@ -849,6 +891,7 @@ public final class PlayerCore {
 
     private func seek(toFrame n: Int, direction: Int, hold: SegmentHold, supersedesRead: Bool = true) {
         landingID += 1
+        exportKeyframeLanding = nil
         readCache?.cancelReadAhead()   // blocks queued for the old position would delay this one
         move(toFrame: n, direction: direction, hold: hold, supersedesRead: supersedesRead)
     }
@@ -999,6 +1042,7 @@ public final class PlayerCore {
         }
         guard n != position else { return }
         position = n   // not held: the edges above keep playback inside the segments
+        updateExportForegroundDecode()
         announceSegment()
         checkPendingScreenshot()
         filler?.setFocus(n, mode: direction < 0 ? .reversing : .playing, direction: direction)
@@ -1035,6 +1079,7 @@ public final class PlayerCore {
     public func perform(_ command: Command) {
         scrubAudio?.userActed()
         switch command {
+        case .toggleMouseScrub: break   // The window owns mouse capture.
         case .cyclePause:
             isPaused ? play() : pause()
             feedback(isPaused ? .pause : .play)
@@ -1081,7 +1126,8 @@ public final class PlayerCore {
         case .showProgress: osd(progressText)
         case .toggleSegmentLock: toggleSegmentLock()
         case .scrub, .cycleFullscreen, .setFullscreen, .cycleOntop, .stats, .quit, .ignore,
-             .zoom, .zoomReset, .playlistPrev, .playlistNext, .togglePlaylist, .cyclePlaylistSort, .playlistFilter, .deleteFile, .closeFile, .showInFolder, .cycleABLoopMode, .toggleArtifactFilters, .toggleArtifactFilterPanel, .toggleUpscaler, .cycleUpscaler, .cycleMouseProfile, .toggleVibrance, .toggleAutoColor, .saveAutoColor, .saveVibrance, .resetColor, .toggleScrubAudio, .toggleScrubAudioPitch, .toggleSubjectFocus, .cycleSubjectFocus, .toggleSubjectFocusPanel, .cycleAspect, .windowScale, .windowFit,
+             .zoom, .zoomReset, .vrAuto, .vr180, .vr360, .vrOrdinary, .vrNextEye, .vrStabilization, .vrLevelView, .vrTiltLeft, .vrTiltRight, .vrRaiseViewer, .vrLowerViewer,
+             .playlistPrev, .playlistNext, .togglePlaylist, .cyclePlaylistSort, .playlistFilter, .deleteFile, .closeFile, .showInFolder, .cycleABLoopMode, .toggleArtifactFilters, .toggleArtifactFilterPanel, .toggleUpscaler, .cycleUpscaler, .cycleMouseProfile, .toggleVibrance, .toggleAutoColor, .saveAutoColor, .saveVibrance, .resetColor, .toggleScrubAudio, .toggleScrubAudioPitch, .toggleSubjectFocus, .cycleSubjectFocus, .toggleSubjectFocusPanel, .cycleAspect, .windowScale, .windowFit,
              .revealFrames, .goTo, .holdSpeed, .showKeys, .sceneStep, .sceneBackStep,
              .addAutoColorStrength, .addVibranceStrength, .addArtifactStrength, .scrubEdge, .pluginAction: break
         case .shuttleBack: shuttle(.back)
@@ -1206,7 +1252,17 @@ public final class PlayerCore {
 
     // MARK: Private
 
+    /// Cold local backward fill can delay previews after the requested picture is ready.
+    /// Export yields to the requested picture, including a packed frame being restored or a pending keyframe landing.
+    private func updateExportForegroundDecode() {
+        guard vrExportTracksForeground else { return }
+        let needsPicture = (index?.frameCount ?? 0) > 0 && (exportKeyframeLanding != nil ||
+            (!cache.hasReadyFrame(position) && !cache.isUndecodable(position)))
+        vrExportForeground.setWaitingForPicture(needsPicture)
+    }
+
     private func refocus(direction stepDirection: Int, supersedesRead: Bool = false) {
+        updateExportForegroundDecode()
         if isPaused {
             let previewOrigin = virtualFrameBounds == nil && !segmentsLocked ? displayedFrame : nil
             filler?.setFocus(position, mode: .paused, direction: stepDirection, supersedesRead: supersedesRead,
@@ -1285,7 +1341,7 @@ public final class PlayerCore {
     /// Never drops a pending screenshot silently: cancels it when the user moved on or the
     /// frame turned out to be undecodable.
     private func checkPendingScreenshot() {
-        if let pending = pendingScreenshot {
+        if let pending = pendingScreenshot?.frame {
             if pending != position {
                 pendingScreenshot = nil
                 osd("Save cancelled")   // no `.error`: it comes from `tick`, outside any input
@@ -1294,7 +1350,7 @@ public final class PlayerCore {
                 refuse("Cannot save frame \(pending): undecodable")
             }
         }
-        if let pending = pendingCopy {
+        if let pending = pendingCopy?.frame {
             if pending != position {
                 pendingCopy = nil
                 osd("Copy cancelled")
@@ -1383,14 +1439,16 @@ public final class PlayerCore {
         guard current == session, n == position, cache.isUndecodable(n) else { return }
         if virtualPlaybackBounds != nil, displayedFrame != n { onVirtualPictureUnavailable?() }
         showCurrent() // wakes deferred side work even when there is no new display-frame callback
+        updateExportForegroundDecode()
     }
 
     private func frameInserted(_ n: Int, session current: Int) {
         guard current == session else { return }
+        defer { if n == position { updateExportForegroundDecode() } }
         if config.lowLatency.forPlayback(playing: !isPaused).noiseActive, n != position, n >= position - 1, n <= position + 2 {
             onDisplayReferencesChange?()
         }
-        guard n == position || n == pendingScreenshot || n == pendingCopy || seekTimer.isRunning,
+        guard n == position || n == pendingScreenshot?.frame || n == pendingCopy?.frame || seekTimer.isRunning,
               let frame = cache.frame(n) else { return }
         // Spec §3.2: while a seek series has not reached its target, a decoded frame between the picture and
         // the target is shown, so a held key moves the picture as fast as frames arrive.
@@ -1409,13 +1467,13 @@ public final class PlayerCore {
                 osd(frameText)
             }
         }
-        if n == pendingScreenshot {
+        if let pending = pendingScreenshot, n == pending.frame {
             pendingScreenshot = nil
-            save(frame)
+            save(frame, view: pending.view)
         }
-        if n == pendingCopy {
+        if let pending = pendingCopy, n == pending.frame {
             pendingCopy = nil
-            copy(frame)
+            copy(frame, view: pending.view)
         }
     }
 
@@ -2080,36 +2138,51 @@ public final class PlayerCore {
     }
 
     private func screenshot() {
-        // While playing, the next tick would cancel a pending save: save what is on screen.
-        if !isPaused, let shown = displayedFrame.flatMap(cache.frame) {
-            save(shown)
-        } else if let frame = cache.frame(position) {
-            save(frame)
+        guard let target = captureTarget() else { return }
+        if let frame = target.frame {
+            save(frame, view: target.view)
         } else {
-            if pendingScreenshot == position { return }
-            pendingScreenshot = position
+            if pendingScreenshot?.frame == position { return }
+            pendingScreenshot = PendingCapture(frame: position, view: target.view)
             osd("Saving…")
         }
     }
 
     private func copyFrame() {
         guard index != nil else { osd("No video open"); return }
-        // While playing, the next tick would cancel a pending copy: copy what is on screen.
-        if !isPaused, let shown = displayedFrame.flatMap(cache.frame) {
-            copy(shown)
-        } else if let frame = cache.frame(position) {
-            copy(frame)
+        guard let target = captureTarget() else { return }
+        if let frame = target.frame {
+            copy(frame, view: target.view)
         } else {
-            if pendingCopy == position { return }
-            pendingCopy = position
+            if pendingCopy?.frame == position { return }
+            pendingCopy = PendingCapture(frame: position, view: target.view)
             osd("Copying…")
         }
     }
 
-    private func copy(_ frame: DecodedFrame) {
+    private func captureTarget() -> (frame: DecodedFrame?, view: VRViewSnapshot?)? {
+        let (targetFrame, targetView): (DecodedFrame?, VRViewSnapshot?)
+        let shown = capturePresentedFrame?() ?? .ordinary
+        if !isPaused {
+            switch shown {
+            case .ordinary: break
+            case .waitingForPresentation: osd("Waiting for a picture"); return nil
+            case let .frame(frame, view): return (frame, view)
+            }
+        }
+        // A paused seek captures the selected position. If it is already on screen, use that
+        // picture's complete view. Otherwise freeze the requested view now and wait for its decode.
+        targetFrame = !isPaused ? displayedFrame.flatMap(cache.frame) ?? cache.frame(position) : cache.frame(position)
+        let pts = targetFrame?.pts ?? index?.pts(forFrame: position)
+        if case let .frame(frame, view) = shown, frame.pts == pts { return (frame, view) }
+        targetView = pts.flatMap { pts in index.flatMap { captureVRView?($0.seconds(forPTS: pts)) } }
+        return (targetFrame, targetView)
+    }
+
+    private func copy(_ frame: DecodedFrame, view: VRViewSnapshot?) {
         guard let exporter else { return }
         let current = session
-        exporter.copyFrame(frame) { [weak self] result in
+        exporter.copyFrame(frame, view: view) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, current == self.session else { return }
                 switch result {
@@ -2123,10 +2196,10 @@ public final class PlayerCore {
         }
     }
 
-    private func save(_ frame: DecodedFrame) {
+    private func save(_ frame: DecodedFrame, view: VRViewSnapshot?) {
         guard let exporter, let index else { return }
         let current = session
-        exporter.saveFrame(frame, seconds: index.seconds(forPTS: frame.pts)) { [weak self] result in
+        exporter.saveFrame(frame, seconds: index.seconds(forPTS: frame.pts), view: view) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, current == self.session else { return }
                 switch result {
@@ -2154,7 +2227,6 @@ public final class PlayerCore {
         startExport(selection: ExportSelection(config: config))
     }
 
-    /// Number of files an export of the current A–B range would write, or nil without a range.
     /// "Exported 52 frames, 33 blurry and 140 duplicates skipped".
     static func exportSummary(_ result: ExportResult) -> String {
         let skipped = [(result.blurry, "blurry"), (result.duplicates, result.duplicates == 1 ? "duplicate" : "duplicates")]
@@ -2163,22 +2235,34 @@ public final class PlayerCore {
         return skipped.isEmpty ? text : text + ", " + skipped.joined(separator: " and ") + " skipped"
     }
 
+    /// The exporter's configured image format and destination paths. Writability is checked when writing.
+    public var frameExportDestination: (primary: URL, fallback: URL, format: ImageFormat)? { exporter?.destination }
+
+    /// Number of files selected before content filters, or nil without a complete range.
     public func exportCount(for selection: ExportSelection) -> Int? {
         guard let a = loopA, let b = loopB, let index else { return nil }
-        return selection.frames(in: a...b, index: index).count
+        return selection.fileCount(in: a...b, index: index)
     }
 
     /// Exports the A–B range with `selection` (the Export dialog passes the user's choice).
-    public func startExport(selection: ExportSelection) {
+    public func startExport(selection: ExportSelection, view: VRViewSnapshot? = nil, sourcePicture: Bool = false,
+                            cameraOrientation: (@Sendable (Double) -> SIMD4<Float>?)? = nil) {
         guard exportFlag == nil else { return }
         guard let a = loopA, let b = loopB, let exporter, let index else {
             refuse("Set an A-B range first")
             return
         }
         let current = session
-        exportFlag = exporter.exportRange(a...b, selection: selection, index: index, progress: { [weak self] written, total in
+        lastExportProgress = 0
+        vrExportTracksForeground = view != nil
+        updateExportForegroundDecode()
+        exportFlag = exporter.exportRange(a...b, selection: selection, index: index, view: view, sourcePicture: sourcePicture,
+                                          cameraOrientation: cameraOrientation,
+                                          foreground: vrExportTracksForeground ? vrExportForeground : nil, progress: { [weak self] written, total in
             DispatchQueue.main.async {
-                guard let self, current == self.session, self.exportFlag?.isCancelled == false else { return }
+                guard let self, current == self.session, self.exportFlag?.isCancelled == false,
+                      written > self.lastExportProgress else { return }
+                self.lastExportProgress = written
                 self.osd("Export \(written)/\(total)")
             }
         }, completion: { [weak self] result in
@@ -2186,6 +2270,8 @@ public final class PlayerCore {
                 guard let self, current == self.session else { return }
                 let cancelled = self.exportFlag?.isCancelled ?? false
                 self.exportFlag = nil
+                self.vrExportTracksForeground = false
+                self.vrExportForeground.setWaitingForPicture(false)
                 switch result {
                 case let .success(result):
                     if cancelled {
@@ -2217,7 +2303,7 @@ public final class PlayerCore {
                                          : marks.segments.map { [index.seconds(forFrame: $0.start), index.seconds(forFrame: $0.end)] }
                                          + (marks.open.map { [[index.seconds(forFrame: $0)]] } ?? []),
                                      duration: durationSeconds > 0 ? durationSeconds : nil,
-                                     color: existing?.color, lastViewedAt: lastViewedAt)
+                                     color: existing?.color, vr: existing?.vr, lastViewedAt: lastViewedAt)
         // A shutdown following the termination flush must not enqueue the same state again merely
         // because ResumeEntry's default updated date is newer. Actual changes still get a fresh date.
         if let existing {
@@ -2251,6 +2337,51 @@ public final class PlayerCore {
         guard seeks, entry.position > 0, isResolvedPage || durationSeconds - entry.position >= 5 else { return }
         seek(toFrame: index.frameNumber(forSeconds: entry.position), direction: 0, hold: .nearest)
         osd("Resumed at \(FrameNaming.timecode(entry.position))")
+    }
+
+    /// A cut can visit the source without changing that source's standalone playhead.
+    public var vrResume: VRResumeState? { vrResume(libraryKey: nil) }
+
+    public func vrResume(libraryKey: String?) -> VRResumeState? {
+        vrResume(libraryKey: libraryKey, source: vrResumeSource)
+    }
+
+    public func vrResume(for prepared: PreparedOpen, libraryKey: String? = nil) -> VRResumeState? {
+        vrResume(libraryKey: libraryKey, source: VRResumeSource(url: prepared.url, size: prepared.readCache?.fileSize,
+            webKey: prepared.webResumeKey, resolvedPage: prepared.isResolvedPage))
+    }
+
+    private func vrResume(libraryKey: String?, source: VRResumeSource?) -> VRResumeState? {
+        if let libraryKey, let view = resumeStore?.entry(forKey: libraryKey)?.vr { return view }
+        switch source {
+        case let .durable(key): return resumeStore?.entry(forKey: key)?.vr
+        case let .stream(url): return streamViews.get(url)
+        case nil: return nil
+        }
+    }
+
+    public func storeVRResume(_ value: VRResumeState, libraryKey: String? = nil) {
+        switch libraryKey.map(VRResumeSource.durable) ?? vrResumeSource {
+        case let .durable(key): resumeStore?.setVR(value, forKey: key)
+        case let .stream(url): streamViews.set(url, value)
+        case nil: break
+        }
+    }
+
+    private var vrResumeSource: VRResumeSource? {
+        url.flatMap { VRResumeSource(url: $0, size: readCache?.fileSize, webKey: webResumeKey, resolvedPage: isResolvedPage) }
+    }
+
+    private enum VRResumeSource {
+        case durable(String), stream(URL)
+
+        init?(url: URL, size: Int64?, webKey: String?, resolvedPage: Bool) {
+            if let webKey { self = .durable(webKey) }
+            else if resolvedPage { return nil } // A page address alone cannot distinguish its gallery items.
+            else if !url.isFileURL { self = .stream(url) }
+            else if let size, let key = ResumeStore.key(for: url, size: size) { self = .durable(key) }
+            else { return nil }
+        }
     }
 
     private func resumeKey(for url: URL) -> String? {
@@ -2397,15 +2528,25 @@ public struct PreparedOpen: @unchecked Sendable {
     }
 
     /// One representative frame from a prepared cut source, using its already verified byte cache.
-    public func makeCutPreview(widthPixels: Int, landingIndex: FrameIndex? = nil) -> PreviewProvider {
+    public func makeCutPreview(widthPixels: Int, landingIndex: FrameIndex? = nil, vr: VRResumeState? = nil) -> PreviewProvider {
         var previewPolicy = policy
         previewPolicy.previewSettle = 0
         previewPolicy.sideReadAhead = false
         let index = landingIndex.flatMap { index in
             index.isExact && index.timeBase == source.timeBase && index.zeroPTS == source.startPTS ? index : nil
         }
-        return PreviewProvider(url: url, index: index ?? source.approximateIndex(), rotationClockwise: source.rotationClockwise,
-                               widthPixels: widthPixels, readCache: readCache, policy: previewPolicy,
-                               qos: .utility, exactSample: true, retainsSourceFrame: index != nil)
+        let picture = CutVRPreview(media: source, cache: readCache, resume: vr)
+        let render: PreviewProvider.ThumbnailRenderer?
+        if let picture {
+            render = { frame, seconds, width in picture.render(frame, seconds: seconds, width: width) }
+        } else {
+            render = nil
+        }
+        let provider = PreviewProvider(url: source.url, index: index ?? source.approximateIndex(), rotationClockwise: source.rotationClockwise,
+                                       widthPixels: widthPixels, readCache: readCache, policy: previewPolicy,
+                                       qos: .utility, exactSample: true, retainsSourceFrame: index != nil,
+                                       renderThumbnail: render)
+        picture?.provider = provider
+        return provider
     }
 }

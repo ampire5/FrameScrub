@@ -1,4 +1,5 @@
 import Accelerate
+import CoreImage
 import CoreVideo
 
 /// Sharpness of a decoded frame for the sharp-frames export (sharp export spec §2). The luma, reduced to at most
@@ -27,8 +28,26 @@ public enum SharpnessMeter {
         guard w - 2 >= columns, h - 2 >= rows else { return nil }
         var source = vImage_Buffer(data: base, height: vImagePixelCount(height), width: vImagePixelCount(width),
                                    rowBytes: CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0))
-        guard let luma = reduce(&source, tenBit: tenBit, factor: factor, width: w, height: h),
-              let horizontal = secondDerivative(luma, width: w, height: h, kernel: [0, 0, 0, 1, -2, 1, 0, 0, 0]),
+        guard let luma = reduce(&source, tenBit: tenBit, factor: factor, width: w, height: h) else { return nil }
+        return score(luma: luma, width: w, height: h)
+    }
+
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    /// The perspective image is projected at a bounded analysis size before measuring its visible detail.
+    static func score(_ image: CIImage) -> Double? {
+        let width = Int(image.extent.width), height = Int(image.extent.height)
+        guard width - 2 >= columns, height - 2 >= rows, max(width, height) <= maxWidth else { return nil }
+        var bytes = [UInt8](repeating: 0, count: width * height)
+        context.render(image, toBitmap: &bytes, rowBytes: width, bounds: image.extent, format: .L8,
+                       colorSpace: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2))
+        var luma = [Float](repeating: 0, count: bytes.count)
+        vDSP_vfltu8(bytes, 1, &luma, 1, vDSP_Length(bytes.count))
+        return score(luma: luma, width: width, height: height)
+    }
+
+    private static func score(luma: [Float], width w: Int, height h: Int) -> Double? {
+        guard let horizontal = secondDerivative(luma, width: w, height: h, kernel: [0, 0, 0, 1, -2, 1, 0, 0, 0]),
               let vertical = secondDerivative(luma, width: w, height: h, kernel: [0, 1, 0, 0, -2, 0, 0, 1, 0])
         else { return nil }
         let tiles = zip(tileVariances(horizontal, width: w - 2, height: h - 2),

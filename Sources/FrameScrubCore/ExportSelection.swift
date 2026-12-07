@@ -23,22 +23,44 @@ public enum ExportSelection: Equatable, Sendable {
         case let .every(step):
             return Array(stride(from: range.lowerBound, through: range.upperBound, by: max(1, step)))
         case let .perSecond(fps):
-            guard fps > 0, fps.isFinite else { return [] }
-            let start = index.seconds(forFrame: range.lowerBound)
-            let end = index.seconds(forFrame: range.upperBound)
-            let epsilon = 1e-9
             var result: [Int] = []
-            var k = 0
-            while true {
-                let t = start + Double(k) / fps
-                if t > end + epsilon { break }
-                var n = max(index.frameNumber(forSeconds: t), range.lowerBound)
-                if index.seconds(forFrame: n) < t - epsilon { n += 1 }
-                if n > range.upperBound { break }
-                if result.last != n { result.append(n) }
-                k += 1
-            }
+            forEachSample(fps, in: range, index: index) { result.append($0) }
             return result
+        }
+    }
+
+    /// The file count before content filters, using the exporter's sampling. Discard the result if cancelled.
+    public func fileCount(in range: ClosedRange<Int>, index: FrameIndex, isCancelled: () -> Bool = { false }) -> Int {
+        switch self {
+        case .all: return range.count
+        case let .every(step): return (range.upperBound - range.lowerBound) / max(1, step) + 1
+        case let .perSecond(fps):
+            var count = 0
+            forEachSample(fps, in: range, index: index, isCancelled: isCancelled) { _ in count += 1 }
+            return count
+        }
+    }
+
+    private func forEachSample(_ fps: Double, in range: ClosedRange<Int>, index: FrameIndex,
+                               isCancelled: () -> Bool = { false }, visit: (Int) -> Void) {
+        guard fps > 0, fps.isFinite else { return }
+        let start = index.seconds(forFrame: range.lowerBound)
+        let end = index.seconds(forFrame: range.upperBound)
+        let epsilon = 1e-9
+        var previous: Int?
+        var k = 0
+        while true {
+            if k.isMultiple(of: 256), isCancelled() { return }
+            let time = start + Double(k) / fps
+            if time > end + epsilon { return }
+            var frame = max(index.frameNumber(forSeconds: time), range.lowerBound)
+            if index.seconds(forFrame: frame) < time - epsilon { frame += 1 }
+            if frame > range.upperBound { return }
+            if previous != frame {
+                visit(frame)
+                previous = frame
+            }
+            k += 1
         }
     }
 

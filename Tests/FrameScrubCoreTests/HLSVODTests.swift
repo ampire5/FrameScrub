@@ -19,6 +19,44 @@ import Testing
         return config
     }
 
+    @Test(arguments: ["/movie.mp4", "/media.m3u8"])
+    func directVRViewStaysInTheWindow(path: String) async throws {
+        let signedPath = path + "?token=ephemeral-vr-test"
+        var resources = try fixture("mpegts")
+        if path.hasSuffix(".mp4") { resources[signedPath] = try Data(contentsOf: Fixtures.url(Fixtures.h264)) }
+        else { resources[signedPath] = try #require(resources[path]) }
+        let server = try RangeServer(resources: resources, path: signedPath)
+        let store = ResumeStore(url: makeTemporaryDirectory().appendingPathComponent("positions.json"))
+        // Seed a real durable item so the assertion also checks the contents of a written file.
+        let libraryKey = "library|test|scene"
+        let libraryView = VRResumeState(mode: .ordinary)
+        store.setVR(libraryView, forKey: libraryKey)
+        let view = VRResumeState(mode: .manual(.init(projection: .equirectangular180, stereoLayout: .sideBySide)),
+                                 viewpoint: .init(yaw: 30, pitch: -8, verticalFOV: 46), eye: .right)
+        let player = PlayerCore(config: Config(), enableAudio: false, resumeStore: store)
+        let prepare = player.preparation(for: server.url, webStream: true)
+        player.open(try await Task.detached { try prepare() }.value)
+        player.storeVRResume(view)
+        player.close()
+        await player.flushUserState()
+        let durable = try String(contentsOf: store.url, encoding: .utf8)
+        #expect(!durable.contains("ephemeral-vr-test"))
+        let records = try #require(JSONSerialization.jsonObject(with: Data(durable.utf8)) as? [String: Any])
+        #expect(Set(records.keys) == [libraryKey])
+        let reopened = try await Task.detached { try prepare() }.value
+        defer { reopened.discard() }
+        #expect(player.vrResume(for: reopened) == view)
+        #expect(player.vrResume(for: reopened, libraryKey: libraryKey) == libraryView)
+        // Stores with the same URL share live state. Load a separate copy to exercise a true disk read.
+        let copy = makeTemporaryDirectory().appendingPathComponent("positions.json")
+        try FileManager.default.copyItem(at: store.url, to: copy)
+        let reloaded = ResumeStore(url: copy)
+        await Task.detached { reloaded.prepare() }.value
+        let newPlayer = PlayerCore(config: Config(), enableAudio: false, resumeStore: reloaded)
+        #expect(newPlayer.vrResume(for: reopened) == nil)
+        #expect(newPlayer.vrResume(for: reopened, libraryKey: libraryKey) == libraryView)
+    }
+
     @Test(arguments: ["mpegts", "fmp4"])
     func opensVODAndSeeksToUncachedFrame(segmentType: String) async throws {
         var resources = try fixture(segmentType)

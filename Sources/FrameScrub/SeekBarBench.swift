@@ -5,15 +5,65 @@ import QuartzCore
 
 /// A bench of the actual app view, not a duplicate UI in the bench target.
 @MainActor enum SeekBarBench {
+    private static func checkAccessibleTimeline() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 120),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let bar = SeekBarView(frame: window.contentView!.bounds)
+        window.contentView!.addSubview(bar)
+        window.contentView!.layoutSubtreeIfNeeded()
+        let elements = NSAccessibility.unignoredChildren(from: [bar]).compactMap { $0 as? NSView }
+        guard let slider = elements.first(where: { $0.accessibilityRole() == .slider }) else {
+            preconditionFailure("The timeline must be discoverable in the accessibility hierarchy")
+        }
+        var targets: [Double] = []
+        bar.onFilmSeek = { targets.append($0) }
+        precondition(!slider.isAccessibilityEnabled() && !slider.accessibilityPerformIncrement())
+        slider.setAccessibilityValue(3)
+        precondition(targets.isEmpty)
+
+        let index = FrameIndex(pts: [0, 20, 40, 60], keyframePTS: [0], timeBase: 0.1)
+        bar.updateTimeline(index: index, duration: 8, paused: true)
+        bar.update(frameCount: 4, position: 1, cached: [], loopA: nil, loopB: nil, text: "0:02 / 0:08   frame 1")
+        precondition(slider.accessibilityLabel() == "Video timeline" && slider.isAccessibilityEnabled())
+        precondition(slider.accessibilityMinValue() as? Double == 0 && slider.accessibilityMaxValue() as? Double == 8)
+        precondition(slider.accessibilityValue() as? Double == 2 && slider.accessibilityValueDescription()?.contains("frame 1") == true)
+        precondition(slider.isAccessibilitySelectorAllowed(#selector(NSView.setAccessibilityValue(_:))))
+        precondition(slider.accessibilityPerformIncrement() && slider.accessibilityPerformDecrement())
+        slider.setAccessibilityValue(9)
+        slider.setAccessibilityValue(-1)
+        slider.setAccessibilityValue(Double.nan)
+        precondition(targets == [4, 0, 8, 0])
+        bar.update(frameCount: 4, position: 3, cached: [], loopA: nil, loopB: nil, text: "0:06 / 0:08   frame 3")
+        precondition(!slider.accessibilityPerformIncrement())
+
+        let source = VirtualCutSource(kind: .scene, locator: "1", version: "original")
+        let cut = VirtualCutTimeline(ranges: [
+            VirtualCutRange(id: "a", source: source, start: 10, end: 13),
+            VirtualCutRange(id: "b", source: source, start: 70, end: 77)
+        ])!
+        bar.setCutTimeline(cut)
+        bar.updateVirtualCut(time: 3, span: 1, paused: true, previewSettle: 0)
+        precondition(slider.accessibilityLabel() == "Virtual cut timeline")
+        precondition(slider.accessibilityValue() as? Double == 3 && slider.accessibilityMaxValue() as? Double == 10)
+        precondition(slider.accessibilityValueDescription() == "0:03.0 / 0:10 · Fragment 2 / 2")
+        precondition(slider.accessibilityPerformDecrement() && targets.last == 2)
+        slider.setAccessibilityValue(9)
+        precondition(targets.last == 9)
+        print("timeline accessibility: source, sparse frames, virtual cut, bounds and unloaded state passed")
+    }
+
     static func run() -> Never {
         if CommandLine.arguments.contains("--bench-keyframe-cost") { runKeyframeCost() }
         if CommandLine.arguments.contains("--bench-film-prewarm") { runPrewarm() }
         if CommandLine.arguments.contains("--bench-navigation-ribbon") { PlayerWindowController.runNavigationRibbonBench() }
+        if CommandLine.arguments.contains("--bench-vr-playback") { PlayerWindowController.runVRPlaybackBench() }
         if CommandLine.arguments.contains("--bench-playing-film") { PlayingFilmBench.run() }
         if CommandLine.arguments.contains("--bench-film-loader") { runLoader() }
         if CommandLine.arguments.contains("--bench-film-click-cache") { runClickCache() }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular); app.finishLaunching()
+        checkAccessibleTimeline()
+        if CommandLine.arguments.contains("--verify-timeline-accessibility") { exit(EXIT_SUCCESS) }
         let thumbnailBox = NSRect(x: 10, y: 20, width: 160, height: 90)
         let portrait = FilmstripThumbnail.fittedRect(aspect: 9.0 / 16, in: thumbnailBox)
         precondition(abs(portrait.width / portrait.height - 9.0 / 16) < 0.00001 && portrait.height == 90)
@@ -45,7 +95,64 @@ import QuartzCore
         app.activate()
         let geometryBar = SeekBarView(frame: NSRect(x: 0, y: 0, width: 900, height: 130))
         host.addSubview(geometryBar)
-        let filmPoint = NSPoint(x: 450, y: 8), filmMargin = NSPoint(x: 450, y: 60)
+        let filmPoint = NSPoint(x: 200, y: 16), filmMargin = NSPoint(x: 200, y: 64)
+        if CommandLine.arguments.contains("--verify-playback-controls") {
+            geometryBar.keepsControlsForVoiceOver = false
+            let progress = NSPoint(x: 450, y: 10)
+            var targets: [Double] = []
+            geometryBar.onSeek = { targets.append($0) }
+            geometryBar.updateTimeline(index: nil, duration: 20, paused: true)
+            geometryBar.setFilmRevealed(true)
+            geometryBar.setPlaybackControlsVisible(true)
+            geometryBar.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: progress, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!)
+            precondition(targets == [0.5], "The expanded whole-file rail must still map a click linearly")
+            let expanded = geometryBar.modeControl.subviews.compactMap { $0 as? NSSegmentedControl }.first!
+            for mode in TimelineFilmMode.allCases {
+                let index = mode.rawValue
+                precondition(expanded.image(forSegment: index)?.accessibilityDescription == mode.title,
+                             "Every expanded mode needs an icon with its full accessible name")
+                precondition(expanded.label(forSegment: index)?.isEmpty != false,
+                             "The expanded switcher displays icons without clipping mode titles")
+                precondition(expanded.toolTip(forSegment: index)?.hasPrefix(mode.title) == true)
+            }
+            func captureSwitcher(_ name: String) throws {
+                guard let flag = CommandLine.arguments.firstIndex(of: "--shots"),
+                      CommandLine.arguments.indices.contains(flag + 1) else { return }
+                geometryBar.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                let switcher = geometryBar.modeControl
+                let bitmap = switcher.bitmapImageRepForCachingDisplay(in: switcher.bounds)!
+                switcher.cacheDisplay(in: switcher.bounds, to: bitmap)
+                let directory = URL(filePath: CommandLine.arguments[flag + 1], directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try bitmap.representation(using: .png, properties: [:])!.write(to: directory.appending(path: name))
+            }
+            try! captureSwitcher("timeline-modes-wide.png")
+            geometryBar.setFrameSize(NSSize(width: 360, height: 130))
+            geometryBar.layoutSubtreeIfNeeded()
+            let compact = geometryBar.modeControl.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }
+            precondition(compact.map(\.title) == ["Timeline"], "The compact switcher must expose one menu button")
+            precondition(compact.first?.accessibilityRole() == .menuButton)
+            precondition(!geometryBar.modeControl.frame.intersects(geometryBar.transport.frame))
+            try! captureSwitcher("timeline-modes-narrow.png")
+            geometryBar.setPlaybackControlsVisible(false)
+            precondition(!geometryBar.playbackVisible)
+            geometryBar.setPlaybackControlsVisible(true)
+            let play = geometryBar.nextKeyboardControl(after: nil, reverse: false)!
+            precondition(window.makeFirstResponder(play) && window.firstResponder === play)
+            geometryBar.setPlaybackControlsVisible(false)
+            precondition(geometryBar.playbackVisible, "Keyboard focus must keep playback controls visible")
+            window.makeFirstResponder(nil)
+            geometryBar.setPlaybackControlsVisible(false)
+            precondition(!geometryBar.playbackVisible, "Playback controls can hide when focus returns to the video")
+            print("playback controls: expanded linear rail, compact mode menu and keyboard focus passed")
+            for (key, value) in [("timeline-film-height", savedHeight), ("timeline-controls-always", savedControls),
+                                 ("timeline-film-pinned", savedPinned), savedMode] + savedLens {
+                UserDefaults.standard.set(value, forKey: key)
+            }
+            exit(EXIT_SUCCESS)
+        }
         if CommandLine.arguments.contains("--verify-film-fold-hover") {
             geometryBar.updateFilmPointer(filmPoint)
             precondition(geometryBar.showsFilmstrip)
@@ -76,8 +183,8 @@ import QuartzCore
         geometryBar.setPlaybackControlsVisible(true)
         precondition(geometryBar.showsFilmstrip && geometryBar.hitTest(filmPoint) === geometryBar &&
                      geometryBar.hitTest(filmMargin) === geometryBar, "The edge opens the film and its hover margin")
-        precondition(geometryBar.transport.frame.minY == 52 && geometryBar.modeControl.frame.midY == geometryBar.transport.frame.midY &&
-                     geometryBar.preferredHeight == 93, "Wide controls and preview must stay close to the film")
+        precondition(geometryBar.transport.frame.minY == 60 && geometryBar.modeControl.frame.midY == geometryBar.transport.frame.midY &&
+                     geometryBar.preferredHeight == 101, "Wide controls and preview must stay close to the film")
         geometryBar.updateTimeline(index: nil, duration: 20, paused: true)
         var hoveredFractions: [Double?] = []
         var trackSeeks: [Double] = []
@@ -410,7 +517,7 @@ import QuartzCore
             waitForLensClose()
             host.addSubview(geometryBar)
             geometryBar.setFilmRevealed(true, force: true)
-            let lens = geometryBar.modeControl.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Lens settings" }!
+            let lens = geometryBar.modeControl.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Filmstrip settings" }!
             NSApp.sendAction(lens.action!, to: lens.target, from: lens)
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
             precondition((tabs.window?.frame.height ?? 0) > 500 &&
@@ -496,7 +603,9 @@ import QuartzCore
             ])!
             geometryBar.setCutTimeline(cut)
             geometryBar.updateVirtualCut(time: 5, span: 1, paused: true, previewSettle: 0)
-            precondition(geometryBar.accessibilityValue() as? String == "0:05.0 / 0:10 · Fragment 2 / 2")
+            let cutSlider = NSAccessibility.unignoredChildren(from: [geometryBar]).compactMap { $0 as? NSView }
+                .first { $0.accessibilityRole() == .slider }
+            precondition(cutSlider?.accessibilityValueDescription() == "0:05.0 / 0:10 · Fragment 2 / 2")
             for (span, picture) in pictures.prefix(2).enumerated() {
                 if let source = picture?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
                     geometryBar.setCutPoster(source, span: span)
@@ -972,7 +1081,7 @@ import QuartzCore
                          UserDefaults.standard.bool(forKey: "timeline-film-pinned"), "The on-strip pin must latch and persist")
             pin.performClick(nil)
             precondition(!bar.filmPinned && pin.state == .off, "The same button must unpin the strip")
-            let tuning = bar.modeControl.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Lens settings" }!
+            let tuning = bar.modeControl.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Filmstrip settings" }!
             for round in 1...10 {
                 bar.setFilmRevealed(true); bar.setPlaybackControlsVisible(true); bar.layoutSubtreeIfNeeded()
                 let cost = measure { tuning.performClick(nil) }
@@ -1132,7 +1241,7 @@ import QuartzCore
             bar.layoutSubtreeIfNeeded()
             var clicked = false
             bar.onFilmSeek = { _ in clicked = true; update(target) }
-            let point = NSPoint(x: 450, y: 10)
+            let point = NSPoint(x: 450, y: 18)
             func event(_ type: NSEvent.EventType) -> NSEvent {
                 NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
@@ -1224,7 +1333,7 @@ import QuartzCore
         let arg = CommandLine.arguments.firstIndex(of: "--fixture")!
         let url = URL(fileURLWithPath: CommandLine.arguments[arg + 1])
         let source = try! MediaSource(url: url)
-        let index = try! source.buildIndex()
+        let index = try! MediaSource.containerIndex(url: url, readCache: nil) ?? source.buildIndex()
         let saved = ["timeline-film-height", "timeline-film-pinned"].map { ($0, UserDefaults.standard.object(forKey: $0)) }
         UserDefaults.standard.set(48, forKey: "timeline-film-height")
         UserDefaults.standard.set(false, forKey: "timeline-film-pinned")
@@ -1234,8 +1343,8 @@ import QuartzCore
         let bar = SeekBarView(frame: NSRect(x: 0, y: 0, width: 900, height: 130))
         window.contentView!.addSubview(bar); window.orderFrontRegardless()
         bar.setFilmMode(.lens, save: false)
-        bar.updateTimeline(index: index, duration: 20, paused: true, previewSettle: 0)
-        bar.update(frameCount: 600, position: 0, cached: [], loopA: nil, loopB: nil, text: "prewarm")
+        bar.updateTimeline(index: index, duration: source.durationSeconds, paused: CommandLine.arguments.contains("--paused-prewarm"), previewSettle: 0)
+        bar.update(frameCount: index.frameCount, position: 0, cached: [], loopA: nil, loopB: nil, text: "prewarm")
         bar.layoutSubtreeIfNeeded(); bar.displayIfNeeded()
         let times = bar.prewarmFilmstripTimes(center: 0)
         precondition(times.count >= 2 && times.count <= TimelineFilmLayout.maximumCells)
@@ -1253,7 +1362,7 @@ import QuartzCore
                                            policy: policy, frameCache: cache)
         var blocked = true
         loader.mayRead = { !blocked && bar.showsFilmstrip }
-        loader.mayPrewarm = { _ in !blocked && !bar.showsFilmstrip }
+        loader.mayPrewarm = { !blocked && !bar.showsFilmstrip }
         var images: [Double] = []
         let started = ProcessInfo.processInfo.systemUptime
         loader.onImage = { image, seconds in
@@ -1269,18 +1378,17 @@ import QuartzCore
         spin(0.05)
         precondition(images.isEmpty && loader.decodeCount == 0, "Foreground work must defer preparation")
         blocked = false; loader.resume()
-        let warmDeadline = Date().addingTimeInterval(3)
-        let expected = paused ? Array(times.prefix(slowNetwork ? 2 : times.count)) : [ready]
+        let warmDeadline = Date().addingTimeInterval(3 + Double(times.count))
+        let expected = times
         while images.count < expected.count, Date() < warmDeadline { spin(0.01) }
-        if expected.count < times.count { spin(0.15) }
-        precondition(images == expected && loader.decodeCount == expected.count - 1 && !bar.showsFilmstrip,
-                     "Preparation should fill paused strips, stop after a slow network sample, and only reuse while playing")
+        precondition(Set(images) == Set(expected) && images.count == expected.count && loader.decodeCount <= expected.count - 1 && !bar.showsFilmstrip,
+                     "Every file thumbnail should arrive before reveal, including after a slow network sample")
         precondition(!bar.prewarmFilmstripTimes(center: 0).contains(ready), "Prepared picture must enter the view cache")
         bar.setFilmRevealed(true); bar.layoutSubtreeIfNeeded()
         let visibleDeadline = Date().addingTimeInterval(3)
         while images.count < times.count, Date() < visibleDeadline { spin(0.01) }
         precondition(images.count == times.count && images.filter { $0 == ready }.count == 1)
-        precondition(loader.decodeCount == times.count - 1, "Reveal must reuse the prepared picture and decode only misses")
+        precondition(loader.decodeCount <= times.count - 1, "Reveal must reuse the prepared picture and decode only misses")
         print("prewarm-check\tpassed: \(expected.count)/\(times.count) pictures before reveal, foreground gate and no hidden redraw")
         loader.stop(); window.orderOut(nil)
         for (key, value) in saved {

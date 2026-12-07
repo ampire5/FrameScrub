@@ -71,6 +71,8 @@ public final class CacheFiller: @unchecked Sendable {
     private var creationAttempts = 0
     private var forwardSeekCount = 0
     private var poolReleaseCount = 0
+    var onColdPreviewMayResume: (@Sendable () -> Void)?
+    private var previewWaitingForChunk = false
     /// The chunk the backward worker is decoding: the forward worker leaves its frames alone.
     private var backwardChunk: ClosedRange<Int>?
     private var keyframeRequest: (id: Int, target: Int, from: Int, direction: Int)?
@@ -94,6 +96,8 @@ public final class CacheFiller: @unchecked Sendable {
     private var jumpedAt = -Double.infinity
     private var jumpFocus: Int?
     private var previewFocus: Int?
+    private var currentLanding: ClosedRange<Int>?
+    private var previousLanding: ClosedRange<Int>?
 
     /// Gaps up to this many frames are decoded through instead of seeking.
     private static let sequentialGap = 48
@@ -175,6 +179,20 @@ public final class CacheFiller: @unchecked Sendable {
         }
     }
 
+    /// The local filmstrip shares VideoToolbox with the backward worker. Once a preview
+    /// observes its chunk, arrange one wake-up even if the focus is already on screen.
+    var shouldYieldColdPreview: Bool {
+        condition.withLock {
+            guard running else { return false }
+            if mode == .paused, direction < 0, !policy.isNetwork, hlsSession == nil, backwardChunk != nil {
+                previewWaitingForChunk = true
+                return true
+            }
+            let n = clampedFocusLocked()
+            return !cache.hasReadyFrame(n) && !cache.isUndecodable(n)
+        }
+    }
+
     /// Decoder creations attempted by both workers (for tests).
     var decoderCreationAttempts: Int { condition.withLock { creationAttempts } }
 
@@ -188,7 +206,7 @@ public final class CacheFiller: @unchecked Sendable {
         condition.withLock {
             running = true
             cache.setPackingClipFrameCount(index.isExact ? index.frameCount : nil, fillRatio: Self.fillRatio)
-            cache.observeTierChanges(budgetChanged: { [weak self] in self?.wakeWorkers() }) { [weak self] number, ready in
+            cache.observeTierChanges(budgetChanged: { [weak self] in self?.cacheBudgetChanged() }) { [weak self] number, ready in
                 guard let self else { return }
                 let isRunning = condition.withLock {
                     condition.broadcast()
@@ -211,11 +229,19 @@ public final class CacheFiller: @unchecked Sendable {
 
     private func wakeWorkers() { condition.withLock { condition.broadcast() } }
 
+    private func cacheBudgetChanged() {
+        condition.withLock {
+            clearSeekLandingsLocked()
+            condition.broadcast()
+        }
+    }
+
     /// Stops the workers. With `waitForExit: false` it returns at once; bumping `indexVersion`
     /// makes any in-flight result be discarded, so the shared cache can be cleared right away.
     public func stop(waitForExit: Bool = true) {
         condition.withLock {
             running = false
+            clearSeekLandingsLocked()
             hlsForwardRead?.cancel()
             hlsBackwardRead?.cancel()
             cache.observeTierChanges(nil)
@@ -289,6 +315,7 @@ public final class CacheFiller: @unchecked Sendable {
                     turnStart = start
                 }
             }
+            updateSeekLandingsLocked(target: n, mode: mode, supersedesRead: supersedesRead)
             focus = n
             self.mode = mode
             self.direction = direction
@@ -300,6 +327,33 @@ public final class CacheFiller: @unchecked Sendable {
             if hlsSession != nil, supersedesRead { cache.retryUndecodable(in: windowLocked()) }
             condition.broadcast()
         }
+    }
+
+    private func updateSeekLandingsLocked(target: Int, mode: FillMode, supersedesRead: Bool) {
+        guard mode == .paused, regions.isEmpty, hlsSession == nil, !policy.isNetwork, index.isExact else {
+            clearSeekLandingsLocked()
+            return
+        }
+        if currentLanding?.contains(target) == true { return }
+        let history = Self.localSeekHistory
+        // Two landings, their existing preroll and two spare frames for foreground fill.
+        // Use decoded frame size even when compressed entries lower the cache average.
+        if supersedesRead, abs(target - focus) > Self.sequentialGap,
+           target - index.keyframe(atOrBefore: target) > Self.sequentialGap,
+           cache.budgetBytes / max(1, estimatedFrameBytes, cache.averageFrameBytes ?? 0) >= 2 * (history + 1) + 2 {
+            previousLanding = currentLanding.flatMap { cache.contains($0.upperBound) ? $0 : nil }
+            currentLanding = (target - history)...target
+            cache.keepSeekLandings([previousLanding, currentLanding].compactMap { $0 })
+        } else {
+            clearSeekLandingsLocked()
+        }
+    }
+
+    private func clearSeekLandingsLocked() {
+        guard currentLanding != nil else { return }
+        previousLanding = nil
+        currentLanding = nil
+        cache.keepSeekLandings([])
     }
 
     private func cancelObsoleteHLSReadsLocked(target: Int, mode: FillMode, supersedesRead: Bool) {
@@ -327,6 +381,7 @@ public final class CacheFiller: @unchecked Sendable {
         let sorted = regions.sorted { $0.lowerBound < $1.lowerBound }
         condition.withLock {
             guard self.regions != sorted || self.advance != advance else { return }
+            clearSeekLandingsLocked()
             self.regions = sorted
             self.advance = advance
             condition.broadcast()
@@ -358,6 +413,7 @@ public final class CacheFiller: @unchecked Sendable {
                 indexVersion += 1
             }
             if forwardSeekTarget != nil { forwardSeekGeneration += 1 }
+            clearSeekLandingsLocked()
             keyframeRequest = (id, target, current, direction)
             condition.broadcast()
         }
@@ -366,6 +422,7 @@ public final class CacheFiller: @unchecked Sendable {
     /// Switches to a new index. VFR video renumbers frames, so the caller clears the cache then.
     public func updateIndex(_ newIndex: FrameIndex, clearCache: Bool) {
         condition.withLock {
+            clearSeekLandingsLocked()
             index = newIndex
             indexVersion += 1
             if mode == .reversing {   // the chunk in flight is dropped: start again at the focus, leaving no hole
@@ -409,7 +466,8 @@ public final class CacheFiller: @unchecked Sendable {
     /// Frames of the window besides the focus frame. The whole window (behind + focus + ahead) must fit in the budget,
     /// or eviction would discard window-edge frames and the fillers would re-decode them forever.
     private func roomLocked() -> Int {
-        max(0, min(max(4, Int(Double(framesInBudgetLocked()) * Self.fillRatio)), capacityLocked()) - 1)
+        let room = min(max(4, Int(Double(framesInBudgetLocked()) * Self.fillRatio)), capacityLocked()) - 1
+        return max(0, room - (previousLanding?.count ?? 0))
     }
 
     /// The region containing the focus.
@@ -431,6 +489,12 @@ public final class CacheFiller: @unchecked Sendable {
         if mode == .playing { ahead = min(ahead, playbackLookahead) }
         if mode == .reversing { ahead = min(room, Self.reverseAhead) }
         var behind = mode == .playing ? 0 : mode == .reversing ? room - ahead : min(room - ahead, Int(Double(room) * share))
+        if let currentLanding, room >= currentLanding.count - 1 {
+            // Move the window just enough to include the landing and its preroll
+            // when the user steps back through them.
+            ahead = min(max(ahead, currentLanding.upperBound - focus), room - (focus - currentLanding.lowerBound))
+            behind = min(max(behind, focus - currentLanding.lowerBound), room - ahead)
+        }
         if hlsSession != nil, mode == .paused { behind = 0 }
         if let cap = windowCap, mode != .reversing {
             ahead = min(ahead, max(cap.ahead, playbackLookahead))
@@ -800,7 +864,8 @@ public final class CacheFiller: @unchecked Sendable {
                 if hlsSession != nil {
                     history = min(3, roomLocked() / 2)
                 } else if local, index.isExact, gapRequiresSeek || resetsLocalCursor {
-                    history = min(Self.localSeekHistory, roomLocked() / 2, target - windowLocked().lowerBound)
+                    let wanted = currentLanding.map { max(0, target - $0.lowerBound) } ?? (roomLocked() / 2)
+                    history = min(Self.localSeekHistory, wanted, target - windowLocked().lowerBound)
                 }
             }
             let previewPreroll: ClosedRange<Int>?
@@ -965,10 +1030,13 @@ public final class CacheFiller: @unchecked Sendable {
                 !self.chunkStillWanted(chunk, version: version)
             } : nil
             defer {
-                condition.withLock {
+                let resumePreview = condition.withLock {
                     backwardChunk = nil
                     condition.broadcast()
+                    defer { previewWaitingForChunk = false }
+                    return running && previewWaitingForChunk
                 }
+                if resumePreview { onColdPreviewMayResume?() }
             }
 
             autoreleasepool {   // per chunk and per frame, as in `forwardLoop`

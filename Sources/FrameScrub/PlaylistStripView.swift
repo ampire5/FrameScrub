@@ -61,7 +61,7 @@ import HomeScreenModel
     private let posters: PictureQueue = {
         let store = ThumbnailStore(directory: ThumbnailStore.defaultDirectory.appendingPathComponent("posters"),
                                    limit: 2000, maxSide: ThumbnailStore.configuredSide(poster: true))
-        return PictureQueue(store: store, thumbnailer: RecentThumbnailer(store: store), prefix: "", atPosition: false)
+        return PictureQueue(store: store, thumbnailer: RecentThumbnailer(store: store), prefix: "")
     }()
 
     private struct FileInfo: Sendable {
@@ -160,8 +160,8 @@ import HomeScreenModel
         return max(1, Int(Double(bounds.height) / row) - 1)
     }
 
-    /// Whether the browsed row is the playing one (↩ then keeps today's "the first other match").
-    var browsedIsPlaying: Bool { state.browsed != nil && state.browsed == playingRow }
+    var browsedRow: Int? { state.browsed }
+    var isEditingFilter: (() -> Bool)?
 
     /// The filter's text changed or it lost the keyboard: the return waits from now.
     func filterEdited() {
@@ -335,7 +335,7 @@ import HomeScreenModel
     private func armReturn() {
         returnTimer?.invalidate()
         returnTimer = nil
-        guard let deadline = state.returnDeadline, isShownOnScreen else { return }
+        guard let deadline = state.returnDeadline, isShownOnScreen, isEditingFilter?() != true else { return }
         returnTimer = Timer.scheduledTimer(withTimeInterval: max(0, deadline - now), repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.returnFired() }
         }

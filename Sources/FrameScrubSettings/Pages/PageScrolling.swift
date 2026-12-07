@@ -9,6 +9,12 @@ extension SettingsPanel {
             (value: $0, title: "\(SettingsRow.sliderText($0))×")
         }
         return SettingsPage("scrolling", "Scrolling", symbol: "scroll", sections: [
+            SettingsSection("Mouse movement", rows: [
+                .toggle("mouse-scrub-auto", "Enable mouse scrub when opening a video", symbol: "cursorarrow.motionlines",
+                        description: "Default off."),
+                .number("mouse-scrub-sensitivity", "Mouse scrub sensitivity", unit: "×", step: 0.01, symbol: "ruler",
+                        description: "0.05–10, default 0.25. Use ↑/↓ to adjust by 0.01×.")
+            ]),
             SettingsSection("Trackpad and wheel", rows: [
                 .number("scrub-px-per-frame", "Points per frame", unit: "pt", step: 0.5, symbol: "ruler",
                         description: "How far a scroll goes for one frame. 0.5–500, default 8."),

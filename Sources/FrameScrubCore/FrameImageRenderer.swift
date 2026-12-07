@@ -3,7 +3,7 @@ import CoreImage.CIFilterBuiltins
 import CoreVideo
 import ImageIO
 
-public enum FrameImageRendererError: Error { case encodingFailed }
+public enum FrameImageRendererError: Error { case encodingFailed, projectionFailed }
 
 /// The single Core Image path from a decoded frame to pixels, used for display and for files.
 /// Files keep the native resolution (rotation applied, no scaling). JPEG is tone-mapped to SDR
@@ -77,13 +77,30 @@ public final class FrameImageRenderer: @unchecked Sendable {
         return (result.image, result.fallbackReason)
     }
 
+    /// VR uses the packed pixel coordinates and projects directly at the requested backing resolution.
+    private func outputImage(_ frame: DecodedFrame, rotationClockwise: Int, toneMapToSDR: Bool, scale: OutputSize,
+                             screen: CGSize?, upscaler: Upscaler, color: ColorCorrection, geometry: DisplayGeometry,
+                             view: VRViewSnapshot?) throws -> (image: CIImage, fallbackReason: String?) {
+        let image = Self.image(for: frame, rotationClockwise: view == nil ? rotationClockwise : 0, toneMapToSDR: toneMapToSDR)
+        if let view {
+            let target = scale.targetSize(source: view.pixelSize, screen: screen) ?? view.pixelSize
+            guard let projected = VRProjectionRenderer.project(image, view: view, size: target) else {
+                throw FrameImageRendererError.projectionFailed
+            }
+            return (color.apply(to: projected), nil)
+        }
+        let upright = color.apply(to: geometry.applied(to: image))
+        return resized(upright, scale: scale, screen: screen, upscaler: upscaler,
+                       hdrOutput: frame.dynamicRange != .sdr && !toneMapToSDR)
+    }
+
     /// PNG bytes for the clipboard: upright, tone-mapped to 8-bit sRGB, enlarged like a saved frame.
     public func pngData(_ frame: DecodedFrame, rotationClockwise: Int, scale: OutputSize = 1, screen: CGSize? = nil,
                         upscaler: Upscaler = .lanczos, color: ColorCorrection = .identity,
-                        geometry: DisplayGeometry = .identity) throws -> (data: Data, fallbackReason: String?) {
+                        geometry: DisplayGeometry = .identity, view: VRViewSnapshot? = nil) throws -> (data: Data, fallbackReason: String?) {
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
-        let upright = color.apply(to: geometry.applied(to: Self.image(for: frame, rotationClockwise: rotationClockwise, toneMapToSDR: true)))
-        let result = resized(upright, scale: scale, screen: screen, upscaler: upscaler, hdrOutput: false)
+        let result = try outputImage(frame, rotationClockwise: rotationClockwise, toneMapToSDR: true, scale: scale,
+                                     screen: screen, upscaler: upscaler, color: color, geometry: geometry, view: view)
         guard let data = context.pngRepresentation(of: result.image, format: .RGBA8, colorSpace: sRGB, options: [:]) else {
             throw FrameImageRendererError.encodingFailed
         }
@@ -93,7 +110,8 @@ public final class FrameImageRenderer: @unchecked Sendable {
     @discardableResult
     public func write(_ frame: DecodedFrame, rotationClockwise: Int, format: ImageFormat, quality: Int,
                       scale: OutputSize = 1, screen: CGSize? = nil, upscaler: Upscaler = .lanczos,
-                      color: ColorCorrection = .identity, geometry: DisplayGeometry = .identity, to url: URL) throws -> String? {
+                      color: ColorCorrection = .identity, geometry: DisplayGeometry = .identity, view: VRViewSnapshot? = nil,
+                      to url: URL) throws -> String? {
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
         let hdr = frame.dynamicRange != .sdr
         let fallback = hdr
@@ -102,14 +120,9 @@ public final class FrameImageRenderer: @unchecked Sendable {
         // Non-JPEG output keeps the source's own colour space (from the buffer's attachments).
         let space = Self.colorSpace(of: frame.pixelBuffer) ?? fallback
         let lossy = [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: Double(quality) / 100]
-        // Cropped and stretched like the screen (aspect spec), then coloured and resized.
-        var image = color.apply(to: geometry.applied(to: Self.image(for: frame, rotationClockwise: rotationClockwise,
-                                                                    toneMapToSDR: format == .jpeg)))
-        var fallbackReason: String?
-        // After rotation, resize with Lanczos before writing.
-        let resized = resized(image, scale: scale, screen: screen, upscaler: upscaler, hdrOutput: hdr && format != .jpeg)
-        image = resized.image
-        fallbackReason = resized.fallbackReason
+        let result = try outputImage(frame, rotationClockwise: rotationClockwise, toneMapToSDR: format == .jpeg, scale: scale,
+                                     screen: screen, upscaler: upscaler, color: color, geometry: geometry, view: view)
+        let image = result.image
         switch format {
         case .jpeg:
             try context.writeJPEGRepresentation(of: image, to: url, colorSpace: sRGB, options: lossy)
@@ -120,7 +133,7 @@ public final class FrameImageRenderer: @unchecked Sendable {
         case .tiff:
             try context.writeTIFFRepresentation(of: image, to: url, format: .RGBA16, colorSpace: space, options: [:])
         }
-        return fallbackReason
+        return result.fallbackReason
     }
 
     /// A small SDR sRGB picture for the seek-bar preview, fitted into a `width` x `width` box.

@@ -4,13 +4,80 @@ import SwiftUI
 struct ExportSheetView: View {
     enum Mode: Hashable { case all, every, perSecond }
 
-    let rangeText: String                                   // "frames 120–480"
+    struct Summary {
+        let frames: ClosedRange<Int>
+        let index: FrameIndex
+        let destination: (primary: URL, fallback: URL, format: ImageFormat)
+        var viewPixelSize: CGSize? = nil
+        var screenPixelSize: CGSize? = nil
+    }
+
+    @MainActor final class Review: ObservableObject {
+        @Published private(set) var summary: Summary
+        @Published private var sampledCount: Int?
+        private var selection: ExportSelection?
+        private var countRequest: CancellationFlag?
+
+        private struct Work: Sendable {
+            let selection: ExportSelection
+            let frames: ClosedRange<Int>
+            let index: FrameIndex
+            let cancellation: CancellationFlag
+            let completion: @Sendable (Int) -> Void
+        }
+
+        private static let worker = LatestOnlyWorker<Work>(label: "framescrub.export-count", qos: .utility) { work in
+            let count = work.selection.fileCount(in: work.frames, index: work.index,
+                                                  isCancelled: { work.cancellation.isCancelled })
+            if !work.cancellation.isCancelled { work.completion(count) }
+        }
+
+        init(_ summary: Summary) { self.summary = summary }
+
+        func update(_ summary: Summary, indexChanged: Bool) {
+            let rangeChanged = self.summary.frames != summary.frames
+            self.summary = summary
+            if indexChanged || rangeChanged { requestCount() }
+        }
+
+        func select(_ selection: ExportSelection?) {
+            guard self.selection != selection else { return }
+            self.selection = selection
+            requestCount()
+        }
+
+        func files(for selection: ExportSelection) -> Int? {
+            if case .perSecond = selection { return selection == self.selection ? sampledCount : nil }
+            return selection.fileCount(in: summary.frames, index: summary.index)
+        }
+
+        func cancelCount() {
+            countRequest?.cancel()
+            countRequest = nil
+        }
+
+        private func requestCount() {
+            cancelCount()
+            sampledCount = nil
+            guard let selection, case .perSecond = selection else { return }
+            let cancellation = CancellationFlag()
+            countRequest = cancellation
+            Self.worker.submit(Work(selection: selection, frames: summary.frames, index: summary.index,
+                                    cancellation: cancellation) { [weak self] count in
+                Task { @MainActor in
+                    guard let self, self.countRequest === cancellation else { return }
+                    self.sampledCount = count
+                }
+            })
+        }
+    }
+
+    @ObservedObject var review: Review
     let source: CGSize                                      // upright source size in pixels
     let screen: CGSize?
     let hdr: Bool
     let upscaler: Upscaler
-    let count: (ExportSelection) -> Int?                    // files an export with this selection would write
-    let onStart: (ExportSelection, OutputSize, Filters) -> Void
+    let onStart: (ExportSelection, OutputSize, Filters, Bool) -> Void
     let onCancel: () -> Void
 
     /// Which frames of each window are saved (`export-sharp`, `export-skip-blurry`, `export-skip-duplicates`).
@@ -25,13 +92,14 @@ struct ExportSheetView: View {
     }
 
     /// The editable choices. An observable object rather than `@State`: the command-line toolchain has no SwiftUI macro plugin.
-    final class Choices: ObservableObject {
+    @MainActor final class Choices: ObservableObject {
         @Published var mode: Mode
         /// What is typed in the fields: read at the moment of use, so Export never sees a value that was not committed yet.
         @Published var everyText: String
         @Published var fpsText: String
         @Published var size: OutputSize
         @Published var pixelsText: String
+        @Published var sourcePicture = false
         @Published var sharpest: Bool
         @Published var skipBlurry: Bool
         @Published var thresholdText: String
@@ -80,13 +148,12 @@ struct ExportSheetView: View {
 
     @StateObject private var choices: Choices
 
-    init(rangeText: String, source: CGSize, screen: CGSize?, hdr: Bool, upscaler: Upscaler,
-         count: @escaping (ExportSelection) -> Int?,
-         onStart: @escaping (ExportSelection, OutputSize, Filters) -> Void,
+    init(review: Review, source: CGSize, screen: CGSize?, hdr: Bool, upscaler: Upscaler,
+         onStart: @escaping (ExportSelection, OutputSize, Filters, Bool) -> Void,
          onCancel: @escaping () -> Void,
          mode: Mode, every: Int, fps: Double, size: OutputSize, filters: Filters) {
-        self.rangeText = rangeText; self.source = source; self.screen = screen; self.hdr = hdr
-        self.upscaler = upscaler; self.count = count; self.onStart = onStart; self.onCancel = onCancel
+        self.review = review; self.source = source; self.screen = screen; self.hdr = hdr
+        self.upscaler = upscaler; self.onStart = onStart; self.onCancel = onCancel
         _choices = StateObject(wrappedValue: Choices(mode: mode, every: every, fps: fps, size: size, filters: filters))
     }
 
@@ -112,9 +179,15 @@ struct ExportSheetView: View {
 
     var body: some View {
         let message = validationMessage
-        let files = message == nil ? selection.flatMap(count) : nil
+        let files = message == nil ? selection.flatMap(review.files(for:)) : nil
+        let summary = review.summary
         VStack(alignment: .leading, spacing: 16) {
-            SheetHeading(title: "Export frames", detail: rangeText)
+            SheetHeading(title: "Export A–B frames",
+                         detail: "Frames \(summary.frames.lowerBound.formatted())–\(summary.frames.upperBound.formatted())")
+            HStack(spacing: 24) {
+                boundary("Start", frame: summary.frames.lowerBound, in: summary.index)
+                boundary("End", frame: summary.frames.upperBound, in: summary.index)
+            }
             VStack(alignment: .leading, spacing: 8) {
                 Picker("Frame sampling", selection: $choices.mode) {
                     Text("All frames").tag(Mode.all)
@@ -154,15 +227,31 @@ struct ExportSheetView: View {
                         Text("% minimum change").foregroundStyle(.secondary)
                     }
                 }
+                if summary.viewPixelSize != nil {
+                    Picker("Picture", selection: $choices.sourcePicture) {
+                        Text("Current View").tag(false)
+                        Text("Source Picture").tag(true)
+                    }
+                }
                 LabeledContent("Output size") { OutputSizeField(selection: $choices.size, pixelsText: $choices.pixelsText) }
             }
-            Text(message ?? estimate(files))
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(message == nil ? Color.secondary : Color.primary)
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                LabeledContent("Output") {
+                    Text(outputDescription(files: files, valid: message == nil))
+                        .monospacedDigit()
+                }
+                folder("Destination", summary.destination.primary)
+                if summary.destination.primary != summary.destination.fallback {
+                    folder("If unavailable", summary.destination.fallback)
+                }
+                if let message { Text(message).font(.callout) }
+            }
             SheetActions(onCancel: onCancel) {
                 Button("Export") {
-                    guard let selection, let filters = choices.filters, choices.hasValidSize else { return }
-                    onStart(selection, choices.size, filters)
+                    guard let selection, let filters = choices.filters, choices.hasValidSize,
+                          let count = review.files(for: selection), count > 0 else { return }
+                    onStart(selection, choices.size, filters, summary.viewPixelSize != nil && choices.sourcePicture)
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled((files ?? 0) == 0)
@@ -170,12 +259,44 @@ struct ExportSheetView: View {
         }
         .padding(24)
         .frame(width: 480)
+        .onChange(of: selection, initial: true) { _, selection in review.select(selection) }
+    }
+
+    private func outputDescription(files: Int?, valid: Bool) -> String {
+        let summary = review.summary
+        let format = summary.destination.format.rawValue.uppercased()
+        guard valid else { return format }
+        guard let viewSize = summary.viewPixelSize else { return "\(format) · \(estimate(files))" }
+        let basis = choices.sourcePicture ? source : viewSize
+        let target = choices.size.targetSize(source: basis, screen: summary.screenPixelSize ?? screen) ?? basis
+        return "\(format) · \(Int(target.width)) × \(Int(target.height)) px · \(estimate(files))"
     }
 
     private func estimate(_ files: Int?) -> String {
-        guard let files, files > 0 else { return "No frames selected for export." }
+        guard let files else { return "Counting files…" }
+        guard files > 0 else { return "No frames selected" }
         let total = files == 1 ? "1 image file" : "\(files.formatted()) image files"
         return choices.skipBlurry || choices.skipDuplicates ? "Up to \(total)" : total
+    }
+
+    private func boundary(_ label: String, frame: Int, in index: FrameIndex) -> some View {
+        HStack(spacing: 6) {
+            Text(label).foregroundStyle(.secondary)
+            Text(FrameNaming.timecode(index.seconds(forFrame: frame))).monospacedDigit()
+        }
+        .font(.callout)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func folder(_ label: String, _ url: URL) -> some View {
+        let path = url.path
+        return LabeledContent(label) {
+            Text(path)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .help(path)
+        }
     }
 
     private func numberField(_ label: String, text: Binding<String>) -> some View {

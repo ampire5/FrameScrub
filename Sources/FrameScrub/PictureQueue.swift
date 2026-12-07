@@ -20,7 +20,7 @@ import HomeScreenModel
     private let thumbnailer: RecentThumbnailer
     private let prefix: String
     /// Recent's keyframe is where the file was left; a folder's, a tenth in.
-    private let atPosition: Bool
+    private let resumeStore: ResumeStore?
     private var reading: Task<Void, Never>?
     private var pending: [URL] = []
     private var failed: Set<URL> = []
@@ -29,11 +29,11 @@ import HomeScreenModel
     /// Of `pending`, the files whose picture is kept: only their facts are wanted.
     private var factsOnly: Set<URL> = []
 
-    init(store: ThumbnailStore, thumbnailer: RecentThumbnailer, prefix: String, atPosition: Bool) {
+    init(store: ThumbnailStore, thumbnailer: RecentThumbnailer, prefix: String, resumeStore: ResumeStore? = nil) {
         self.store = store
         self.thumbnailer = thumbnailer
         self.prefix = prefix
-        self.atPosition = atPosition
+        self.resumeStore = resumeStore
     }
 
     /// The cards `ids` (in view first) get their pictures; then the files of `rest` (a folder's other videos) are
@@ -84,12 +84,11 @@ import HomeScreenModel
     }
 
     private func startPending() {
-        let resume = atPosition ? ResumeStore() : nil
         let jobs = pending.map {
-            RecentThumbnailer.Job(url: $0, seconds: resume?.entry(for: $0).flatMap { $0.position > 0 ? $0.position : nil },
+            RecentThumbnailer.Job(url: $0, seconds: resumeStore?.entry(for: $0).flatMap { $0.position > 0 ? $0.position : nil },
                                   factsOnly: factsOnly.contains($0))
         }
-        thumbnailer.start(jobs, localWorkers: atPosition ? 1 : RecentThumbnailer.localWorkers, failed: { [weak self] url, failure in
+        thumbnailer.start(jobs, localWorkers: resumeStore == nil ? RecentThumbnailer.localWorkers : 1, failed: { [weak self] url, failure in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.pending.removeAll { $0 == url }

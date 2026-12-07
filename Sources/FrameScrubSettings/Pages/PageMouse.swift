@@ -36,14 +36,22 @@ extension SettingsPanel {
             return .choice(key, row.title, hapticChoices, description: row.text + " Default \(title).")
         }
         return SettingsPage("mouse", "Mouse & Trackpad", symbol: "computermouse", sections: [
-            SettingsSection("Buttons", rows: [
-                .choice("mouse-profile", "Profile", MouseProfile.allCases.map { ($0.rawValue, $0.title) },
-                        symbol: "button.programmable",
-                        description: "In Viewing, Back shows file info and Forward toggles artifact filters. Hold Forward and "
-                            + "turn the wheel to adjust their strength. In Editing, both buttons control marks. Hold the SmartShift button to switch. Profile bindings go to "
-                            + "input-viewing.conf or input-editing.conf. Default Viewing."),
-                .number("mouse-long-press", "Long press", unit: "ms", step: 50, symbol: "hand.tap",
-                        description: "A press held this long is a long one. 150–2000, default 400."),
+            SettingsSection("Buttons", [
+                SettingsCard([
+                    .choice("mouse-profile", "Profile", MouseProfile.allCases.map { ($0.rawValue, $0.title) },
+                            symbol: "button.programmable",
+                            description: "Hold SmartShift to switch profiles. Default Viewing."),
+                    .custom("Side button actions", searchTexts: {
+                        guard let actions = bindingSource?.sideButtonActions else { return [] }
+                        return ["Back", actions.back, "Forward", actions.forward]
+                    }) {
+                        if let source = bindingSource { SideButtonSummary(source: source) }
+                    },
+                ]),
+                SettingsCard([
+                    .number("mouse-long-press", "Long press", unit: "ms", step: 50, symbol: "hand.tap",
+                            description: "A press held this long is a long one. 150–2000, default 400."),
+                ]),
             ]),
             SettingsSection("Haptics", rows: [
                 .toggle("mouse-haptics", "MX Master haptics", symbol: "waveform",
@@ -81,5 +89,28 @@ extension SettingsPanel {
         .custom("Gestures", searchTexts: { context.map { GestureTableModel.searchTexts($0.inputPreferences.bindings) } ?? [] }) {
             if let gestureModel { GestureTableView(model: gestureModel) }
         }
+    }
+}
+
+private struct SideButtonSummary: View {
+    @ObservedObject var source: InputBindingSource
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+            GridRow {
+                Text("Back").foregroundStyle(.secondary)
+                Text(source.sideButtonActions.back)
+            }
+            .accessibilityElement(children: .combine)
+            GridRow {
+                Text("Forward").foregroundStyle(.secondary)
+                Text(source.sideButtonActions.forward)
+            }
+            .accessibilityElement(children: .combine)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 36)
+        .padding(.trailing, 12)
+        .padding(.vertical, 8)
     }
 }

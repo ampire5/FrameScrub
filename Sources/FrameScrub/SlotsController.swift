@@ -264,6 +264,10 @@ import Slots
             capsule.setVisible(true, animated: false)
             capsule.beginFilter(text: playlistView.filterText)
         }
+        playlistView.onDismissFilter = { [weak self] in
+            guard let self, let edge = edge(showing: Self.playlist) else { return }
+            host.capsule(edge)?.endFilter()
+        }
         playlistView.onToolsChanged = { [weak self] in self?.host.refreshContents() }
         playlistView.editingFilter = { [weak self] in
             guard let self, let edge = edge(showing: Self.playlist) else { return false }

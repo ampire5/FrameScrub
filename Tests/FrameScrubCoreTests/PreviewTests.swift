@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import Testing
 @testable import FrameScrubCore
@@ -352,6 +353,29 @@ import Testing
         #expect(frame.number == target)
         #expect(frame.pts == index.pts(forFrame: target))
         #expect(image.image.width == 160)
+    }
+
+    @Test func preparedVRPosterUsesDestinationEyeAndForwardFramingWhileRetainingTheOriginal() async throws {
+        let (source, index) = try openIndexed(Fixtures.anamorphic)
+        let prepared = PreparedOpen(url: source.url, policy: .local,
+                                    readCache: try ReadCache(url: source.url, budgetBytes: 8 << 20),
+                                    source: source, identity: nil)
+        let format = VRFormat(projection: .equirectangular180, stereoLayout: .sideBySide)
+        let stored = VRResumeState(mode: .manual(format), formatForViewpoint: format,
+                                   viewpoint: .init(yaw: -90, pitch: 90, verticalFOV: 20), eye: .right)
+        let provider = prepared.makeCutPreview(widthPixels: 160, landingIndex: index, vr: stored)
+        defer { provider.stop(); prepared.discard() }
+        let images = collect(provider)
+        provider.request(seconds: index.seconds(forFrame: 12), speculative: true)
+        #expect(await eventually { !images.value.isEmpty })
+        let result = try #require(images.value.first)
+        let frame = try #require(result.sourceFrame)
+        #expect(frame.number == 12 && frame.pts == index.pts(forFrame: 12))
+        #expect(result.image.width == 160 && result.image.height == 90)
+        let expected = VRViewSnapshot(source: VRSource(format: format), eye: .right,
+                                      pixelSize: CGSize(width: 160, height: 90))
+        let reference = try #require(VRPreviewPicture.render(frame, view: expected))
+        #expect(SceneSignature.of(CIImage(cgImage: reference)) == SceneSignature.of(CIImage(cgImage: result.image)))
     }
 
     @Test func theSameKeyframeIsServedFromTheCache() async throws {

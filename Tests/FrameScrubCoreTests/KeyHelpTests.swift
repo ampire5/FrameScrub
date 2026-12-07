@@ -61,7 +61,7 @@ import Testing
         #expect(all.contains(KeyHelp.Entry(keys: ["?"], action: "Keys and Gestures")))
         #expect(all.contains { $0.action == "Step frames" && $0.keys == ["Swipe ←→", "Wheel ↑↓", "⇧Side wheel left"] })
         #expect(all.contains { $0.action == "Zoom in" && $0.keys.first == "⌘=" })
-        #expect(all.contains { $0.action == "Zoom: fit" && $0.keys == ["⌘0"] })
+        #expect(all.contains { $0.action == "Zoom: fit / reset VR view" && $0.keys == ["⌘0"] })
         #expect(Set(all.map(\.action)).count == all.count)
     }
 

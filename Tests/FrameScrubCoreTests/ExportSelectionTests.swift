@@ -72,4 +72,12 @@ import Testing
         }
         #expect(ExportSelection.perSecond(0).windows(in: 0...59, index: cfr).isEmpty)
     }
+
+    @Test func fileCountMatchesExportSamplingWithoutMaterializingFrames() {
+        let vfr = FrameIndex(pts: [0, 100, 140, 180, 190, 270, 450], keyframePTS: [0], timeBase: 0.001)
+        for selection in [ExportSelection.all, .every(0), .every(3), .perSecond(20), .perSecond(120), .perSecond(.infinity)] {
+            #expect(selection.fileCount(in: 1...6, index: vfr) == selection.frames(in: 1...6, index: vfr).count)
+        }
+        #expect(ExportSelection.perSecond(120).fileCount(in: 0...599, index: cfr, isCancelled: { true }) == 0)
+    }
 }

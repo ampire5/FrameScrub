@@ -131,8 +131,14 @@ import Testing
 
     @Test func positionText() throws {
         let dir = try folder(["a1.mp4", "a2.mp4", "b.mp4", "c.mp4"])
-        #expect(Playlist(current: dir.appendingPathComponent("a2.mp4")).positionText == "2 / 4")
-        #expect(Playlist(current: dir.appendingPathComponent("a2.mp4"), filter: "a").positionText == "2 / 2 (4)")
+        let current = dir.appendingPathComponent("b.mp4")
+        #expect(Playlist(current: current).positionText == "3 / 4")
+        #expect(Playlist(current: current, filter: "b").positionText == "3 / 4")
+        let outsideResults = Playlist(current: current, filter: "a")
+        #expect(outsideResults.positionText == "3 / 4")
+        #expect(outsideResults.previous?.lastPathComponent == "a2.mp4")
+        #expect(outsideResults.next == nil)
+        #expect(Playlist(current: current, filter: "no match").positionText == "3 / 4")
     }
 
     @Test func neighbourAfterRemovalPrefersTheNextFile() throws {

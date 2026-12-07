@@ -111,6 +111,9 @@ public struct Config: Equatable, Sendable {
     /// MiB of file data kept in 2 MiB blocks for all decoders of a file; 0 = off.
     public var readCacheMiB = 256
     public var scrub = ScrubSettings()
+    public var mouseScrubAuto = false
+    public var mouseScrubSensitivity = 0.25
+    public static let mouseScrubSensitivityRange = 0.05...10.0
     /// `wheel-precision`: Logitech mice (HID++) get their high-resolution wheel (Precision Scroll) while the pointer
     /// is over the video in FrameScrub, and their own mode back otherwise.
     public var wheelPrecision = false
@@ -303,6 +306,7 @@ public struct Config: Equatable, Sendable {
         "d100h", "d100h-mute-detents", "d100h-edge-offset",
         "cache-size", "read-cache", "volume", "resume-playback", "playlist-autoadvance", "autoplay", "activate-on-open", "playlist-sort", "playlist-font-size", "playlist-view", "playlist-strip-return", "home-card-size", "recent-count", "home-sidebar", "session-restore", "icon-set", "single-instance", "home-tab", "stash-url", "stash-api-key", "stash-path-map", "stash-stream", "plugin-open-allowed", "slot-left", "slot-right", "slot-bottom", "slot-reveal-distance", "slot-flash", "mouse-profile", "seek-mode", "scene-threshold", "scene-lookahead", "scene-check-time", "scene-search-time", "hwdec", "network-mode",
         "scrub-px-per-frame", "scrub-accel-from", "scrub-accel-max", "scrub-invert", "scrub-fast-multiplier", "scrub-accel",
+        "mouse-scrub-auto", "mouse-scrub-sensitivity",
         "scrub-trackpad-momentum", "scrub-trackpad-momentum-distance", "wheel-precision", "wheel-precision-mode", "wheel-precision-frames", "wheel-precision-time",
         "mouse-long-press", "mouse-haptics", "haptic-step", "haptic-detent", "haptic-limit", "haptic-long-armed", "haptic-toggle", "haptic-end", "haptic-keyframe", "haptic-mark", "haptic-done", "haptic-error", "haptic-strong-strength", "mx-side-buttons",
         "frame-format", "jpeg-quality", "heic-quality", "frame-dir", "frame-template", "export-threads",
@@ -368,6 +372,8 @@ public struct Config: Equatable, Sendable {
         case "network-mode": return networkMode.rawValue
         case "prefer-stream-bitrate": return yesNo(preferStreamBitrate)
         case "scrub-px-per-frame": return formatNumber(scrub.pxPerFrame)
+        case "mouse-scrub-auto": return yesNo(mouseScrubAuto)
+        case "mouse-scrub-sensitivity": return formatNumber(mouseScrubSensitivity)
         case "scrub-accel-from": return formatNumber(scrub.accelFrom)
         case "scrub-accel-max": return formatNumber(scrub.accelMax)
         case "scrub-invert": return yesNo(scrub.invert)
@@ -523,6 +529,10 @@ public struct Config: Equatable, Sendable {
         case "cache-size": guard let v = int(64...1_048_576) else { return false }; cacheSizeMiB = v
         case "read-cache": guard let v = int(0...4096) else { return false }; readCacheMiB = v
         case "scrub-px-per-frame": guard let v = double(0.5...500) else { return false }; scrub.pxPerFrame = v
+        case "mouse-scrub-auto": guard let v = bool() else { return false }; mouseScrubAuto = v
+        case "mouse-scrub-sensitivity":
+            guard let v = double(Self.mouseScrubSensitivityRange) else { return false }
+            mouseScrubSensitivity = v
         case "scrub-accel-from": guard let v = double(5...120) else { return false }; scrub.accelFrom = v
         case "scrub-accel-max": guard let v = double(30...2000) else { return false }; scrub.accelMax = v
         case "scrub-invert": guard let v = bool() else { return false }; scrub.invert = v

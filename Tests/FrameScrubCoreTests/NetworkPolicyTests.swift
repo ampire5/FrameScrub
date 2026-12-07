@@ -23,3 +23,27 @@ struct NetworkPolicyTests {
         #expect(n.frameAheadSeconds != nil && l.frameAheadSeconds == nil)
     }
 }
+
+extension NetworkPolicyTests {
+    @Test func adaptationRequiresRecentSequentialAndSeekEvidenceAndPlaybackHeadroom() {
+        let timing = MountedReadTiming()
+        func interval(_ now: Double = 5, bitrate: Double = 5_000_000) -> Double {
+            timing.interval(mediaBytesPerSecond: bitrate, now: now)
+        }
+        for i in 0..<3 {
+            timing.record(sequential: true, seconds: 0.013, now: Double(i))
+            timing.record(sequential: false, seconds: 0.0002, now: Double(i))
+        }
+        #expect(interval() == 0.25)
+        for i in 0..<3 { timing.record(sequential: false, seconds: 0.018, now: Double(i)) }
+        #expect(interval() == 0.0625)
+        #expect(interval(bitrate: 100_000_000) == 0.25)
+        timing.record(sequential: false, seconds: 0.035, now: 5)
+        #expect(interval() == 0.125)
+        timing.record(sequential: true, seconds: 0.120, now: 5)
+        #expect(interval() == 0.25)
+        for i in 6...20 { timing.record(sequential: true, seconds: 0.013, now: Double(i)) }
+        #expect(interval(20) == 0.125)
+        #expect(interval(67) == 0.25)
+    }
+}

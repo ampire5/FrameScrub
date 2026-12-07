@@ -14,6 +14,7 @@ public struct PreviewImage: @unchecked Sendable {
 /// at or before the requested time. Requests collapse to the latest. Ready images and matching playback
 /// keyframes are reused before opening the decoder; thumbnail rendering stays on this provider's worker.
 public final class PreviewProvider: @unchecked Sendable {
+    public typealias ThumbnailRenderer = @Sendable (DecodedFrame, Double, Int) -> CGImage?
     public var onImage: ((PreviewImage) -> Void)?          // main queue
     public var onUnavailable: (() -> Void)?                // main queue; the file cannot be previewed
     /// Main queue, after image delivery (or failure): a serial consumer may submit its next visible thumbnail.
@@ -21,11 +22,13 @@ public final class PreviewProvider: @unchecked Sendable {
     /// A cold request yielded to the main player. Called before onRequestFinished.
     public var onDeferred: (() -> Void)?
     public var decodeCount: Int { lock.withLock { decodes } }
+    var isStopped: Bool { lock.withLock { stopped } }
 
     private let url: URL
     private let readCache: ReadCache?
     private let rotation: Int
     private let widthPixels: Int
+    private let foregroundNeedsFrame: (@Sendable () -> Bool)?
     private var readThrottle: PreviewReadThrottle
     private let readAhead: Bool
     private let softwareThreads: Int32
@@ -52,11 +55,18 @@ public final class PreviewProvider: @unchecked Sendable {
     private var worker: LatestOnlyWorker<Request>!
     private let exactSample: Bool
     private let retainsSourceFrame: Bool
+    private let renderThumbnail: ThumbnailRenderer?
+    private let canRenderReadyThumbnail: (@Sendable (Double) -> Bool)?
+    private let renderReadyThumbnail: ThumbnailRenderer?
 
+    /// Custom ready renderers and their readiness checks use only in-memory inputs.
     public init(url: URL, index: FrameIndex, rotationClockwise: Int, widthPixels: Int, readCache: ReadCache? = nil,
                 policy: NetworkPolicy = .local, qos: DispatchQoS.QoSClass = .userInitiated,
                 imagePool: PreviewImagePool? = nil, frameCache: FrameCache? = nil, exactSample: Bool = false,
-                retainsSourceFrame: Bool = false, shouldYield: (@Sendable () -> Bool)? = nil) {
+                retainsSourceFrame: Bool = false, foregroundNeedsFrame: (@Sendable () -> Bool)? = nil,
+                shouldYield: (@Sendable () -> Bool)? = nil, renderThumbnail: ThumbnailRenderer? = nil,
+                canRenderReadyThumbnail: (@Sendable (Double) -> Bool)? = nil,
+                renderReadyThumbnail: ThumbnailRenderer? = nil) {
         self.url = url
         self.readCache = readCache
         self.index = index
@@ -66,8 +76,12 @@ public final class PreviewProvider: @unchecked Sendable {
         self.shouldYield = shouldYield
         self.exactSample = exactSample
         self.retainsSourceFrame = retainsSourceFrame
+        self.renderThumbnail = renderThumbnail
+        self.canRenderReadyThumbnail = canRenderReadyThumbnail
+        self.renderReadyThumbnail = renderReadyThumbnail
         rotation = rotationClockwise
         self.widthPixels = max(1, widthPixels)
+        self.foregroundNeedsFrame = foregroundNeedsFrame
         readThrottle = PreviewReadThrottle(interval: policy.previewSettle)
         readAhead = policy.sideReadAhead
         // A filmstrip samples one keyframe at a time. Its software fallback stays within the serial utility budget.
@@ -104,11 +118,17 @@ public final class PreviewProvider: @unchecked Sendable {
     public func canReuse(seconds: Double) -> Bool {
         let current = lock.withLock { index }
         if HLSDemuxInput.matches(url) {
-            return frameCache?.hasReadyFrame(current.frameNumber(forSeconds: seconds)) == true
+            let number = current.frameNumber(forSeconds: seconds)
+            guard renderThumbnail != nil else { return frameCache?.hasReadyFrame(number) == true }
+            guard let frame = frameCache?.frame(number) else { return false }
+            return imagePool.contains(pts: frame.pts, widthPixels: widthPixels) ||
+                canRenderReadyThumbnail?(current.seconds(forPTS: frame.pts)) == true
         }
         let n = sampleFrame(seconds, index: current)
         let pts = current.pts(forFrame: n)
-        return imagePool.contains(pts: pts, widthPixels: widthPixels) || frameCache?.frame(n)?.pts == pts
+        if imagePool.contains(pts: pts, widthPixels: widthPixels) { return true }
+        return frameCache?.frame(n)?.pts == pts &&
+            (renderThumbnail == nil || canRenderReadyThumbnail?(current.seconds(forPTS: pts)) == true)
     }
 
     private func sampleFrame(_ seconds: Double, index: FrameIndex) -> Int {
@@ -145,19 +165,28 @@ public final class PreviewProvider: @unchecked Sendable {
             deliver(hit, request: request, frameSeconds: current.seconds(forPTS: key))
             return
         }
-        if let key {
-            if let frame = frameCache?.frame(sample), frame.pts == key,
-               let image = renderer.thumbnail(for: frame, rotationClockwise: rotation, width: widthPixels) {
-                imagePool.set(image, pts: frame.pts, widthPixels: widthPixels)
-                deliver(image, request: request, frameSeconds: current.seconds(forPTS: frame.pts))
+        if let key, let frame = frameCache?.frame(sample), frame.pts == key {
+            let frameSeconds = current.seconds(forPTS: frame.pts)
+            if !request.readyOnly, renderThumbnail != nil, canRenderReadyThumbnail?(frameSeconds) != true,
+               shouldYield?() == true {
+                deferToForeground()
                 return
             }
+            if let image = thumbnail(frame, seconds: frameSeconds, readyOnly: request.readyOnly) {
+                imagePool.set(image, pts: frame.pts, widthPixels: widthPixels)
+                deliver(image, request: request, frameSeconds: frameSeconds,
+                        sourceFrame: retainsSourceFrame ? frame : nil)
+                return
+            }
+            // A custom renderer can be waiting for metadata. Re-decoding the same picture cannot make it ready.
+            if renderThumbnail != nil { return }
         }
         // A speculative reuse may lose its source frame to eviction before this worker runs. Never turn it
         // into a new read/decode.
         guard !request.readyOnly, !hls else { return }
         // Limit cold reads without starving a moving pointer; ready-only work never reaches this path.
-        let delay = readThrottle.delay(at: ProcessInfo.processInfo.systemUptime)
+        let interval = readCache?.previewInterval(fallback: readThrottle.interval) { foregroundNeedsFrame?() == true }
+        let delay = readThrottle.delay(at: ProcessInfo.processInfo.systemUptime, interval: interval)
         if delay > 0 {
             let start = PlaybackDiagnostics.now()
             Thread.sleep(forTimeInterval: delay)
@@ -200,7 +229,7 @@ public final class PreviewProvider: @unchecked Sendable {
             measure("seek_decode_ms", since: seekStart)
             if obsolete?() == true { deferToForeground(); return }
             let renderStart = PlaybackDiagnostics.now()
-            guard let image = renderer.thumbnail(for: frame, rotationClockwise: rotation, width: widthPixels) else { return }
+            guard let image = thumbnail(frame, seconds: current.seconds(forPTS: frame.pts)) else { return }
             measure("thumbnail_render_ms", since: renderStart)
             lock.withLock { decodes += 1 }
             imagePool.set(image, pts: frame.pts, widthPixels: widthPixels)
@@ -211,6 +240,15 @@ public final class PreviewProvider: @unchecked Sendable {
         } catch {
             decoder = nil      // a transient seek/decode error drops this request; the next one reopens the file
         }
+    }
+
+    private func thumbnail(_ frame: DecodedFrame, seconds: Double, readyOnly: Bool = false) -> CGImage? {
+        if let renderThumbnail {
+            // Only the explicitly cache-only renderer may run in a ready-only request.
+            if readyOnly { return renderReadyThumbnail?(frame, seconds, widthPixels) }
+            return renderThumbnail(frame, seconds, widthPixels)
+        }
+        return renderer.thumbnail(for: frame, rotationClockwise: rotation, width: widthPixels)
     }
 
     private func deferToForeground() {

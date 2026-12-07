@@ -2,6 +2,26 @@ import Testing
 @testable import FrameScrubCore
 
 @Suite struct InputMapTests {
+    @Test func vrCommandsAreRemappableInBothLayouts() throws {
+        let commands = ["vr-auto", "vr-180", "vr-360", "vr-ordinary", "vr-next-eye", "vr-stabilization", "vr-level-view"]
+        for layout in [KeyLayout.classic, .leftHand] {
+            var map = InputMap(layout: layout)
+            for (number, name) in commands.enumerated() {
+                let chord = try #require(KeyChord.parse("Ctrl+Meta+\(number)"))
+                let command = try #require(Command.parse(name))
+                #expect(map.command(for: chord) == command)
+                #expect(command.configText == name)
+                #expect(!command.repeatsWhenHeld)
+                #expect(KeyHelp.menuHint(for: command, in: map) == chord.displayName)
+            }
+            #expect(map.apply("Ctrl+Meta+1 ignore\nCtrl+Meta+7 vr-180").isEmpty)
+            #expect(KeyHelp.menuHint(for: try #require(Command.parse("vr-180")), in: map) == "⌃⌘7")
+            #expect(map.command(for: try #require(KeyChord.parse("Ctrl+Meta+["))) == .vrTiltLeft)
+            #expect(map.command(for: try #require(KeyChord.parse("Ctrl+Meta+]"))) == .vrTiltRight)
+            #expect(map.command(for: try #require(KeyChord.parse("Ctrl+Meta+8"))) == .vrLowerViewer)
+        }
+    }
+
     @Test func filtersHaveASingleKeyInBothLayouts() {
         for layout in [KeyLayout.classic, .leftHand] {
             let command = InputMap(layout: layout).command(for: KeyChord(key: "n"))
@@ -386,7 +406,7 @@ import Testing
         #expect(map.command(for: KeyChord(key: "h", modifiers: .shift)) == .cycleSubjectFocus)
         #expect(Command.parse("cycle-subject-focus") == .cycleSubjectFocus)
         #expect(map.command(for: KeyChord.parse("Alt+h")!) == .toggleSubjectFocusPanel)
-        #expect(map.bindings.count == 141)
+        #expect(map.bindings.count == 154)
         #expect(map.command(for: KeyChord.parse("Ctrl+j")!) == .shuttleBack)
         #expect(map.command(for: KeyChord.parse("Ctrl+k")!) == .shuttleStop)
         #expect(map.command(for: KeyChord.parse("Ctrl+l")!) == .shuttleForward)

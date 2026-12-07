@@ -30,11 +30,16 @@ extension SettingsPanel {
                     (word: "auto", title: "Auto (VideoToolbox)"), (word: "yes", title: "Hardware (VideoToolbox)"),
                     (word: "no", title: "Software"),
                 ], symbol: "cpu", description: "Default Auto."),
+            ]),
+            SettingsSection("Network Playback", rows: [
+                .toggle("prefer-stream-bitrate", "Prefer higher video bitrate", symbol: "network",
+                        description: "Breaks ties between streams with the same resolution and frame rate. "
+                            + "Default on. Turn off to use yt-dlp’s usual order on the next open."),
                 .choice("network-mode", "Network volumes", [
                     (word: "auto", title: "Read gently (automatic)"), (word: "yes", title: "Always read gently"),
                     (word: "no", title: "Never"),
                 ], symbol: "network",
-                description: "Gently: fewer, larger reads, so a share keeps up. Default Read gently (automatic)."),
+                description: "The default, Automatic, gives playback priority and speeds up previews on responsive network volumes."),
             ]),
         ])
     }

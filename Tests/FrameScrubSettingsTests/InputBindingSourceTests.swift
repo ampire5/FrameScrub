@@ -54,6 +54,17 @@ import Testing
         #expect(s.row("RIGHT")?.isMouse == false)
     }
 
+    @Test func sideButtonSummaryFollowsEffectiveBindings() throws {
+        let s = try setup(input: "MBTN_BACK ignore", viewing: "MBTN_FORWARD frame-step")
+        #expect(s.source.sideButtonActions.back == s.row("MBTN_BACK")?.action)
+        #expect(s.source.sideButtonActions.forward == s.row("MBTN_FORWARD")?.action)
+        s.preferences.profile = .editing
+        #expect(s.source.sideButtonActions.back == "Nothing")
+        #expect(s.source.sideButtonActions.forward == "Mark out")
+        try s.source.bind(input: "MBTN_BACK", action: "cycle pause", step: nil)
+        #expect(s.source.sideButtonActions.back == InputBindingSource.title(of: .cyclePause))
+    }
+
     @Test func gestureAxesAreNotRows() throws {
         let s = try setup()
         let gestures = Set(GestureBinding.bindings(in: s.preferences.inputMap).flatMap { [$0.chords.0, $0.chords.1] })

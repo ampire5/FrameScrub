@@ -151,6 +151,38 @@ import Testing
         #expect(store.value(forKey: key) == "yes")
     }
 
+    @Test func playbackControlsUseTheExistingPlayerPreference() throws {
+        let url = try conf()
+        let defaults = defaults()
+        let store = FrameScrubSettingsStore(preferences: PreferencesStore(config: Config(), url: url), defaults: defaults)
+        let key = "timeline-controls-always"
+        var written: Bool?
+        let announcements = Mutex<[[String]]>([])
+        let token = NotificationCenter.default.addObserver(forName: .settingsStoreDidChange, object: store, queue: nil) {
+            let keys = $0.userInfo?["keys"] as? [String] ?? []
+            announcements.withLock { $0.append(keys) }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        store.onPlaybackControlsWrite = { [weak store] shown in
+            written = shown
+            store?.playbackControlsDidChange()   // the controller can report the same change back
+        }
+        #expect(store.value(forKey: key) == "no")
+        #expect(store.defaultValue(forKey: key) == "no")
+        #expect(store.validate("maybe", forKey: key) != nil)
+        try store.setValue("yes", forKey: key)
+        #expect(defaults.bool(forKey: key))
+        #expect(written == true)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        try store.removeValues(forKeys: [key])
+        #expect(store.value(forKey: key) == "no")
+        #expect(written == false)
+        defaults.set(true, forKey: key)   // View menu
+        store.playbackControlsDidChange()
+        #expect(store.value(forKey: key) == "yes")
+        #expect(announcements.withLock { $0 } == [[key], [key], [key]])
+    }
+
     @Test func removeValuesWritesOnce() throws {
         let url = try conf("volume=30\nseek-mode=exact\n")
         let preferences = PreferencesStore(config: Config.parse("volume=30\nseek-mode=exact\n").0, url: url)

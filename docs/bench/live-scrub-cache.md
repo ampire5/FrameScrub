@@ -1011,3 +1011,101 @@ Unit-step reverse scrubbing uses the existing backward worker path.
 Both reverse controls recorded zero same-GOP continuations and the same
 83 forward preroll packets. The same-GOP speedup applies to absolute
 paused seeks. The video benchmark runs with audio output disabled.
+
+## Yield cold filmstrip decoding to a backward fill
+
+2026-11-27, M4 Max, macOS 27.2.1, arm64 Release, internal SSD. The
+4K60 H.264 fixture has 250-frame GOPs. With 256 MiB of cache the
+benchmark sends 288 backward steps at 59 Hz. A delivery counts only when
+the exact frame reaches the player delegate before the next input.
+A separate four-second baseline sample found both backward fill and
+preview decoding in VTBackend.send waiting for a submission slot.
+
+The stress run requests a cold exact preview in another GOP every
+fourth input. The baseline let the preview proceed once the current
+frame was ready. The new policy also yields while the backward worker
+is decoding a chunk during local paused reverse input. The same
+fixture and binaries ran sequentially in A/B/B/A/A/B order.
+
+| Policy | Exact deliveries / 288, three runs | Completed side decodes | Process CPU, % of one core |
+|---|---|---|---|
+| Baseline | 135, 135, 136 | 2, 1, 1 | 25.0–29.9 |
+| Yield during backward fill | 192, 184, 196 | 0, 0, 0 | 32.4–34.1 |
+
+On the new build a separate no-preview control delivered 177/288.
+In two integration runs with the real filmstrip loader, 193 and 189
+requests reached the delegate. Immediately after the final input the
+loader received a fresh exact thumbnail request for frame 1100. It
+delivered that image after 335 and 326 ms from the final input.
+The loader uses its normal callbacks to resume, including when the
+focus is already displayed. These figures measure one local fixture,
+with audio disabled. They exclude screen presentation.
+
+Reproduce with the same long-GOP fixture as the preceding section:
+
+```sh
+for mode in reverse-preview-headless reverse-headless reverse-film-headless; do
+    .build/release/FrameScrub --bench-cache-scrub ssd-4k-aac.mp4 compressed "$mode"
+done
+```
+
+## Revisiting two paused landings in long GOPs
+
+2026-11-27, M4 Max, macOS 27.2.1, arm64 Release, VideoToolbox, internal SSD.
+The 4K60 H.264 fixture has six 250-frame GOPs. The trace alternates between
+frames 200 and 1450 for 16 visits. Immediately after each exact picture it
+steps backward eight times, waiting for each picture, then dwells for 350 ms.
+All 144 delegate deliveries per run matched the requested frame number and the
+exact index PTS. Audio output was disabled. The filesystem was warm and each
+process opened a fresh 256 MiB compressed frame cache.
+
+| Metric per run | Baseline, two runs | Retain visited landings, two runs |
+|---|---:|---:|
+| Return targets already resident before input | 8/14, 8/14 | 14/14, 14/14 |
+| First visits to the two cold targets, range | 295–311 ms | 293–310 ms |
+| Repeat landing p95 | 319.79, 322.10 ms | 2.35, 2.58 ms |
+| Slowest of 112 steps after repeat landings | 567.84, 598.21 ms | 2.42, 2.38 ms |
+| Forward seek/preroll video packets | 2,395, 2,736 | 1,436, 1,438 |
+| Backward seek/preroll video packets | 3,826, 3,800 | 2,773, 2,751 |
+| Resident picture bytes after final dwell | 166, 194 MiB | 190, 197 MiB |
+
+A separate five-second baseline sample showed the backward worker waiting in
+VideoToolbox's submission semaphore in 345 of 383 samples under packet decode.
+The forward worker also waited there. The packet counts cover both the requested
+pictures and surrounding cache fill. Fill can still preroll around the current
+position during the dwell. The latency measures input to the exact player delegate
+callback and includes restoring a packed picture.
+
+For a distant paused seek more than 48 frames past its preceding keyframe, the
+filler prefers the landing and its eight existing backward neighbors during
+eviction. It retains at most the current and previous landing neighborhoods,
+with room for at least 20 estimated decoded frames before enabling this policy.
+The ordinary fill window gives up the previous neighborhood's nine slots and
+follows the active landing during the eight steps. A third jump can reclaim the
+oldest neighborhood. Playback, leaving the neighborhood by stepping, a region
+change, a new index or a budget change releases the preference. The byte limit
+still applies to every retained picture.
+
+The separate cold-target control picks 24 unresolved targets across the six GOPs
+and supersedes every other seek after 3 ms. Both builds delivered all 192
+subsequent backward steps. The sustained controls send 288 one-frame inputs
+at 59 Hz and count exact deliveries before the next input.
+
+| Control, one run per build | Baseline | Retain visited landings |
+|---|---:|---:|
+| Cold single seek p95 | 318.62 ms | 320.48 ms |
+| Cold superseding seek p95 | 327.57 ms | 317.79 ms |
+| Backward step after a cold seek p95 | 0.02 ms | 0.01 ms |
+| Sustained forward deliveries | 288/288 | 288/288 |
+| Sustained backward deliveries | 151/288 | 153/288 |
+
+An integrated Release run retained all 14 return targets at 2.46 ms p95. The competing-preview reverse
+control, interleaved across builds, delivered 181 and 173 of 288 before landing retention and 190 and 172
+after. Each run completed zero side decodes during the input trace.
+
+The repeat trace uses the local fixture below.
+
+```sh
+FRAMESCRUB_PIPELINE_REPORT=/tmp/revisit.json .build/release/FrameScrub \
+  --bench-cache-scrub .build/scrub-audio-bench/ssd-4k-aac.mp4 compressed local-seek-revisit-headless
+```

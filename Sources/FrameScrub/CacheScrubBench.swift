@@ -33,6 +33,7 @@ final class CacheScrubBench: PlayerCoreDelegate {
     private var boundaryChanges = 0
     private var decodeActivityChanges = 0
     private var lastInsertions = 0
+    private var filmLoader: FilmstripPreviewLoader?
     private var measuresMaskLoad = false
     private var seekPreviewPool: PreviewImagePool?
     private var showCachedSeekPreview = false
@@ -69,8 +70,8 @@ final class CacheScrubBench: PlayerCoreDelegate {
     static func launch() -> Never {
         let args = CommandLine.arguments
         let modes = ["burst", "burst-dense", "burst-headless", "burst-audio", "burst-audio-headless", "ack",
-                     "forward-headless", "fast-forward-headless", "reverse-headless", "reverse-preview-headless", "reverse-preview-ungated-headless", "reverse-mask-headless", "idle-headless",
-                     "jump", "jump-headless", "jump-burst", "local-seek", "local-seek-screen", "local-seek-cached-screen", "local-seek-same-gop-headless", "scrub-audio"]
+                     "forward-headless", "fast-forward-headless", "reverse-headless", "reverse-film-headless", "reverse-preview-headless", "reverse-preview-ungated-headless", "reverse-mask-headless", "idle-headless",
+                     "jump", "jump-headless", "jump-burst", "local-seek", "local-seek-screen", "local-seek-cached-screen", "local-seek-same-gop-headless", "local-seek-revisit-headless", "scrub-audio"]
         guard let index = args.firstIndex(of: "--bench-cache-scrub"), args.count == index + 4,
               ["plain", "compressed"].contains(args[index + 2]), modes.contains(args[index + 3]) else {
             fail("Usage: FrameScrub --bench-cache-scrub VIDEO_PATH_OR_URL plain|compressed \(modes.joined(separator: "|"))")
@@ -101,7 +102,7 @@ final class CacheScrubBench: PlayerCoreDelegate {
             let sustainedStep = switch mode {
             case "forward-headless": 1
             case "fast-forward-headless": 4
-            case "reverse-headless", "reverse-preview-headless", "reverse-preview-ungated-headless", "reverse-mask-headless": -1
+            case "reverse-headless", "reverse-film-headless", "reverse-preview-headless", "reverse-preview-ungated-headless", "reverse-mask-headless": -1
             default: 0
             }
             let measuresDelivery = (mode.hasSuffix("-headless") && !jumps) || mode == "local-seek"
@@ -109,6 +110,7 @@ final class CacheScrubBench: PlayerCoreDelegate {
                                         remote: remote != nil, jumps: jumps, measuresDelivery: measuresDelivery, scrubSound: scrubSound)
             do {
                 if mode == "local-seek-same-gop-headless" { try await bench.runSameGOPSeeks(url) }
+                else if mode == "local-seek-revisit-headless" { try await bench.runRevisitedSeeks(url) }
                 else if mode.hasPrefix("local-seek") { try await bench.runLocalSeeks(url, warmPreviews: mode == "local-seek-cached-screen") }
                 else if mode == "idle-headless" { try await bench.runIdle(url) }
                 else if jumps { try await bench.runJumps(url, headless: mode != "jump", burst: mode == "jump-burst") }
@@ -281,6 +283,48 @@ final class CacheScrubBench: PlayerCoreDelegate {
         print("decoder=\(core.playbackDecoderKind?.rawValue ?? "unknown") processCPU=\(cpu) endMiB=\(Double(core.cache.usedBytes) / 1048576)")
     }
 
+    /// Revisit the same two deep landing points, allowing local fill between clicks.
+    private func runRevisitedSeeks(_ url: URL) async throws {
+        let index = try await openIndexedLocalFixture(url)
+        let starts = index.keyframes + [index.frameCount]
+        let targets = zip(starts, starts.dropFirst()).compactMap { start, end in
+            end - start >= 200 ? start + 4 * (end - start) / 5 : nil
+        }
+        guard let a = targets.first, let b = targets.last, a != b else {
+            throw Failure(message: "Revisits require at least two GOPs of 200 frames or more")
+        }
+        var residentRevisits = 0
+        for visit in 0..<16 {
+            let target = visit.isMultiple(of: 2) ? a : b
+            let tier = visit < 2 ? "first" : "revisit"
+            if visit >= 2 && core.cache.contains(target) { residentRevisits += 1 }
+            inputs.append(Input(number: target, direction: target > core.position ? 1 : -1,
+                                started: CACurrentMediaTime(), tier: tier))
+            pending = inputs.count - 1
+            core.seek(toFrame: target)
+            try await awaitExactLocalPicture()
+            guard core.cache.frame(target)?.pts == index.pts(forFrame: target) else {
+                throw Failure(message: "Wrong PTS at landing \(target)")
+            }
+            for _ in 0..<8 {
+                let step = core.position - 1
+                inputs.append(Input(number: step, direction: -1, started: CACurrentMediaTime(), tier: "\(tier)-step"))
+                pending = inputs.count - 1
+                core.scrub(by: -1)
+                try await awaitExactLocalPicture()
+                guard core.cache.frame(step)?.pts == index.pts(forFrame: step) else {
+                    throw Failure(message: "Wrong PTS at step \(step)")
+                }
+            }
+            try await Task.sleep(for: .milliseconds(350))
+        }
+        for tier in ["first", "revisit", "first-step", "revisit-step"] {
+            report(inputs.filter { $0.tier == tier }, name: tier)
+        }
+        print("resident_revisits=\(residentRevisits)/14 decoder=\(core.playbackDecoderKind?.rawValue ?? "unknown") " +
+              "endMiB=\(Double(core.cache.usedBytes) / 1048576) budgetMiB=\(core.cache.budgetBytes / 1048576)")
+    }
+
     /// Supersede an in-flight click without leaving its GOP, in both directions.
     private func runSameGOPSeeks(_ url: URL) async throws {
         let index = try await openIndexedLocalFixture(url)
@@ -420,7 +464,18 @@ final class CacheScrubBench: PlayerCoreDelegate {
         } else {
             sidePreview = nil
         }
-        defer { sidePreview?.stop() }
+        var filmArrival: CFTimeInterval?
+        if load == "reverse-film-headless", let index = core.index {
+            let loader = FilmstripPreviewLoader(url: url, index: index, rotation: 0, width: 320,
+                                               cache: core.readCache, policy: .local, frameCache: core.cache,
+                                               exactSample: true, shouldYield: core.previewShouldYield)
+            loader.mayRead = { [weak core] in core?.allowsBackgroundPreview == true }
+            core.onColdPreviewMayResume = { [weak loader] in loader?.resume() }
+            let finalTime = index.seconds(forFrame: 1100)
+            loader.onImage = { _, time in if time == finalTime { filmArrival = CACurrentMediaTime() } }
+            filmLoader = loader
+        }
+        defer { sidePreview?.stop(); filmLoader?.stop() }
         let before = core.cache.activity
         lastInsertions = before.decodedInsertions
         let started = CACurrentMediaTime()
@@ -446,13 +501,19 @@ final class CacheScrubBench: PlayerCoreDelegate {
                     let request = inputs.count - 1
                     pending = request
                     core.scrub(by: step)
-                    if let sidePreview, inputs.count % 4 == 1 {
+                    if (sidePreview != nil || filmLoader != nil), inputs.count % 4 == 1 {
                         let frame = 450 + (inputs.count / 4 % 3) * 250
-                        sidePreview.request(seconds: core.index!.seconds(forFrame: frame))
+                        let time = core.index!.seconds(forFrame: frame)
+                        sidePreview?.request(seconds: time)
+                        filmLoader?.request([time])
                     }
                     if !paced { await awaitPresentation(request) }
                 }
             }
+        }
+        if let filmLoader, let index = core.index {
+            filmArrival = nil
+            filmLoader.request([index.seconds(forFrame: 1100)])
         }
         if paced, let pending {
             await awaitPresentation(pending)
@@ -477,6 +538,12 @@ final class CacheScrubBench: PlayerCoreDelegate {
                 let group = selected.filter { $0.tier == tier }
                 if !group.isEmpty { report(group, name: "\(direction > 0 ? "forward" : "backward")-\(tier)") }
             }
+        }
+        if filmLoader != nil, let last = inputs.last {
+            let limit = ContinuousClock.now + .seconds(5)
+            while filmArrival == nil, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(10)) }
+            guard let filmArrival else { throw Failure(message: "Filmstrip did not resume after the last input") }
+            print("settled_film_ms=\((filmArrival - last.started) * 1000)")
         }
         if !measuresDelivery {
             let inputAges = inputs.indices.compactMap { index -> Int? in
@@ -657,6 +724,7 @@ final class CacheScrubBench: PlayerCoreDelegate {
     }
 
     func playerStateDidChange(_ player: PlayerCore) {
+        filmLoader?.resume()
         videoView.updateFilmSeekPreview(position: player.position, paused: player.isPaused,
                                         unavailable: player.cache.isUndecodable(player.position))
         guard !inputs.isEmpty else { return }

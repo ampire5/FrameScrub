@@ -2,6 +2,7 @@ import Foundation
 import CoreImage
 import ImageIO
 import Testing
+import Synchronization
 @testable import FrameScrubCore
 
 private final class FlagBox: @unchecked Sendable { var flag: CancellationFlag? }
@@ -31,6 +32,193 @@ private final class FlagBox: @unchecked Sendable { var flag: CancellationFlag? }
         }
     }
 
+    @Test func vrCopyAndSaveUseBackingPixelsAndPreserveTheCapturedAspect() async throws {
+        let (source, _, frame) = try decodeFrame(Fixtures.anamorphic, 12)
+        let view = VRViewSnapshot(source: .init(format: .init(projection: .equirectangular360)),
+                                  pixelSize: CGSize(width: 144, height: 80))
+        let renderer = FrameImageRenderer()
+        let copied = try renderer.pngData(frame, rotationClockwise: 0, view: view)
+        let image = try #require(CGImageSourceCreateWithData(copied.data as CFData, nil)
+            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        #expect(image.width == 144 && image.height == 80)
+        for (scale, expected, suffix) in [(OutputSize.scale(2), CGSize(width: 288, height: 160), "_x2"),
+                                           (.fitScreen, CGSize(width: 360, height: 200), "_360x200")] {
+            let saver = exporter(for: source.url, root: makeTemporaryDirectory(),
+                                 screen: CGSize(width: 400, height: 200)) { $0.saveScale = scale }
+            let saved = try await withCheckedThrowingContinuation { continuation in
+                saver.saveFrame(frame, seconds: 0.48, view: view) { continuation.resume(with: $0) }
+            }
+            let properties = imageProperties(saved.url)
+            #expect(properties[kCGImagePropertyPixelWidth] as? Int == Int(expected.width))
+            #expect(properties[kCGImagePropertyPixelHeight] as? Int == Int(expected.height))
+            #expect(saved.url.deletingPathExtension().lastPathComponent.hasSuffix(suffix))
+        }
+    }
+
+    @Test func projectedSharpnessMeasuresTheDetailInsideTheView() throws {
+        let (_, _, frame) = try decodeFrame(Fixtures.anamorphic, 12)
+        let image = FrameImageRenderer.image(for: frame, rotationClockwise: 0, toneMapToSDR: true)
+        var view = VRViewSnapshot(source: .init(format: .init(projection: .equirectangular360)),
+                                  pixelSize: CGSize(width: 240, height: 144))
+        let centre = try #require(VRProjectionRenderer.project(image, view: view, size: view.pixelSize))
+        view.viewpoint = .init(pitch: 90, verticalFOV: 20)
+        let pole = try #require(VRProjectionRenderer.project(image, view: view, size: view.pixelSize))
+        let sharp = try #require(SharpnessMeter.score(centre))
+        let flat = try #require(SharpnessMeter.score(pole))
+        #expect(sharp > flat + 10)
+    }
+
+    @Test func vrRangeWritesTheSelectedViewWithEachFramesOwnOrientation() async throws {
+        let (source, index) = try openIndexed(Fixtures.scenes)
+        let root = makeTemporaryDirectory()
+        let saver = exporter(for: source.url, format: .png, root: root)
+        let yaw90 = SIMD4<Float>(0, sqrt(0.5), 0, sqrt(0.5))
+        // All three source frames are the same colour bars. A missing sample must clear the capture-time pose.
+        let captured = VRViewSnapshot(source: .init(format: .init(projection: .equirectangular360)),
+                                      pixelSize: CGSize(width: 96, height: 64), cameraOrientation: yaw90)
+        let middle = index.seconds(forFrame: 76)
+        let result = try await withCheckedThrowingContinuation { continuation in
+            _ = saver.exportRange(75...77, index: index, view: captured, cameraOrientation: { seconds in
+                seconds == middle ? yaw90 : nil
+            }, progress: { _, _ in }) { continuation.resume(with: $0) }
+        }
+        #expect(result.written == 3)
+        let files = try FileManager.default.contentsOfDirectory(at: saver.destination.primary, includingPropertiesForKeys: nil)
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let signatures = try files.map { url in
+            let image = try #require(CIImage(contentsOf: url))
+            return SceneSignature.of(image)
+        }
+        #expect(signatures.count == 3)
+        guard signatures.count == 3 else { return }
+        #expect(signatures[0].difference(signatures[2]) < 2)
+        #expect(signatures[0].difference(signatures[1]) > 10)
+    }
+
+    @Test func vrRangeResumesAfterTheLastSubmittedForegroundProjection() async throws {
+        let (source, index) = try openIndexed(Fixtures.anamorphic)
+        let saver = exporter(for: source.url, format: .png, root: makeTemporaryDirectory()) { $0.exportThreads = 1 }
+        let view = VRViewSnapshot(source: .init(format: .init(projection: .equirectangular360)),
+                                  pixelSize: CGSize(width: 96, height: 64))
+        let progress = ProgressBox()
+        let foreground = VRExportForeground()
+        foreground.beginProjection()
+        foreground.beginProjection()
+        foreground.endProjection()
+        let result = Mutex<Result<ExportResult, Error>?>(nil)
+        let flag = saver.exportRange(12...14, index: index, view: view, foreground: foreground,
+                                     progress: { progress.record($0, of: $1) }) { value in result.withLock { $0 = value } }
+        defer { flag.cancel() }
+        try #require(await eventually { foreground.waiterCount == 1 || result.withLock { $0 != nil } })
+        #expect(foreground.waiterCount == 1)
+        #expect(!FileManager.default.fileExists(atPath: saver.destination.primary.path))
+        foreground.endProjection()
+        try #require(await eventually { result.withLock { $0 != nil } })
+        let finished = try #require(result.withLock { $0 }).get()
+        #expect(finished.written == 3)
+        #expect(progress.maxWritten == 3 && progress.total == 3)
+        let files = try FileManager.default.contentsOfDirectory(at: saver.destination.primary, includingPropertiesForKeys: nil)
+        #expect(files.count == 3)
+    }
+
+    @Test func cancellingAVRRangeWakesItsWaitingDecoderWhileForegroundRemainsBusy() async throws {
+        let (source, index) = try openIndexed(Fixtures.anamorphic)
+        let saver = exporter(for: source.url, root: makeTemporaryDirectory())
+        let view = VRViewSnapshot(source: .init(format: .init(projection: .equirectangular360)),
+                                  pixelSize: CGSize(width: 96, height: 64))
+        let foreground = VRExportForeground()
+        foreground.setWaitingForPicture(true)
+        defer { foreground.setWaitingForPicture(false) }
+        let progress = Mutex(0)
+        let result = Mutex<Result<ExportResult, Error>?>(nil)
+        let flag = saver.exportRange(12...14, index: index, view: view, foreground: foreground,
+                                     progress: { _, _ in progress.withLock { $0 += 1 } }) { value in result.withLock { $0 = value } }
+        try #require(await eventually { foreground.waiterCount == 1 || result.withLock { $0 != nil } })
+        #expect(foreground.waiterCount == 1)
+        flag.cancel()
+        try #require(await eventually { result.withLock { $0 != nil } })
+        #expect(try #require(result.withLock { $0 }).get() == ExportResult(written: 0))
+        #expect(progress.withLock { $0 } == 0)
+        #expect(!FileManager.default.fileExists(atPath: saver.destination.primary.path))
+    }
+
+    @Test func urgentProjectionHoldsTheNextQueuedVRFileAndCancellationKeepsOnlyCompletedWork() async throws {
+        let (source, index) = try openIndexed(Fixtures.anamorphic)
+        let saver = exporter(for: source.url, format: .png, root: makeTemporaryDirectory()) { $0.exportThreads = 1 }
+        let view = VRViewSnapshot(source: .init(format: .init(projection: .equirectangular360)),
+                                  pixelSize: CGSize(width: 96, height: 64))
+        let foreground = VRExportForeground()
+        let firstMayReturn = DispatchSemaphore(value: 0), thirdMayReturn = DispatchSemaphore(value: 0)
+        let progress = ProgressBox()
+        let thirdReady = Mutex(false)
+        let result = Mutex<Result<ExportResult, Error>?>(nil)
+        let thirdSeconds = index.seconds(forFrame: 14)
+        let flag = saver.exportRange(12...14, index: index, view: view, cameraOrientation: { seconds in
+            if seconds == thirdSeconds {
+                thirdReady.withLock { $0 = true }
+                thirdMayReturn.wait()
+            }
+            return nil
+        }, foreground: foreground, progress: { count, total in
+            progress.record(count, of: total)
+            if count == 1 { firstMayReturn.wait() }
+        }) { value in result.withLock { $0 = value } }
+        defer {
+            flag.cancel()
+            firstMayReturn.signal()
+            thirdMayReturn.signal()
+        }
+        try #require(await eventually { progress.maxWritten >= 1 && thirdReady.withLock { $0 } })
+        foreground.beginProjection()
+        defer { foreground.endProjection() }
+        firstMayReturn.signal()
+        try #require(await eventually { foreground.waiterCount == 1 || progress.maxWritten > 1 })
+        #expect(foreground.waiterCount == 1)
+        #expect(progress.maxWritten == 1 && progress.total == 3)
+        flag.cancel()
+        thirdMayReturn.signal()
+        try #require(await eventually { result.withLock { $0 != nil } })
+        #expect(try #require(result.withLock { $0 }).get() == ExportResult(written: 1))
+        let files = try FileManager.default.contentsOfDirectory(at: saver.destination.primary, includingPropertiesForKeys: nil)
+        #expect(files.count == 1)
+    }
+
+    /// This fixture has a moving test pattern between solid black bars. Looking at a pole shows only a bar.
+    @Test func vrRangeFiltersOnlyTheSelectedPictureAndResolvesEveryCandidateAtItsPTS() async throws {
+        let (source, index) = try openIndexed(Fixtures.anamorphic)
+        let view = VRViewSnapshot(source: .init(format: .init(projection: .equirectangular360)),
+                                  viewpoint: .init(pitch: 90, verticalFOV: 20), pixelSize: CGSize(width: 128, height: 96))
+        let times = Mutex<[Double]>([])
+        for sourcePicture in [false, true] {
+            let root = makeTemporaryDirectory()
+            let saver = exporter(for: source.url, root: root) {
+                $0.exportSkipDuplicates = true
+                $0.exportDuplicateChange = 1
+                $0.exportSharp = true
+            }
+            let result = try await withCheckedThrowingContinuation { continuation in
+                _ = saver.exportRange(0...14, selection: .every(5), index: index, view: view, sourcePicture: sourcePicture,
+                                      cameraOrientation: { seconds in
+                                          times.withLock { $0.append(seconds) }
+                                          return nil
+                                      }, progress: { _, _ in }) { continuation.resume(with: $0) }
+            }
+            let files = try FileManager.default.contentsOfDirectory(at: saver.destination.primary, includingPropertiesForKeys: nil)
+            let first = try #require(files.first)
+            if sourcePicture {
+                #expect(result.written > 1)
+                #expect(imageProperties(first)[kCGImagePropertyPixelWidth] as? Int == 720)
+            } else {
+                #expect(result == ExportResult(written: 1, duplicates: 2))
+                // All equally sharp: first frame of the first interval wins.
+                #expect(first.lastPathComponent.contains("_f000000_"))
+                #expect(imageProperties(first)[kCGImagePropertyPixelWidth] as? Int == 128)
+            }
+        }
+        let requestedTimes = times.withLock { $0 }
+        #expect(requestedTimes == (0...14).map(index.seconds(forFrame:)))
+    }
+
     @Test func aFrameIsNamedAfterThePagesSceneWhenGiven() async throws {
         let (source, _, frame) = try decodeFrame(Fixtures.anamorphic, 12)
         let root = makeTemporaryDirectory()
@@ -49,11 +237,18 @@ private final class FlagBox: @unchecked Sendable { var flag: CancellationFlag? }
         let root = makeTemporaryDirectory()
         let folder = makeTemporaryDirectory().appendingPathComponent("Frames/A scene", isDirectory: true)
         var config = Config()
+        config.frameFormat = .png
         config.frameDirectory = root.path + "/%{video-name}"
-        let saved = try await save(FrameExporter(videoURL: source.url, folder: folder, rotationClockwise: 0,
-                                                 settings: ExportSettings(config: config, fallbackRoot: root)),
-                                   frame, seconds: 0.48)
+        let exporter = FrameExporter(videoURL: source.url, folder: folder, rotationClockwise: 0,
+                                     settings: ExportSettings(config: config, fallbackRoot: root))
+        let destination = exporter.destination
+        #expect(destination.primary == folder)
+        #expect(destination.fallback == FrameNaming.fallbackDirectory(forVideo: source.url, root: root))
+        #expect(destination.format == .png)
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        let saved = try await save(exporter, frame, seconds: 0.48)
         #expect(saved.url.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL)
+        #expect(saved.url.pathExtension == "png")
         #expect(saved.namesFolder)   // the message says where it went
     }
 
@@ -499,11 +694,14 @@ private final class FlagBox: @unchecked Sendable { var flag: CancellationFlag? }
     }
 }
 
-private final class ProgressBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private(set) var maxWritten = 0
-    private(set) var total = 0
+private final class ProgressBox: Sendable {
+    private let state = Mutex((maxWritten: 0, total: 0))
+    var maxWritten: Int { state.withLock { $0.maxWritten } }
+    var total: Int { state.withLock { $0.total } }
     func record(_ written: Int, of total: Int) {
-        lock.withLock { maxWritten = max(maxWritten, written); self.total = total }
+        state.withLock {
+            $0.maxWritten = max($0.maxWritten, written)
+            $0.total = total
+        }
     }
 }

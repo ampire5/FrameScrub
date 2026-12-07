@@ -7,8 +7,9 @@ import CoreGraphics
     var mayRead: (() -> Bool)?
     var mayReuse: (() -> Bool)?
     var mayShowStoryboard: (() -> Bool)?
-    var mayPrewarm: ((_ readyOnly: Bool) -> Bool)?
+    var mayPrewarm: (() -> Bool)?
     var onImage: ((CGImage, Double) -> Void)?
+    private let shouldYield: (@Sendable () -> Bool)?
     private let provider: PreviewProvider
     private let storyboardSource: StashStoryboard.Source?
     private let width: Int
@@ -24,6 +25,8 @@ import CoreGraphics
     private var navigationDwell: DispatchWorkItem?
     private var warming: [Double] = []
     private var warmReadyOnly = true
+    private let mountedOrLocalFile: Bool
+    private var warmDwell: DispatchWorkItem?
     private let networkWarmBudget: TimeInterval?
     private var coldWarmStartedAt: TimeInterval?
     private var coldWarmTime: Double?
@@ -37,9 +40,14 @@ import CoreGraphics
 
     init(url: URL, index: FrameIndex, rotation: Int, width: Int, cache: ReadCache?, policy: NetworkPolicy,
          imagePool: PreviewImagePool? = nil, frameCache: FrameCache? = nil, exactSample: Bool = false,
-         storyboardSource: StashStoryboard.Source? = nil, shouldYield: (@Sendable () -> Bool)? = nil) {
+         storyboardSource: StashStoryboard.Source? = nil, shouldYield: (@Sendable () -> Bool)? = nil,
+         renderThumbnail: PreviewProvider.ThumbnailRenderer? = nil,
+         canRenderReadyThumbnail: (@Sendable (Double) -> Bool)? = nil,
+         renderReadyThumbnail: PreviewProvider.ThumbnailRenderer? = nil) {
+        mountedOrLocalFile = url.isFileURL
         self.storyboardSource = storyboardSource
         self.width = width
+        self.shouldYield = policy.isNetwork ? nil : shouldYield
         networkWarmBudget = policy.isNetwork ? policy.previewSettle : nil
         // SeekBarView already waits once for the whole visible batch. Paying the pointer dwell again
         // for each serial cell adds 250 ms per image on network volumes (see timeline bench).
@@ -49,7 +57,8 @@ import CoreGraphics
         provider = PreviewProvider(url: url, index: index, rotationClockwise: rotation, widthPixels: width,
                                    readCache: cache, policy: settledPolicy, qos: .utility,
                                    imagePool: imagePool, frameCache: frameCache, exactSample: exactSample,
-                                   shouldYield: policy.isNetwork ? nil : shouldYield)
+                                   shouldYield: self.shouldYield, renderThumbnail: renderThumbnail,
+                                   canRenderReadyThumbnail: canRenderReadyThumbnail, renderReadyThumbnail: renderReadyThumbnail)
         provider.onDeferred = { [weak self] in
             MainActor.assumeIsolated { self?.deferredForForeground = true }
         }
@@ -80,11 +89,20 @@ import CoreGraphics
                     self.warming.removeAll { $0 == time }
                 }
                 self.coldWarmTime = nil
-                if !self.deferredForForeground, let start = self.coldWarmStartedAt,
-                   !self.coldWarmDelivered || ProcessInfo.processInfo.systemUptime - start >= (self.networkWarmBudget ?? .infinity) {
-                    // Keep serving cached frames after a failed sample or a slow network request.
-                    self.warmReadyOnly = true
-                    self.warming = self.warming.filter { self.provider.canReuse(seconds: $0) }
+                if !self.deferredForForeground, let start = self.coldWarmStartedAt {
+                    let slow = ProcessInfo.processInfo.systemUptime - start >= (self.networkWarmBudget ?? .infinity)
+                    if !self.coldWarmDelivered || (slow && !self.mountedOrLocalFile) {
+                        self.warmReadyOnly = true
+                        self.warming = self.warming.filter { self.provider.canReuse(seconds: $0) }
+                    } else if slow, !self.warming.isEmpty {
+                        // Give playback a turn after a slow mounted read, then continue this screenful.
+                        let work = DispatchWorkItem { [weak self] in
+                            self?.warmDwell = nil
+                            self?.advance()
+                        }
+                        self.warmDwell = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + NetworkPolicy.network.previewSettle, execute: work)
+                    }
                 }
                 self.coldWarmStartedAt = nil
                 self.coldWarmDelivered = false
@@ -146,10 +164,10 @@ import CoreGraphics
         if pending.isEmpty, mayShowStoryboard?() != true { cancelVisible() }
         advance()
     }
-    /// Replace the previous snapshot. While paused, prepare misses one by one as long as reads remain responsive.
+    /// Replace the previous snapshot. Mounted files prepare one screenful, one miss at a time, while foreground work is ready.
     func prewarm(_ times: [Double], paused: Bool) {
         guard !providerUnavailable else { return }
-        warmReadyOnly = !paused || usesStoryboard
+        warmReadyOnly = (!paused && !mountedOrLocalFile) || usesStoryboard
         let samples = times.prefix(TimelineFilmLayout.maximumCells)
         warming = warmReadyOnly ? samples.filter { provider.canReuse(seconds: $0) } : Array(samples)
         advance()
@@ -167,6 +185,8 @@ import CoreGraphics
 
     func stop() {
         cancelVisible()
+        warmDwell?.cancel()
+        warmDwell = nil
         storyboard = nil
         warming = []
         provider.stop()
@@ -176,10 +196,11 @@ import CoreGraphics
     private func advance() {
         guard !isReading else { return }
         if pending.isEmpty {
-            guard !warming.isEmpty, mayPrewarm?(warmReadyOnly) == true else { return }
+            guard !warming.isEmpty, mayPrewarm?() == true else { return }
             let ready = warming.firstIndex { provider.canReuse(seconds: $0) }
             let slot = ready ?? warming.startIndex
             let readyOnly = warmReadyOnly || ready != nil
+            guard readyOnly || (warmDwell == nil && shouldYield?() != true) else { return }
             let seconds = readyOnly ? warming.remove(at: slot) : warming[slot]
             if !readyOnly {
                 coldWarmTime = seconds
@@ -195,9 +216,10 @@ import CoreGraphics
         guard mayRead || canReuse else { return }
         // Reuse a ready picture/frame before a disk seek. The remaining misses retain centre-first order.
         let reusable = providerUnavailable ? nil : pending.firstIndex { !readyMisses.contains($0) && provider.canReuse(seconds: $0) }
-        let readyOnly = visibleReadyOnly || !mayRead
+        let deferColdDecode = !usesStoryboard && !visibleReadyOnly && mayRead && shouldYield?() == true
+        let readyOnly = visibleReadyOnly || !mayRead || deferColdDecode
         if readyOnly && reusable == nil { return }
-        let tryReuseFirst = (isNavigation && readyOnly && !visibleReadyOnly) || (usesStoryboard && !readyOnly)
+        let tryReuseFirst = deferColdDecode || (isNavigation && readyOnly && !visibleReadyOnly) || (usesStoryboard && !readyOnly)
         if tryReuseFirst, let reusable {
             // Keep this time queued for the normal path if the source is evicted on the worker.
             readyAttempt = pending[reusable]

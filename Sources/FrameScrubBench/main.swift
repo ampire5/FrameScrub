@@ -11,7 +11,7 @@ case "filters": ArtifactFilterBench.main()
 case "settings": SettingsBench.main(Array(arguments.dropFirst()))
 case "playlist-strip": PlaylistStripBench.main(Array(arguments.dropFirst()))
 case "slots": SlotsBench.main(Array(arguments.dropFirst()))
-default: fail("usage: FrameScrubBench settings [--rounds N] [--settle MS] [--shots DIR] [--start ID]\n"
+default: fail("usage: FrameScrubBench settings [--rounds N] [--settle MS] [--shots DIR] [--start ID | --restore ID] [--open-only]\n"
             + "       FrameScrubBench playlist-strip [--rows N] [--rounds N]\n"
             + "       FrameScrubBench slots [--rounds N]")
 }

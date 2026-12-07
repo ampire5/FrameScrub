@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import FrameScrubCore
 import SettingsKit
 
@@ -9,7 +10,23 @@ import SettingsKit
 /// edits, a profile or layout switch, an edit in a text editor noticed when the app becomes active — it posts
 /// `.settingsStoreDidChange` with itself as the object.
 @MainActor
-public final class InputBindingSource: KeyBindingSource {
+public final class InputBindingSource: KeyBindingSource, ObservableObject {
+    struct SideButtonActions: Equatable {
+        let back: String
+        let forward: String
+
+        @MainActor init(_ map: InputMap) {
+            func press(_ key: String) -> String {
+                guard let command = map.command(for: KeyChord(key: key)) else { return "Nothing" }
+                return InputBindingSource.title(of: command)
+            }
+            back = press("MBTN_BACK")
+            forward = press("MBTN_FORWARD")
+        }
+    }
+
+    @Published private(set) var sideButtonActions: SideButtonActions
+
     private let preferences: InputPreferences
     private let translateKey: (UInt16, Bool) -> String?
     private let menuRows: @MainActor () -> [(input: String, title: String)]
@@ -21,6 +38,7 @@ public final class InputBindingSource: KeyBindingSource {
     ///   - menuRows: the menus' shortcuts, shown after the keys and not edited here.
     public init(preferences: InputPreferences, translateKey: @escaping (UInt16, Bool) -> String?,
                 menuRows: @escaping @MainActor () -> [(input: String, title: String)] = { [] }) {
+        sideButtonActions = SideButtonActions(preferences.inputMap)
         self.preferences = preferences
         self.translateKey = translateKey
         self.menuRows = menuRows
@@ -43,6 +61,8 @@ public final class InputBindingSource: KeyBindingSource {
     }
 
     private func announce() {
+        let actions = SideButtonActions(preferences.inputMap)
+        if actions != sideButtonActions { sideButtonActions = actions }
         NotificationCenter.default.post(name: .settingsStoreDidChange, object: self, userInfo: ["keys": ["input.conf"]])
     }
 
@@ -163,8 +183,7 @@ public final class InputBindingSource: KeyBindingSource {
                 rule: KeyBindingStep(range: 0.1...8, defaultValue: 1, signed: false)) { .windowScale($0) },
     ]
 
-    /// The commands without a number the sheet offers, as the file writes them. Zoom is left out: it is not
-    /// available yet.
+    /// The commands without a number the sheet offers, as the file writes them.
     private static let plain = [
         "cycle pause", "hold-speed", "step-speed down", "step-speed up", "ab-loop", "cycle-ab-loop-mode",
         "toggle-segment-lock", "shuttle-back", "shuttle-stop", "shuttle-forward",
@@ -176,6 +195,8 @@ public final class InputBindingSource: KeyBindingSource {
         "scrub-edge end",
         "toggle-vibrance", "toggle-auto-color", "toggle-artifact-filters", "toggle-upscaler", "cycle-upscaler",
         "cycle-aspect", "save-auto-color",
+        "zoom-reset", "vr-auto", "vr-180", "vr-360", "vr-ordinary", "vr-next-eye", "vr-stabilization", "vr-level-view",
+        "vr-tilt-left", "vr-tilt-right", "vr-shift-up", "vr-shift-down",
         "save-auto-color folder", "save-vibrance", "save-vibrance folder", "reset-color file", "reset-color folder",
         "cycle fullscreen", "set fullscreen no", "window-fit", "cycle ontop", "toggle-playlist", "show-progress",
         "script-binding stats/display-stats", "show-keys", "cycle-mouse-profile", "close-file", "quit",
