@@ -1,7 +1,28 @@
+import Foundation
 import Testing
 @testable import FrameScrubCore
 
 @Suite struct PlaybackDiagnosticsTests {
+    @Test func frameTraceKeepsJoinableStagesAndReportsOverflow() async throws {
+        let destination = makeTemporaryDirectory().appendingPathComponent("trace.json")
+        let trace = PlaybackFrameTrace(destination: destination, capacity: 4)
+        let refresh = try #require(trace.record(.refresh(timestamp: 1, target: 1.016, width: 6144, height: 3172,
+                                                            visible: true), at: 1.001))
+        let arrival = try #require(trace.record(.arrival(frame: 42, pts: 1001, playing: true), at: 1.002))
+        let render = try #require(trace.record(.renderBegin(arrival: arrival, refresh: refresh), at: 1.003))
+        trace.record(.present(render: render, displayedAt: 0), at: 1.04)
+        #expect(trace.record(.resetView, at: 1.05) == nil)
+
+        await withCheckedContinuation { continuation in trace.flush { continuation.resume() } }
+        let report = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: destination)) as? [String: Any])
+        let records = try #require(report["records"] as? [[String: Any]])
+        #expect(report["dropped"] as? Int == 1)
+        #expect(records.compactMap { $0["id"] as? Int } == [refresh, arrival, render, render + 1])
+        let event = try #require(records.last?["event"] as? [String: [String: Any]])
+        #expect(event["present"]?["render"] as? Int == render)
+        #expect(event["present"]?["displayedAt"] as? Double == 0)
+    }
+
     @Test func boundedSamplesKeepLifetimeCountsAndRecentPercentiles() {
         var samples = DiagnosticSamples(capacity: 3)
         for x in [1.0, 2, 3, 40, 50] { samples.add(x) }
@@ -12,6 +33,46 @@ import Testing
         #expect(s.over20 == 2)
         #expect(s.p50 == 40)
         #expect(s.p95 == 50)
+    }
+
+    @Test func frameTraceSeparatesSchedulingAndActualPresentation() async throws {
+        let destination = makeTemporaryDirectory().appendingPathComponent("trace.json")
+        let trace = PlaybackFrameTrace(destination: destination)
+        let arrival = try #require(trace.record(.arrival(frame: 42, pts: 1001, playing: true), at: 1.0))
+        let render = try #require(trace.record(.renderBegin(arrival: arrival, refresh: nil), at: 1.001))
+        trace.record(.submit(render: render, metalFX: true, requestsPresentation: true), at: 1.002)
+        let scheduling = try #require(trace.record(.scheduled(render: render), at: 1.004))
+        trace.record(.present(render: render, displayedAt: 1.033), at: 1.034)
+        await withCheckedContinuation { continuation in trace.flush { continuation.resume() } }
+        let report = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: destination)) as? [String: Any])
+        let records = try #require(report["records"] as? [[String: Any]])
+        let scheduled = try #require(records.first { $0["id"] as? Int == scheduling })
+        let schedulingEvent = try #require(scheduled["event"] as? [String: [String: Any]])
+        let present = try #require(records.last?["event"] as? [String: [String: Any]])
+        #expect(schedulingEvent["scheduled"]?["render"] as? Int == render)
+        #expect(scheduled["at"] as? Double == 1.004)
+        #expect(present["present"]?["render"] as? Int == render)
+        #expect(present["present"]?["displayedAt"] as? Double == 1.033)
+    }
+
+    @Test func frameTraceLinksOffMainDrawableWaitToTheRenderedFrame() async throws {
+        let destination = makeTemporaryDirectory().appendingPathComponent("trace.json")
+        let trace = PlaybackFrameTrace(destination: destination)
+        let wait = try #require(trace.record(.drawableWait(startedAt: 1.0, acquired: true, onMainThread: false), at: 1.03))
+        let arrival = try #require(trace.record(.arrival(frame: 42, pts: 1001, playing: true), at: 1.02))
+        let render = try #require(trace.record(.renderBegin(arrival: arrival, refresh: nil), at: 1.031))
+        trace.record(.drawable(render: render, wait: wait), at: 1.031)
+
+        await withCheckedContinuation { continuation in trace.flush { continuation.resume() } }
+        let report = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: destination)) as? [String: Any])
+        let records = try #require(report["records"] as? [[String: Any]])
+        let acquisition = try #require(records.first?["event"] as? [String: [String: Any]])
+        #expect(acquisition["drawableWait"]?["startedAt"] as? Double == 1.0)
+        #expect(acquisition["drawableWait"]?["onMainThread"] as? Bool == false)
+        #expect(records.first?["at"] as? Double == 1.03)
+        let rendered = try #require(records.last?["event"] as? [String: [String: Any]])
+        #expect(rendered["drawable"]?["wait"] as? Int == wait)
+        #expect(rendered["drawable"]?["render"] as? Int == render)
     }
 
     @Test func redrawsAndLateCallbacksDoNotInflatePresentedFrames() {

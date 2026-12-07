@@ -58,7 +58,7 @@ final class CacheScrubBench: PlayerCoreDelegate {
         videoView.scaleMode = .bilinear
         videoView.sharpen = 0
         videoView.diagnosticPlaybackChanged(playing: false)
-        videoView.onTick = { [weak core] in core?.tick() }
+        videoView.onTick = { [weak core] trace, refresh in core?.tick(traceRefresh: trace, displayRefresh: refresh) }
         core.delegate = self
         if !measuresDelivery {
             window.makeKeyAndOrderFront(nil)

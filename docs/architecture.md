@@ -57,6 +57,14 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   autoplay and preserves the requested presentation time when the standalone player's exact index becomes ready.
 - Open/seek/input → controller → `PlayerCore` → index/cache/decoder work → delegate frame → `VideoView`.
   `PictureQueue` and `PreviewProvider` concern presentation/previews, not a second playback source of truth.
+  The opt-in display sync mode passes the visible view's display-link timestamps to `PlayerCore`.
+  `FrameIndex` identifies constant-rate PTS. `DisplayPlaybackSync` schedules those frames on a stable
+  display cadence during forward 1× playback. The audio engine follows with pitch-preserving tempo
+  correction. Seek, pause, clock restart or loss of the display cadence resets the schedule. The
+  ordinary playback clock supplies the position for re-entry and for sources without a compatible cadence.
+  The Info panel combines source-frame gaps counted by `PlayerCore` during continuous 1× playback and
+  deliveries replaced by `VideoView` before submission. Clock restarts and frame-index remaps start a new
+  frame-number comparison. Physical presentation timing comes from opt-in Metal diagnostics.
 - `VRPlaybackSession` (App) owns source-specific format selection, viewport (yaw, pitch, roll, field of view and viewer height),
   eye and stabilization. The normal media probe supplies provisional spherical and stereo side data. After the
   first picture, a bounded utility MP4/MOV read checks the selected track for a V2 declaration and its mesh and
@@ -301,8 +309,12 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   `grainUsesFusedPass` is a diagnostic for actual path selection, not an activation policy.
   Normal source-frame scrubbing uses this same display pipeline. A paused source picture can submit once
   after the input turn using the latest view state when the current display interval has not submitted a picture.
-  The next tick can submit any newer pending state. Playback, filmstrip previews, moving zoom/pan, and timed
-  colour and focus transitions stay on the display tick. Hover/filmstrip thumbnails are separate.
+  The next tick can request a draw for any newer pending state. Playback, filmstrip previews, moving zoom/pan,
+  and timed colour and focus transitions request draws from the display tick. Hover/filmstrip thumbnails are separate.
+  A serial drawable acquisition queue can wait for one drawable per `VideoView`. The main thread keeps
+  selecting pictures while the wait is in progress. On return it encodes the latest eligible state and
+  drops the drawable if the view is hidden, detached or its backing size changed. The diagnostics can
+  configure a two-drawable layer to measure the effect of the drawable pool depth on presentation.
 - `VideoView` applies optional Subject Focus before display scaling. `SubjectMasker` owns one mask worker and one
   replaceable pending job; recurrent model state stays on that worker. Models remain user supplied outside the repo.
   `SubjectMatting` keeps native half-float conversion on Apple Silicon; Intel uses Core's `HalfPrecisionAlpha` to convert raw IEEE binary16
@@ -316,6 +328,9 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   queue, and distinguishes GPU execution from physical drawable presentation. Decoder and preview workers record
   their own stages; the app records masks, UI and display events. App termination flushes diagnostics after its
   existing asynchronous user-state persistence. See [pipeline diagnostics](bench/playback-diagnostics.md).
+  Opt-in `PlaybackFrameTrace` joins display-link ticks, playback choices, view arrivals, off-main drawable
+  acquisitions and Metal callbacks by event ID. The audio sampler contributes clock anchors. The bounded
+  capture is sealed and written asynchronously at quit.
 - Byte input → `ReadCache`/`ByteSource` → `MediaSource`/`VideoDecoder` → `DecoderBackend` (`VTBackend` or
   `FFmpegBackend`) → decoded frames → `FrameCache`. `CacheFiller` plans background work around the position.
   Direct HTTP(S) `.m3u8` VOD opens use `HLSDemuxInput` with libavformat's HTTP and verified HTTPS transport.
@@ -411,6 +426,8 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   HomeScreenKit starts sidebar and listing requests when Home is presented. The player releases preparation on
   transfer or shutdown and reuses the installed Home on later visits. When Home covers a closed file,
   the Metal video view parks its display link and resumes on the next open.
+  While Home is shown, the controller hides the player's Info panel and stops its refresh timer. Returning to
+  an open video restores the panel according to the saved visibility preference.
 - Browser → `FrameScrubHomeSource` → listings/posters/catalog → HomeScreenKit UI. Playlist navigation and
   persisted sort/history are application responsibilities at the integration boundary.
   The completed Recent listing also drives `HomeRecentEmptyState`. Its native Open Video button uses the same
@@ -571,6 +588,10 @@ blocking the main thread. Successful writes refresh the current scene from the s
 before that scene was closed and reopened; stale detail reads cannot overwrite the refreshed snapshot.
 App Logitech input is bridged through MouseService
 (`LogiMouseBridge`); LogiHIDPP also supplies shared hardware types. See [kit workflow](kits.md).
+
+The player window restarts a one-shot cursor deadline on pointer activity over the video. After 1.5 seconds
+it checks for controls and overlays under the pointer before asking AppKit to hide it until motion. Home,
+loss of window focus and scrubbing cancel that deadline. Wheel scrubbing and Mouse Scrub own their own hides.
 
 The optional Mouse Scrub mode is local to the player. `MouseMotionInput` reads Game Controller's
 unaccelerated mouse deltas and parks and hides the cursor while the player owns the mode. The window scales the

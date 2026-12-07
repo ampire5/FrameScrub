@@ -145,7 +145,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         self.controller = controller
         observeHandOver()
         controller.showWindow(nil)
-        if PlaybackDiagnostics.enabled,
+        let diagnosticsRequested = PlaybackDiagnostics.enabled || PlaybackFrameTrace.shared != nil
+        if diagnosticsRequested,
            let seconds = ProcessInfo.processInfo.environment["FRAMESCRUB_DIAGNOSTIC_SECONDS"].flatMap(Double.init),
            seconds.isFinite, seconds >= 5, seconds <= 3600 {
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
@@ -155,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
         }
         NSApp.activate()
-        if PlaybackDiagnostics.enabled, ProcessInfo.processInfo.environment["FRAMESCRUB_DIAGNOSTIC_FOREGROUND"] == "1" {
+        if diagnosticsRequested, ProcessInfo.processInfo.environment["FRAMESCRUB_DIAGNOSTIC_FOREGROUND"] == "1" {
             // GUI benchmark launches from a terminal may otherwise remain occluded and measure decoding only.
             controller.window?.makeKeyAndOrderFront(nil)
             controller.window?.orderFrontRegardless()
@@ -303,6 +304,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 await withCheckedContinuation { continuation in
                     PlaybackDiagnostics.shared.flush { continuation.resume() }
                 }
+            }
+            if let trace = PlaybackFrameTrace.shared {
+                await withCheckedContinuation { continuation in trace.flush { continuation.resume() } }
             }
             sender.reply(toApplicationShouldTerminate: true)
         }

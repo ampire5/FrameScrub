@@ -5,7 +5,10 @@ import Synchronization
 
 /// Uses the real player window and local fixture copies. Only the I/O delays are injected.
 final class WindowLifecycleBench: Sendable {
-    enum Mode: String { case home, launch, picture, open, close, hover }
+    enum Mode: String {
+        case home, launch, picture, open, close, hover, cursor
+        case infoPanel = "info-panel"
+    }
     let mode: Mode
     let directory: URL
     let urls: [URL]

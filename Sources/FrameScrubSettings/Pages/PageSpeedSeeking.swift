@@ -12,6 +12,11 @@ extension SettingsPanel {
                         description: "0.01–4, default 0.25."),
                 .toggle("keep-speed", "Keep the speed for the next video", symbol: "arrow.right.circle",
                         description: "Default on."),
+                .choice("video-sync", "Playback synchronization", [
+                    (word: "audio", title: "Audio clock"),
+                    (word: "display-resample", title: "Match display refresh"),
+                ], symbol: "display",
+                description: "Audio clock is the default. Match display refresh adjusts audio tempo for compatible fixed frame rates at 1× and uses original frames."),
             ]),
             SettingsSection("Seeking", rows: [
                 .choice("seek-mode", "Relative seeks and seek bar", [
