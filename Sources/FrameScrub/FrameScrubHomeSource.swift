@@ -73,7 +73,6 @@ import HomeScreenModel
     private var facts: [String: FileFacts] = [:]
     private var positions: [String: ResumeEntry] = [:]
     private let factsStore = FileFactsStore.shared
-    private var metadataInspector: MediaMetadataInspector?
     /// The sorts of Recent and the app's lists, for this run; a folder's are kept (`folderSorts`).
     private var sorts: [BrowserLocation: BrowserSort] = [:]
     private let folderSorts: FolderSorts
@@ -678,8 +677,7 @@ import HomeScreenModel
             }
         }
         if item == "information", entry.isFile {
-            if metadataInspector == nil { metadataInspector = MediaMetadataInspector() }
-            metadataInspector?.show(entry)
+            MediaMetadataInspector.shared.show(entry)
         } else { onMenu?(entry.url, item) }
     }
 

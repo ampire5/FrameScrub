@@ -52,6 +52,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private static let openFileNotification = Notification.Name("com.framescrub.open-file")
 
+    private var controlSurface: ControlSurfacePort?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         StartupTrace.mark("launched")
         let (loadedConfig, configWarnings) = Config.load()
@@ -64,6 +66,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if config.singleInstance, let primary = Self.primaryInstance() {
             becomeSecondary(primary)
             return
+        }
+        controlSurface = ControlSurfacePort(name: "local.framescrub.controlSurface") { [weak self] request in
+            guard NSApp.modalWindow == nil, let viewer = self?.controller, viewer.window?.attachedSheet == nil else {
+                return ["status": "No viewer"]
+            }
+            return viewer.controlSurfaceReply(request)
         }
         Icons.set = Icons.Set(rawValue: config.iconSet.rawValue) ?? .sf   // before the first icon is made
         NSApp.mainMenu = makeMainMenu()
@@ -556,6 +564,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         NSApp.mainMenu.map(walk)
         return rows
     }
+    @objc private func showFileInformation(_ sender: Any?) { controller?.showFileInformation() }
     @objc private func toggleFilmstrip(_ sender: Any?) { controller?.toggleFilmstrip() }
     @objc private func toggleAlwaysShowPlaybackControls(_ sender: Any?) {
         guard let controller else { return }
@@ -863,6 +872,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func toggleHomeSidebar(_ sender: Any?) { controller?.toggleHomeSidebar() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(showFileInformation(_:)) { return controller?.fileInformationEntry != nil }
         if item.action == #selector(setMouseScrubSensitivity(_:)) {
             guard let value = item.representedObject as? Double, let preferences else { return false }
             item.state = preferences.config.mouseScrubSensitivity == value ? .on : .off
@@ -1055,6 +1065,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
         fileMenu.addItem(withTitle: "Open…", action: #selector(openDocument(_:)), keyEquivalent: "o")
+        fileMenu.addItem(withTitle: "File Information…", action: #selector(showFileInformation(_:)), keyEquivalent: "i").target = self
         fileMenu.addItem(withTitle: "Open URL…", action: #selector(openVideoURL(_:)), keyEquivalent: "").target = self
         fileMenu.addItem(withTitle: "Reconnect Stream", action: #selector(webOpenAction(_:)), keyEquivalent: "").target = self
         let recentItem = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")

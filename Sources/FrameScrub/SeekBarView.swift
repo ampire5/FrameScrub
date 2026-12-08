@@ -278,7 +278,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     private var analysisDrawing: AnalysisDrawing?
     private var timelineStatus: String?
     private var cutFilmMode: TimelineFilmMode = .overview
-    private var effectiveFilmMode: TimelineFilmMode { cutTimeline == nil ? filmMode : cutFilmMode }
+    var effectiveFilmMode: TimelineFilmMode { cutTimeline == nil ? filmMode : cutFilmMode }
     private var currentSeconds: Double { virtualTime ?? index?.seconds(forFrame: position) ?? 0 }
 
     func setCutTimeline(_ timeline: VirtualCutTimeline?) {

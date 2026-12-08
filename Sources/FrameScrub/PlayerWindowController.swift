@@ -331,6 +331,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// front.
     private var wheelWants = WheelWants(precision: false, freeSpin: true, playerInFront: false, overVideo: false)
     private var viewingCursorHideTimer: Timer?
+    private var lastViewingPointerActivity = ProcessInfo.processInfo.systemUptime
+    private var trackingMenus = Set<ObjectIdentifier>()
     private var viewingCursorHidden = false
     /// The pointer is hidden with `NSCursor.hide()` for a scrub (see `hideCursorForScrub`).
     private var cursorHiddenForScrub = false
@@ -401,6 +403,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             guard let self, seekBar.containsKeyboardFocus(previous) != seekBar.containsKeyboardFocus(current) else { return }
             refreshRestingPlaybackControls()
         }
+        window.onPointerActivity = { [weak self] in self?.viewingPointerActivity($0) }
         setUpMouse()
         setUpTourBox()
         statsPanel.fontSize = CGFloat(config.statsFontSize)
@@ -412,8 +415,30 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             appObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.updatePrecisionWheel()
-                    self?.scheduleViewingCursorHide()
+                    self?.refreshViewingCursor()
                 }
+            })
+        }
+        for name in [NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification] {
+            appObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let menu = note.object as? NSMenu else { return }
+                let id = ObjectIdentifier(menu)
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if name == NSMenu.didBeginTrackingNotification {
+                        self.trackingMenus.insert(id)
+                        self.refreshViewingCursor()
+                    } else {
+                        self.trackingMenus.remove(id)
+                        // The menu window can still win the screen hit test inside the notification.
+                        DispatchQueue.main.async { [weak self] in self?.refreshViewingCursor() }
+                    }
+                }
+            })
+        }
+        for name in [NSPopover.didCloseNotification, NSWindow.didEndSheetNotification] {
+            appObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in self?.refreshViewingCursor() }
             })
         }
     }
@@ -727,6 +752,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var benchRecentPicture: ((String, CGImage) -> Void)?
     private var benchPreviewCallback: ((Double) -> Void)?
     private var benchPreviewReady: ((Double) -> Void)?
+    // The simulated cursor bench supplies a foreground window, position and button state. View hit testing and
+    // window event dispatch still run against the actual player. The physical bench leaves this nil.
+    private var benchPointer: (point: NSPoint, buttons: Int)?
     private var benchDidHideViewingCursor: (() -> Void)?
 #endif
 
@@ -985,7 +1013,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         updateSeekBar()
         seekBar.refreshVisibility()
         updateSeekBarForPointer()
-        scheduleViewingCursorHide()
+        refreshViewingCursor()
         statsFileChanged()
         if virtualBounds == nil {
             mouseScrubRequested = globalConfig.mouseScrubAuto
@@ -1386,6 +1414,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         failureView.isHidden = true
         videoView.isParkedOnHome = core.url == nil
         homeHost.isHidden = false
+        showCursorAfterScrub()
         stopViewingCursorHide()
         updateStatsAvailability()
         filmstripLoader?.cancelVisible()
@@ -1522,7 +1551,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         focusVideo()
         updateStatsAvailability()
         updatePrecisionWheel()
-        scheduleViewingCursorHide()
+        refreshViewingCursor()
         if StartupTrace.enabled, let window {
             window.layoutIfNeeded()
             window.displayIfNeeded()
@@ -1863,6 +1892,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// user state must reach its worker before applicationWillTerminate can exit the process.
     func prepareUserStateForTermination() async {
         isTerminating = true
+        stopViewingCursorHide()
+        showCursorAfterScrub()
         homePreparation?.cancel()
         homePreparation = nil
         filmstripLoader?.stop()
@@ -1891,6 +1922,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Stops rendering and shuts the core down (cancels export, filler threads, audio).
     func shutdown() {
+        for observer in appObservers { NotificationCenter.default.removeObserver(observer) }
+        appObservers.removeAll()
         stopViewingCursorHide()
         closeExportSheet()
         homePreparation?.cancel()
@@ -2721,10 +2754,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             showCursorAfterScrub()
             updateSeekBarForPointer()
             updatePrecisionWheel()
-            scheduleViewingCursorHide()
         }
         videoView.onMouseMoved = videoPointerChanged
-        videoView.onEnterExit = videoPointerChanged
+        videoView.onEnterExit = { [weak self] in
+            videoPointerChanged()
+            self?.refreshViewingCursor()
+        }
         videoView.onOpenFile = { [weak self] in self?.open($0) }
         videoView.onDisplayRatioChange = { [weak self] in self?.refreshLowLatency() }
         core.onVirtualPlaybackBoundary = { [weak self] direction in
@@ -3079,7 +3114,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             keyHelp.hide()
         }
         updatePrecisionWheel()
-        scheduleViewingCursorHide()
+        refreshViewingCursor()
     }
 
     /// The real player window, including layout on the first open and return visits.
@@ -3215,6 +3250,67 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// A menu item chosen with its key equivalent is the keyboard; one clicked is a menu (silent).
     private var menuSource: MouseHaptics.Source { NSApp.currentEvent?.type == .keyDown ? .keyboard : .menu }
+
+    var fileInformationEntry: BrowserEntry? {
+        if showsHome { return home?.browser.selectedEntries.first(where: { $0.isFile }) }
+        guard let url = core.url else { return nil }
+        return BrowserEntry(url: url, name: url.lastPathComponent, kind: .file)
+    }
+
+    func showFileInformation() {
+        if let entry = fileInformationEntry { MediaMetadataInspector.shared.show(entry) }
+    }
+
+    func controlSurfaceReply(_ request: String) -> [String: String] {
+        if request == "fileInfo" { showFileInformation() }
+        guard !showsHome, core.index != nil else { return ["status": "No video"] }
+        switch request {
+        case "filmstrip": toggleFilmstrip()
+        case "miniFilmstrip": pinMiniFilmstrip()
+        case "filmLens": seekBar.setFilmMode(.lens)
+        case "filmIntervals": seekBar.setFilmMode(.segment)
+        case "filmOverview": seekBar.setFilmMode(.overview)
+        case "pinFilm": pinFilmstrip()
+        case "autoMini": toggleMiniFilmstripAutoShow()
+        case "keepTransport": setAlwaysShowPlaybackControls(!alwaysShowPlaybackControls)
+        default: break
+        }
+        let commands: [String: Command] = ["auto": .toggleAutoColor, "vibrance": .toggleVibrance,
+            "play": .cyclePause, "back": .frameBackStep, "forward": .frameStep, "prevScene": .sceneBackStep,
+            "nextScene": .sceneStep, "slower": .stepSpeed(-1), "faster": .stepSpeed(1), "mute": .cycleMute,
+            "prev": .playlistPrev, "next": .playlistNext, "full": .cycleFullscreen, "stats": .stats,
+            "aspect": .cycleAspect, "scrubAudio": .toggleScrubAudio, "pitch": .toggleScrubAudioPitch,
+            "filter": .toggleArtifactFilters, "focus": .toggleSubjectFocus, "upscale": .toggleUpscaler,
+            "speed": .setSpeed(1), "loopMode": .cycleABLoopMode,
+            "shuttleBack": .shuttleBack, "shuttleStop": .shuttleStop, "shuttleForward": .shuttleForward,
+            "revertSeek": .revertSeek,
+            "shortBack": .seek(-5, .byConfig), "shortForward": .seek(5, .byConfig),
+            "longBack": .seek(-60, .byConfig), "longForward": .seek(60, .byConfig),
+            "autoDown": .addAutoColorStrength(-0.05), "autoUp": .addAutoColorStrength(0.05),
+            "vibranceDown": .addVibranceStrength(-0.05), "vibranceUp": .addVibranceStrength(0.05)]
+        if let command = commands[request] { run(command) }
+        let config = core.config
+        return ["status": "ready", "auto": config.autoColor ? "\(Int(config.autoColorStrength * 100))%" : "OFF",
+                "vibrance": config.vibranceOn ? "\(Int(config.vibrance * 100))%" : "OFF",
+                "autoLevel": String(Int((config.autoColorStrength * 100).rounded())),
+                "vibranceLevel": String(Int((config.vibrance * 100).rounded())),
+                "play": core.isPaused ? "PLAY" : "PAUSE", "speed": String(format: "%g×", core.speed),
+                "filmMode": seekBar.effectiveFilmMode.title, "pinFilm": filmstripPinned ? "ON" : "OFF",
+                "autoMini": miniFilmstripAutoShow ? "ON" : "OFF", "keepTransport": alwaysShowPlaybackControls ? "ON" : "OFF",
+                "filmstrip": filmstripShown ? "ON" : "OFF", "miniFilmstrip": miniFilmstripSaved ? "ON" : "OFF",
+                "transport": core.isPaused ? "stop" : core.direction < 0 ? "back" : "forward",
+                "bitRate": String(core.info?.format.fileBitRate ?? 0),
+                "fps": core.info.map { String(format: "%.3g", $0.frameRate) } ?? "",
+                "aspect": aspectMode.label, "scrubAudio": config.scrubAudio ? "ON" : "OFF",
+                "pitch": config.scrubAudioPitch.rawValue, "filter": config.artifactFilters.enabled ? "ON" : "OFF",
+                "focus": videoView.subjectFocus?.rawValue ?? "OFF", "upscale": config.lowLatency.scale.rawValue,
+                "loopMode": config.abLoop.rawValue, "file": core.url?.lastPathComponent ?? "",
+                "info": core.info.map { "\($0.width)×\($0.height)" } ?? "", "codec": core.info?.format.videoCodec ?? "",
+                "full": window?.styleMask.contains(.fullScreen) == true ? "ON" : "OFF",
+                "mute": core.isMuted ? "MUTED" : "\(Int(core.volume))%", "frame": "\(core.displayedFrame ?? core.position)",
+                "seconds": String(navigationPosition ?? core.currentSeconds),
+                "duration": String(virtualCut?.playback.timeline.duration ?? core.durationSeconds)]
+    }
 
     private func run(_ command: Command) {
         if Self.movesPosition(command) { cancelSequentialScrub() }
@@ -3865,6 +3961,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             if announce || mouseScrubOpenToast { showMessage("Mouse Scrub on · Esc to leave") }
         } else {
             mouseScrubRequested = false
+            refreshViewingCursor()
             showMessage("Mouse Scrub unavailable")
         }
         mouseScrubOpenToast = false
@@ -3872,7 +3969,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func suspendMouseScrub() {
         if mouseMotionInput.isActive { cancelSequentialScrub() }
+        let wasActive = mouseMotionInput.isActive
         mouseMotionInput.stop()
+        if wasActive { refreshViewingCursor() }
         mouseScrubFlush?.cancel()
         mouseScrubFlush = nil
         mouseScrubFrames = 0
@@ -4391,7 +4490,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func applyVoiceOver(_ enabled: Bool) {
         seekBar.keepsControlsForVoiceOver = enabled
-        scheduleViewingCursorHide()
+        refreshViewingCursor()
         guard !showsHome, failureView.isHidden, core.url != nil || virtualCut != nil else { return }
         if enabled {
             hideSeekBarWork?.cancel()
@@ -4443,6 +4542,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = Chrome.Motion.duration(0.2)
                     self.seekBar.animator().alphaValue = 0
+                } completionHandler: { [weak self] in
+                    Task { @MainActor in self?.refreshViewingCursor() }
                 }
             }
             refreshFeedbackClearance()
@@ -4575,48 +4676,96 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private var canHideViewingCursor: Bool {
-        playerInFront && window?.occlusionState.contains(.visible) == true && core.url != nil && openingURL == nil
-            && !isTerminating && !keyHelp.isOpen
-            && !seekBar.keepsControlsForVoiceOver && !mouseMotionInput.isActive && !cursorHiddenForScrub
+        var foreground = window?.isKeyWindow == true && NSApp.isActive && window?.occlusionState.contains(.visible) == true
+#if DEBUG
+        if benchPointer != nil { foreground = true }
+#endif
+        return foreground && window?.attachedSheet == nil && !showsHome && failureView.isHidden
+            && core.url != nil && openingURL == nil && !isTerminating && !keyHelp.isOpen && trackingMenus.isEmpty
+            && !seekBar.keepsControlsForVoiceOver && !mouseMotionInput.isActive
     }
 
-    /// One pending deadline follows mouse activity, independently of whether the controls stay visible.
-    private func scheduleViewingCursorHide() {
-        guard canHideViewingCursor, isPointer(over: videoView) else { stopViewingCursorHide(); return }
+    private var viewingButtonsPressed: Bool {
+#if DEBUG
+        if let benchPointer { return benchPointer.buttons != 0 }
+#endif
+        return NSEvent.pressedMouseButtons != 0
+    }
+
+    private func viewingPointerActivity(_ type: NSEvent.EventType) {
+        lastViewingPointerActivity = ProcessInfo.processInfo.systemUptime
+        if type != .scrollWheel { showCursorAfterScrub() }
         if viewingCursorHidden { stopViewingCursorHide() }
-        let deadline = Date(timeIntervalSinceNow: 1.5)
-        if let viewingCursorHideTimer {
-            viewingCursorHideTimer.fireDate = deadline
+        switch type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            stopViewingCursorHide()
+        default:
+            // Moving within the picture only changes the monotonic deadline. The pending timer
+            // reads it when it wakes, without a screen hit test on every mouse sample.
+            if viewingCursorHideTimer == nil { refreshViewingCursor() }
+        }
+    }
+
+    private func refreshViewingCursor() {
+        guard canHideViewingCursor, viewingPointerHitsVideo else {
+            showCursorAfterScrub()
+            stopViewingCursorHide()
             return
         }
-        let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.viewingCursorHideTimer = nil
-                self?.hideCursorOverVideo()
-            }
+        guard !cursorHiddenForScrub, !viewingButtonsPressed else {
+            stopViewingCursorHide()
+            return
         }
-        timer.tolerance = 0.1
-        viewingCursorHideTimer = timer
-        RunLoop.main.add(timer, forMode: .default)
+        guard !viewingCursorHidden else { return }
+        let remaining = 1.5 - (ProcessInfo.processInfo.systemUptime - lastViewingPointerActivity)
+        if remaining <= 0 {
+            hideViewingCursor()
+        } else if viewingCursorHideTimer == nil {
+            let timer = Timer(fire: Date(timeIntervalSinceNow: remaining), interval: 0, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.viewingCursorHideTimer = nil
+                    self?.refreshViewingCursor()
+                }
+            }
+            viewingCursorHideTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
     }
 
     private func stopViewingCursorHide() {
         viewingCursorHideTimer?.invalidate()
         viewingCursorHideTimer = nil
         guard viewingCursorHidden else { return }
-        NSCursor.setHiddenUntilMouseMoves(false)
-        viewingCursorHidden = false
+        setViewingCursorHidden(false)
     }
 
-    /// AppKit restores the viewing cursor as soon as the mouse moves.
-    private func hideCursorOverVideo() {
-        guard !viewingCursorHidden, canHideViewingCursor, NSEvent.pressedMouseButtons == 0,
-              let window, let content = window.contentView, let parent = content.superview,
-              NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber else { return }
+    private var viewingPointerHitsVideo: Bool {
+        guard let window, let content = window.contentView, let parent = content.superview else { return false }
+#if DEBUG
+        if let benchPointer { return content.hitTest(parent.convert(benchPointer.point, from: nil)) === videoView }
+#endif
         let point = parent.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        guard content.hitTest(point) === videoView else { return }
-        viewingCursorHidden = true
-        NSCursor.setHiddenUntilMouseMoves(true)
+        return content.hitTest(point) === videoView &&
+            NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber
+    }
+
+    private func hideCursorOverVideo() {
+        guard !viewingCursorHidden, !cursorHiddenForScrub, canHideViewingCursor, !viewingButtonsPressed, viewingPointerHitsVideo else { return }
+        hideViewingCursor()
+    }
+
+    private func setViewingCursorHidden(_ hidden: Bool) {
+        viewingCursorHidden = hidden
+#if DEBUG
+        if benchPointer != nil { return }
+#endif
+        NSCursor.setHiddenUntilMouseMoves(hidden)
+    }
+
+    private func hideViewingCursor() {
+        viewingCursorHideTimer?.invalidate()
+        viewingCursorHideTimer = nil
+        setViewingCursorHidden(true)
 #if DEBUG
         benchDidHideViewingCursor?()
 #endif
@@ -4626,7 +4775,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// `setHiddenUntilMouseMoves`: wheel events bring that pointer back, and hiding it again on the next scrub event
     /// made it flicker (~6 events a notch with Precision Scroll).
     private func hideCursorForScrub() {
-        guard !mouseMotionInput.isActive, !cursorHiddenForScrub, pointerRestsOnVideo else { return }
+        guard !cursorHiddenForScrub, canHideViewingCursor, viewingPointerHitsVideo else { return }
         stopViewingCursorHide()
         NSCursor.hide()
         cursorHiddenForScrub = true
@@ -4636,12 +4785,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         guard cursorHiddenForScrub else { return }
         NSCursor.unhide()
         cursorHiddenForScrub = false
-    }
-
-    private var pointerRestsOnVideo: Bool {
-        guard let window, window.isKeyWindow, window.attachedSheet == nil, let content = window.contentView,
-              isPointer(over: content) else { return false }
-        return !(slots?.isPointerOverShownSlot ?? false)
     }
 
     /// Hover pictures follow `preview`; the filmstrip has its own visibility and utility loader.
@@ -5481,6 +5624,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         slots.onMessage = { [weak self] in self?.showMessage($0) }
         slots.onPagesChanged = { [weak self] in
             guard let self else { return }
+            refreshViewingCursor()
             rebuildInputMap()   // a page's keys count while it is in a slot
             dispatchPanelInfo()
             pushPluginState(force: true)
@@ -6142,12 +6286,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         panel.onShownChange = { [weak self] shown in
             if shown { self?.refreshStats() }
             self?.updateStatsTimer()
+            self?.refreshViewingCursor()
             self?.updatePrecisionWheel()   // the panel may come or go under the pointer
         }
         container.onLayout = { [weak panel, weak self] in
             self?.placeTopOverlays()
             self?.slots?.containerDidLayout()
             panel?.place()
+            self?.refreshViewingCursor()
         }
         statsPanel = panel
     }
@@ -6603,7 +6749,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     func windowDidChangeScreen(_ notification: Notification) { updateScreenPixelSize(); refreshExportSheet() }
-    func windowDidMove(_ notification: Notification) { rememberFrame() }
+    func windowDidMove(_ notification: Notification) {
+        rememberFrame()
+        refreshViewingCursor()
+    }
+    func windowWillBeginSheet(_ notification: Notification) {
+        showCursorAfterScrub()
+        stopViewingCursorHide()
+    }
     func windowDidResignKey(_ notification: Notification) {
         stopViewingCursorHide()
         helpTransitionKey = nil
@@ -6623,6 +6776,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         core.setViewingVisible(visible)
         updatePluginAnalysisPolling()
         if visible {
+            refreshViewingCursor()
             if !hasShownHome { scheduleHomePreparation() }
             refreshLowLatency()
             prewarmFilmstrip()
@@ -6630,6 +6784,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             filmstripLoader?.resume()
         } else {
             cancelSequentialScrub()
+            showCursorAfterScrub()
             stopViewingCursorHide()
             navigationRibbon.clear()
             filmstripLoader?.cancelVisible()
@@ -6641,7 +6796,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func windowDidBecomeKey(_ notification: Notification) {
         updatePrecisionWheel()
         updateViewingVisibility()
-        scheduleViewingCursorHide()
+        refreshViewingCursor()
     }
     func windowDidChangeOcclusionState(_ notification: Notification) {
         updateStatsTimer()
@@ -6654,12 +6809,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func windowDidEnterFullScreen(_ notification: Notification) {
         seekBar.transport.updateFullscreen(true)
         followFullScreenTitlebar(true)
+        refreshViewingCursor()
         refreshRestingPlaybackControls()
         updatePrecisionWheel()
     }
     func windowWillExitFullScreen(_ notification: Notification) { followFullScreenTitlebar(false) }
     func windowDidExitFullScreen(_ notification: Notification) {
         seekBar.transport.updateFullscreen(false)
+        defer { refreshViewingCursor() }
         // Home shown, full screen, back to the video, out of full screen: the video's window has its title bar again,
         // and its content (the back button, the OSD, the slots' tops) must start below it, not under it.
         if !showsHome { window?.styleMask.remove(.fullSizeContentView) }
@@ -6705,6 +6862,25 @@ extension Modifiers {
 }
 
 private final class PlaybackControlsWindow: NSWindow {
+    var onPointerActivity: ((NSEvent.EventType) -> Void)?
+
+    override func sendEvent(_ event: NSEvent) {
+        let tracksRelease: Bool
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            tracksRelease = NSEvent.pressedMouseButtons != 0
+        case .mouseMoved, .scrollWheel, .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            tracksRelease = false
+        default:
+            super.sendEvent(event)
+            return
+        }
+        onPointerActivity?(event.type)
+        super.sendEvent(event)
+        // AppKit controls and window dragging can consume mouse-up inside a nested tracking loop.
+        if tracksRelease, NSEvent.pressedMouseButtons == 0 { onPointerActivity?(.leftMouseUp) }
+    }
+
     var onFirstResponderChange: ((NSResponder?, NSResponder?) -> Void)?
 
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -8786,16 +8962,25 @@ extension PlayerWindowController {
     private func benchViewingCursor(_ url: URL) async -> String? {
         guard let window else { return "missing player window" }
         await benchOpenPicture(url)
-        guard await benchWait({ NSApp.isActive && window.isKeyWindow && window.occlusionState.contains(.visible) }) else {
-            return "player window did not become active and visible"
+        let simulated = CommandLine.arguments.contains("--simulate-cursor")
+        if !simulated {
+            window.makeKeyAndOrderFront(nil)
+            window.orderFrontRegardless()
+            NSApp.activate()
+            guard await benchWait({ NSApp.isActive && window.isKeyWindow && window.occlusionState.contains(.visible) }) else {
+                return "cursor check needs an active and visible player window"
+            }
         }
         window.layoutIfNeeded()
         guard let originalPointer = CGEvent(source: nil)?.location else { return "could not read the cursor position" }
+        stopViewingCursorHide()
+        if simulated { benchPointer = (.zero, 0) }
         defer {
             benchDidHideViewingCursor = nil
             showCursorAfterScrub()
             stopViewingCursorHide()
-            CGWarpMouseCursorPosition(originalPointer)
+            if !simulated { CGWarpMouseCursorPosition(originalPointer) }
+            benchPointer = nil
         }
         var hides = 0
         var hiddenAt: Double?
@@ -8804,14 +8989,22 @@ extension PlayerWindowController {
             hiddenAt = PlaybackDiagnostics.now()
         }
 
+        func cursorState() -> String {
+            let at = window.mouseLocationOutsideOfEventStream
+            let hit = window.contentView.flatMap { view in view.superview.flatMap { view.hitTest($0.convert(at, from: nil)) } }
+            let front = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
+            return "active=\(NSApp.isActive), key=\(window.isKeyWindow), eligible=\(canHideViewingCursor), hit=\(String(describing: hit.map { type(of: $0) })), front=\(front == window.windowNumber), at=\(at), buttons=\(NSEvent.pressedMouseButtons), timer=\(viewingCursorHideTimer != nil), hides=\(hides)"
+        }
+
         func movePointer(to point: CGPoint) -> Bool {
             let screen = window.convertPoint(toScreen: point)
             let quartz = CGPoint(x: screen.x, y: CGDisplayBounds(CGMainDisplayID()).height - screen.y)
-            guard CGWarpMouseCursorPosition(quartz) == .success,
+            if simulated { benchPointer = (point, 0) }
+            guard simulated || CGWarpMouseCursorPosition(quartz) == .success,
                   let event = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                       context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { return false }
-            videoView.mouseMoved(with: event)
+            window.sendEvent(event)
             return true
         }
 
@@ -8825,7 +9018,7 @@ extension PlayerWindowController {
         let lastMotion = PlaybackDiagnostics.now()
         guard movePointer(to: picture) else { return "could not move the cursor over the video" }
         guard await benchWait({ hides == 1 }), let idleTime = hiddenAt.map({ $0 - lastMotion }) else {
-            return "the viewing cursor stayed visible after pointer movement stopped"
+            return "cursor after movement: \(cursorState())"
         }
         guard idleTime >= 1.5 else { return "the viewing cursor hid less than 1.5 seconds after the last movement" }
         print(String(format: "viewing cursor hid %.2f seconds after the final movement", idleTime))
@@ -8838,15 +9031,41 @@ extension PlayerWindowController {
 
         core.play()
         guard movePointer(to: picture), await benchWait({ hides == 2 }), !core.isPaused else {
-            return "the viewing cursor stayed visible during playback"
+            return "cursor during playback: \(cursorState()), paused=\(core.isPaused)"
         }
+        func button(_ type: NSEvent.EventType) -> Bool {
+            if simulated { benchPointer = (picture, type == .leftMouseDown ? 1 : 0) }
+            guard let event = NSEvent.mouseEvent(with: type, location: picture, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { return false }
+            window.sendEvent(event)
+            return true
+        }
+        for paused in [true, false] {
+            if paused { core.pause() } else { core.play() }
+            guard button(.leftMouseDown) else { return "could not press over the picture" }
+            try? await Task.sleep(for: .milliseconds(1750))
+            guard !viewingCursorHidden else { return "cursor hid while the button was held" }
+            let released = PlaybackDiagnostics.now()
+            guard button(.leftMouseUp) else { return "could not release over the picture" }
+            guard await benchWait({ viewingCursorHidden }) else {
+                return "release while paused=\(paused): \(cursorState())"
+            }
+            guard let hiddenAt, hiddenAt - released >= 1.5 else { return "cursor hid too early after release" }
+
+            setShortcutHelp(open: true)
+            guard !viewingCursorHidden else { return "cursor remained hidden over shortcut help" }
+            setShortcutHelp(open: false)
+            guard await benchWait({ viewingCursorHidden }) else { return "cursor stayed visible after closing help" }
+        }
+        let hidesBeforeHome = hides
         hideCursorForScrub()
         guard cursorHiddenForScrub, movePointer(to: picture), !cursorHiddenForScrub else {
             return "scrubbing did not hide the cursor until pointer movement"
         }
         showHome()
         try? await Task.sleep(for: .seconds(2))
-        guard hides == 2 else { return "the cursor hid after entering Home" }
+        guard hides == hidesBeforeHome else { return "the cursor hid after entering Home" }
         print("paused and playing cursor autohide, timeline, scrub cursor release and Home cancellation passed")
         return nil
     }

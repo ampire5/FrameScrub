@@ -5,6 +5,8 @@ import HomeScreenModel
 /// A lazily created inspector. Fixed rows keep their identity; arriving facts replace only changed label values.
 /// Reading the catalog and probing an unknown file never run on the main actor.
 @MainActor final class MediaMetadataInspector: NSWindowController, NSWindowDelegate {
+    static let shared = MediaMetadataInspector()
+
     private let status = NSTextField(labelWithString: "")
     private var values: [String: NSTextField] = [:]
     private var generation = 0

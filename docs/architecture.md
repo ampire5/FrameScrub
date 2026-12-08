@@ -603,9 +603,11 @@ before that scene was closed and reopened; stale detail reads cannot overwrite t
 App Logitech input is bridged through MouseService
 (`LogiMouseBridge`); LogiHIDPP also supplies shared hardware types. See [kit workflow](kits.md).
 
-The player window restarts a one-shot cursor deadline on pointer activity over the video. After 1.5 seconds
-it checks for controls and overlays under the pointer before asking AppKit to hide it until motion. Home,
-loss of window focus and scrubbing cancel that deadline. Wheel scrubbing and Mouse Scrub own their own hides.
+The player window records monotonic pointer activity before dispatching mouse events to its views.
+Button release starts a fresh 1.5-second idle interval. One common-mode timer checks the remaining interval
+and the actual window and view under the pointer. Focus, visibility, menu tracking, sheet dismissal and
+overlay changes recheck eligibility against the same deadline, including with a stationary pointer.
+The window asks AppKit to hide until motion. Wheel scrubbing and Mouse Scrub own their separate balanced hides.
 
 The optional Mouse Scrub mode is local to the player. `MouseMotionInput` reads Game Controller's
 unaccelerated mouse deltas and parks and hides the cursor while the player owns the mode. The window scales the
