@@ -984,6 +984,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let title = box.command == .stats ? (controller?.statsVisible == true ? "Hide Stats" : "Show Stats") : box.title
             showKeyHint(on: item, box: box, title: title)
         }
+        if let box = item.representedObject as? CommandBox,
+           box.command == .toggleArtifactFilters || box.command == .saveArtifactFilters {
+            let enabled = controller?.artifactFiltersEnabled
+            if box.command == .toggleArtifactFilters { item.state = enabled == true ? .on : .off }
+            return enabled != nil
+        }
         if item.action == #selector(setPreviewSize(_:)), let config = preferences?.config {
             let current = config.preview ? Int(config.previewWidth) : 0
             let nearest = Self.previewSizes.map(\.width).min { abs($0 - current) < abs($1 - current) } ?? 0
@@ -1133,8 +1139,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         viewMenu.addItem(makePreviewSizeMenu())
         viewMenu.addItem(makeLowLatencyMenu())
         viewMenu.addItem(commandItem("Filters On / Off", .toggleArtifactFilters, key: "", modifiers: []))
+        viewMenu.addItem(commandItem("Save Filters On / Off as Default", .saveArtifactFilters, key: "", modifiers: []))
         viewMenu.addItem(commandItem("Filter Panel", .toggleArtifactFilterPanel, key: "", modifiers: []))
-        viewMenu.addItem(ArtifactFilterMenu.make(preferences: { [weak self] in self?.preferences }) { [weak self] message in self?.controller?.showMessage(message, duration: 4) })
+        viewMenu.addItem(ArtifactFilterMenu.make(
+            preferences: { [weak self] in self?.preferences },
+            currentEnabled: { [weak self] in self?.controller?.artifactFiltersEnabled },
+            toggleCurrent: { [weak self] in self?.controller?.runCommand(.toggleArtifactFilters) },
+            onError: { [weak self] message in self?.controller?.showMessage(message, duration: 4) }))
         viewMenu.addItem(commandItem("Toggle Apple LL Super Resolution", .toggleUpscaler, key: "", modifiers: []))   // U stays an input.conf binding
         viewMenu.addItem(makeSubjectFocusMenu())
         viewMenu.addItem(commandItem("Next Aspect Ratio", .cycleAspect, key: "", modifiers: []))   // a stays an input.conf binding

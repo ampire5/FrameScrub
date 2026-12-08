@@ -273,9 +273,14 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   `ArtifactFilterPanelView` exposes full grouped controls as a lazy transient tab in the shared Slots host.
   It uses the same PreferencesStore as Settings/menu, refreshes through existing config application,
   and commits sliders on release / numeric fields on editing end. Shared slot typing detection
-  keeps it visible during numeric editing. Cleanup profiles preserve grain and introduce no new passes. N toggles filters; Option-N opens the panel via remappable input commands.
-  Viewing profile Forward toggles filters and Forward + wheel adjusts Overall effect. Wheel steps update the
-  shared PreferencesStore in memory and coalesce config writes off the main thread.
+  keeps it visible during numeric editing. Cleanup profiles preserve grain and introduce no new passes.
+  PlayerCore overlays the open video's filter switch on the shared settings. ResumeStore persists the switch
+  by file path and size or resolved web item key, independently of position, marks, colour, and VR.
+  Streams without a resume key keep the switch for the current open. N and Viewing profile Forward toggle
+  the switch. With Shift they save the current switch as the default in PreferencesStore and drop the
+  open video's override after a successful write, provided the same video and switch edit are still current.
+  Option-N opens the panel. Forward + wheel adjusts the shared Overall effect. Default saves and wheel
+  updates both use the existing utility preferences writer.
   No auto-activation policy is installed.
   HDR bypasses encoded-SDR filters. Config/Display settings and `ArtifactFilterMenu` share
   the existing store; decoder/cache/export ownership is unchanged. `filters-pipeline` measures
@@ -573,9 +578,10 @@ representations of the same name are omitted. Artwork remains user supplied, out
 ## Persistence and integrations
 
 `MediaCatalog` is the disposable SQLite catalog behind media facts and thumbnails; `FileFactsStore` and
-`ThumbnailStore` expose those responsibilities. `ResumeStore` separately persists positions, loops, marks, colour
-and last-viewed times in a bounded JSON store with a shared in-process snapshot and utility writer. Viewing history
-is user state, not disposable metadata. Follow identity and modification checks before reusing facts. `Config`, `PreferencesStore` and input preferences supply settings;
+`ThumbnailStore` expose those responsibilities. `ResumeStore` separately persists positions, loops, marks, colour,
+filter switches, VR and last-viewed times in a bounded JSON store with a shared in-process snapshot and utility writer.
+Viewing history is user state, not disposable metadata. Follow identity and modification checks before reusing facts.
+`Config`, `PreferencesStore` and input preferences supply settings;
 `FrameScrubSettingsStore` adapts them to SettingsKit. The optional Always Show Playback Controls override shares
 the player's existing UserDefaults key and refreshes the same control from Settings, the View menu or the timeline.
 

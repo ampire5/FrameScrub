@@ -6,6 +6,8 @@ import HomeChrome
 @MainActor final class ArtifactFilterPanelView: NSView, NSTextFieldDelegate {
     var settings: () -> ArtifactFilterSettings = { .init() }
     var update: ([String], (inout ArtifactFilterSettings) -> Void) -> Void = { _, _ in }
+    var canToggle: () -> Bool = { false }
+    var toggleEnabled: () -> Void = {}
     private let enabled = NSButton(checkboxWithTitle: "Enable filters (N)", target: nil, action: nil)
     private let deband = NSPopUpButton()
     private let grain = NSPopUpButton()
@@ -49,6 +51,7 @@ import HomeChrome
         // The shared slot capsule overlays the top of its page. Keep the first control below it.
         stack.edgeInsets = NSEdgeInsets(top: 56, left: 16, bottom: 16, right: 16)
         enabled.target = self; enabled.action = #selector(toggle)
+        enabled.toolTip = "Toggle filters for this file. Shift-click saves the current state as default."
         stack.addArrangedSubview(enabled)
         let presets = NSStackView(views: [
             NSButton(title: "Mild cleanup", target: self, action: #selector(mildCleanup)),
@@ -96,7 +99,7 @@ import HomeChrome
         addSlider("Grain in initially smooth areas", "artifact-grain-base", 1, { $0.grainBase }, { $0.grainBase = $1 }, stack)
         addSlider("Grain structure protection", "artifact-grain-adaptation", 1, { $0.grainAdaptation }, { $0.grainAdaptation = $1 }, stack)
         addSlider("Output dither", "artifact-dither", 1, { $0.dither }, { $0.dither = $1 }, stack)
-        stack.addArrangedSubview(label("These filters also apply while scrubbing. HDR bypasses them. Changes are saved to Settings."))
+        stack.addArrangedSubview(label("These filters also apply while scrubbing. HDR bypasses them. Filter parameters are shared across files."))
         let doc = FlippedView(); doc.translatesAutoresizingMaskIntoConstraints = false
         stack.translatesAutoresizingMaskIntoConstraints = false; doc.addSubview(stack)
         let scroll = NSScrollView(); scroll.drawsBackground = false; scroll.hasVerticalScroller = true
@@ -138,7 +141,7 @@ import HomeChrome
     func refresh() {
         guard built else { return }
         let s = settings()
-        enabled.state = s.enabled ? .on : .off
+        refreshEnabled()
         deband.selectItem(at: ArtifactFilterSettings.Deband.allCases.firstIndex(of: s.deband)!)
         grain.selectItem(at: ArtifactFilterSettings.Grain.allCases.firstIndex(of: s.grain)!)
         note.stringValue = Self.notes[deband.indexOfSelectedItem]
@@ -146,6 +149,12 @@ import HomeChrome
         for (control, value, read) in sliders {
             control.doubleValue = read(s); value.stringValue = String(format: "%.4g", read(s))
         }
+    }
+
+    func refreshEnabled() {
+        guard built else { return }
+        enabled.isEnabled = canToggle()
+        enabled.state = settings().enabled ? .on : .off
     }
 
     func refreshStrength(_ strength: Double) {
@@ -180,7 +189,7 @@ import HomeChrome
     private func cleanup(strong: Bool) {
         update(ArtifactFilterSettings.cleanupKeys) { $0.applyCleanup(strong: strong) }; refresh()
     }
-    @objc private func toggle() { update(["artifact-enabled"]) { $0.enabled.toggle() }; refresh() }
+    @objc private func toggle() { toggleEnabled(); refreshEnabled() }
     @objc private func pickDeband() { update(["artifact-deband"]) { $0.deband = ArtifactFilterSettings.Deband.allCases[deband.indexOfSelectedItem] }; refresh() }
     @objc private func pickGrain() { update(["artifact-grain"]) { $0.grain = ArtifactFilterSettings.Grain.allCases[grain.indexOfSelectedItem] }; refresh() }
     @objc private func startingSettings() {

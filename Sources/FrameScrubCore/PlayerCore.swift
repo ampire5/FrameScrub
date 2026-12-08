@@ -61,6 +61,9 @@ public final class PlayerCore {
     /// `EndBump.wheelPause`): a step against the first / last frame bumps again. Set by the app before `perform` / `scrub`.
     public var inputIsFresh = true
     public private(set) var config: Config
+    private var artifactFiltersDefaultEnabled: Bool
+    private var artifactFiltersOverride: Bool?
+    private var artifactFiltersRevision = 0
     /// Pixel size of the screen the window is on, for `save-scale=fit` / `export-scale=fit`.
     public var screenPixelSize: CGSize? {
         didSet { if oldValue != screenPixelSize { rebuildExporter() } }
@@ -267,6 +270,7 @@ public final class PlayerCore {
                     try ByteSources.open($0, headers: StashOpenPolicy.headers(for: $0, config: $1))
                 }) {
         self.config = config
+        artifactFiltersDefaultEnabled = config.artifactFilters.enabled
         self.byteSource = byteSource
         self.now = now
         self.enableAudio = enableAudio
@@ -409,6 +413,8 @@ public final class PlayerCore {
         isResolvedPage = prepared.isResolvedPage
         isWebStream = prepared.isWebStream
         webResumeKey = prepared.webResumeKey
+        artifactFiltersOverride = artifactFilterResumeKey.flatMap { resumeStore?.entry(forKey: $0)?.artifactFiltersEnabled }
+        config.artifactFilters.enabled = artifactFiltersOverride ?? artifactFiltersDefaultEnabled
         resolvedWebTitle = prepared.resolvedWebTitle
         selectedWebFormat = prepared.selectedWebFormat
         externalAudioCache = prepared.externalAudioCache
@@ -544,6 +550,8 @@ public final class PlayerCore {
         readCache?.close()
         readCache = nil
         url = nil
+        artifactFiltersOverride = nil
+        config.artifactFilters.enabled = artifactFiltersDefaultEnabled
         sceneInfo = nil
         frameFolder = nil
         info = nil
@@ -585,6 +593,7 @@ public final class PlayerCore {
         let cacheChanged = newConfig.cacheSizeMiB != config.cacheSizeMiB
         let syncChanged = newConfig.videoSync != config.videoSync
         config = newConfig
+        applyArtifactFilters(newConfig.artifactFilters)
         if syncChanged { resetDisplayPlayback() }
         applyScrubAudioSettings()
         filler?.preferHardware = newConfig.hwdec.prefersHardware
@@ -596,7 +605,43 @@ public final class PlayerCore {
     }
 
     public func applyArtifactFilters(_ filters: ArtifactFilterSettings) {
+        artifactFiltersDefaultEnabled = filters.enabled
         config.artifactFilters = filters
+        config.artifactFilters.enabled = artifactFiltersOverride ?? artifactFiltersDefaultEnabled
+    }
+
+    public func toggleArtifactFilters() -> Bool? {
+        guard url != nil else { return nil }
+        let enabled = !config.artifactFilters.enabled
+        setArtifactFiltersOverride(enabled)
+        return enabled
+    }
+
+    /// Promote the current switch without altering the picture. A later toggle or open owns any newer state.
+    @discardableResult
+    public func saveArtifactFiltersAsDefault(in preferences: PreferencesStore) async throws -> Bool? {
+        guard url != nil else { return nil }
+        let enabled = config.artifactFilters.enabled
+        let openedSession = session
+        let revision = artifactFiltersRevision
+        try await preferences.updatePersisted(["artifact-enabled"]) { $0.artifactFilters.enabled = enabled }
+        if session == openedSession, artifactFiltersRevision == revision, preferences.config.artifactFilters.enabled == enabled {
+            artifactFiltersDefaultEnabled = enabled
+            setArtifactFiltersOverride(nil)
+        }
+        return enabled
+    }
+
+    private func setArtifactFiltersOverride(_ enabled: Bool?) {
+        artifactFiltersRevision += 1
+        artifactFiltersOverride = enabled
+        config.artifactFilters.enabled = enabled ?? artifactFiltersDefaultEnabled
+        if let key = artifactFilterResumeKey { resumeStore?.setArtifactFiltersEnabled(enabled, forKey: key) }
+    }
+
+    private var artifactFilterResumeKey: String? {
+        guard let url, isWebStream || readCache != nil else { return nil }
+        return resumeKey(for: url)
     }
 
     private func rebuildExporter() {
@@ -1190,7 +1235,7 @@ public final class PlayerCore {
         case .toggleSegmentLock: toggleSegmentLock()
         case .scrub, .cycleFullscreen, .setFullscreen, .cycleOntop, .stats, .quit, .ignore,
              .zoom, .zoomReset, .vrAuto, .vr180, .vr360, .vrOrdinary, .vrNextEye, .vrStabilization, .vrLevelView, .vrTiltLeft, .vrTiltRight, .vrRaiseViewer, .vrLowerViewer,
-             .playlistPrev, .playlistNext, .togglePlaylist, .cyclePlaylistSort, .playlistFilter, .deleteFile, .closeFile, .showInFolder, .cycleABLoopMode, .toggleArtifactFilters, .toggleArtifactFilterPanel, .toggleUpscaler, .cycleUpscaler, .cycleMouseProfile, .toggleVibrance, .toggleAutoColor, .saveAutoColor, .saveVibrance, .resetColor, .toggleScrubAudio, .toggleScrubAudioPitch, .toggleSubjectFocus, .cycleSubjectFocus, .toggleSubjectFocusPanel, .cycleAspect, .windowScale, .windowFit,
+             .playlistPrev, .playlistNext, .togglePlaylist, .cyclePlaylistSort, .playlistFilter, .deleteFile, .closeFile, .showInFolder, .cycleABLoopMode, .toggleArtifactFilters, .saveArtifactFilters, .toggleArtifactFilterPanel, .toggleUpscaler, .cycleUpscaler, .cycleMouseProfile, .toggleVibrance, .toggleAutoColor, .saveAutoColor, .saveVibrance, .resetColor, .toggleScrubAudio, .toggleScrubAudioPitch, .toggleSubjectFocus, .cycleSubjectFocus, .toggleSubjectFocusPanel, .cycleAspect, .windowScale, .windowFit,
              .revealFrames, .goTo, .holdSpeed, .showKeys, .sceneStep, .sceneBackStep,
              .addAutoColorStrength, .addVibranceStrength, .addArtifactStrength, .scrubEdge, .pluginAction: break
         case .shuttleBack: shuttle(.back)
@@ -2414,7 +2459,8 @@ public final class PlayerCore {
                                          : marks.segments.map { [index.seconds(forFrame: $0.start), index.seconds(forFrame: $0.end)] }
                                          + (marks.open.map { [[index.seconds(forFrame: $0)]] } ?? []),
                                      duration: durationSeconds > 0 ? durationSeconds : nil,
-                                     color: existing?.color, vr: existing?.vr, lastViewedAt: lastViewedAt)
+                                     color: existing?.color, vr: existing?.vr,
+                                     artifactFiltersEnabled: existing?.artifactFiltersEnabled, lastViewedAt: lastViewedAt)
         // A shutdown following the termination flush must not enqueue the same state again merely
         // because ResumeEntry's default updated date is newer. Actual changes still get a fresh date.
         if let existing {

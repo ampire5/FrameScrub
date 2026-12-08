@@ -33,6 +33,17 @@ public final class PreferencesStore {
         try writeQueue.sync { try Self.persist(keys + pending, config: snapshot, to: url) }
     }
 
+    /// Saves an explicit default on the same writer as other preferences. Await before clearing a file override.
+    @MainActor func updatePersisted(_ keys: [String], _ change: (inout Config) -> Void) async throws {
+        let before = config
+        change(&config)
+        if config != before {
+            for observer in observers { observer(config) }
+        }
+        let allKeys = Array(Set(keys).union(takePendingKeys()))
+        try await persistOffMain(allKeys, config: config)
+    }
+
     /// Apply a continuous adjustment immediately and save its final value after the input settles.
     @MainActor public func updateCoalesced(_ keys: [String], onError: @escaping @MainActor (Error) -> Void,
                                           _ change: (inout Config) -> Void) {
@@ -59,17 +70,22 @@ public final class PreferencesStore {
     @MainActor public func flushCoalescedWrites() async {
         let onError = pendingError
         let keys = takePendingKeys()
-        let snapshot = config
-        let url = url
         writing = true
-        let result: Result<Void, Error> = await withCheckedContinuation { continuation in
+        defer {
+            writing = false
+            scheduleSave()
+        }
+        do { try await persistOffMain(keys, config: config) }
+        catch { onError?(error) }
+    }
+
+    @MainActor private func persistOffMain(_ keys: [String], config: Config) async throws {
+        let url = url
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             writeQueue.async {
-                continuation.resume(returning: Result { try Self.persist(keys, config: snapshot, to: url) })
+                continuation.resume(with: Result { try Self.persist(keys, config: config, to: url) })
             }
         }
-        writing = false
-        if case let .failure(error) = result { onError?(error) }
-        scheduleSave()
     }
 
     /// Reads framescrub.conf again (an edit made outside the app, `icon-mode`): the observers hear the new config

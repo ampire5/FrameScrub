@@ -22,14 +22,21 @@ import Testing
         }
     }
 
-    @Test func filtersHaveASingleKeyInBothLayouts() {
+    @Test func filterToggleAndDefaultSaveAreRemappableInBothLayouts() {
         for layout in [KeyLayout.classic, .leftHand] {
-            let command = InputMap(layout: layout).command(for: KeyChord(key: "n"))
+            var map = InputMap(layout: layout)
+            let command = map.command(for: KeyChord(key: "n"))
             #expect(command?.configText == "toggle-artifact-filters")
             #expect(command?.repeatsWhenHeld == false)
-            #expect(InputMap(layout: layout).command(for: KeyChord.parse("Alt+n")!)?.configText == "toggle-artifact-filter-panel")
+            let save = map.command(for: KeyChord.parse("N")!)
+            #expect(save?.configText == "save-artifact-filters")
+            #expect(save?.repeatsWhenHeld == false)
+            #expect(map.command(for: KeyChord.parse("Alt+n")!)?.configText == "toggle-artifact-filter-panel")
+            #expect(map.apply("Ctrl+n save-artifact-filters").isEmpty)
+            #expect(map.command(for: KeyChord.parse("Ctrl+n")!)?.configText == "save-artifact-filters")
         }
         #expect(Command.parse("toggle-artifact-filters")?.configText == "toggle-artifact-filters")
+        #expect(Command.parse("save-artifact-filters folder") == nil)
     }
 
     @Test func slotChordsAreMenuOwned() throws {
@@ -406,7 +413,7 @@ import Testing
         #expect(map.command(for: KeyChord(key: "h", modifiers: .shift)) == .cycleSubjectFocus)
         #expect(Command.parse("cycle-subject-focus") == .cycleSubjectFocus)
         #expect(map.command(for: KeyChord.parse("Alt+h")!) == .toggleSubjectFocusPanel)
-        #expect(map.bindings.count == 154)
+        #expect(map.bindings.count == 155)
         #expect(map.command(for: KeyChord.parse("Ctrl+j")!) == .shuttleBack)
         #expect(map.command(for: KeyChord.parse("Ctrl+k")!) == .shuttleStop)
         #expect(map.command(for: KeyChord.parse("Ctrl+l")!) == .shuttleForward)

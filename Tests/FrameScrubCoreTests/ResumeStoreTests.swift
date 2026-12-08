@@ -75,6 +75,30 @@ import Testing
         #expect(try JSONDecoder().decode(ResumeEntry.self, from: legacy).vr == nil)
     }
 
+    @Test func filterOverrideSurvivesIndependentSavesAndCanBeCleared() async throws {
+        let s = store()
+        let video = URL(fileURLWithPath: "/sample.mp4")
+        let key = try #require(ResumeStore.key(for: video, size: 10))
+        s.setArtifactFiltersEnabled(false, forKey: key)
+        s.save(ResumeEntry(position: 12, marks: [[1, 2]]), forKey: key)
+        s.setColor(["vibrance-on": "yes"], for: video, size: 10)
+        await s.flush()
+        let entry = try #require(durableEntries(at: s.url)[key])
+        #expect(entry.artifactFiltersEnabled == false)
+        #expect(entry.position == 12 && entry.marks == [[1, 2]])
+        #expect(entry.color == ["vibrance-on": "yes"])
+        #expect(s.entry(for: video, size: 11) == nil)
+
+        s.setArtifactFiltersEnabled(nil, forKey: key)
+        s.save(ResumeEntry(position: 13), forKey: key)
+        await s.flush()
+        let cleared = try #require(durableEntries(at: s.url)[key])
+        #expect(cleared.artifactFiltersEnabled == nil)
+        #expect(cleared.position == 13 && cleared.color == entry.color)
+        let legacy = Data(#"{"position":3,"updated":0}"#.utf8)
+        #expect(try JSONDecoder().decode(ResumeEntry.self, from: legacy).artifactFiltersEnabled == nil)
+    }
+
     @Test func aSaveKeepsWhatAnotherStoreWroteMeanwhile() throws {
         let player = store()
         let other = ResumeStore(url: player.url)

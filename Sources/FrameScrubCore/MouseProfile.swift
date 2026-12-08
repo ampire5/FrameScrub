@@ -20,7 +20,7 @@ public enum MouseProfile: String, CaseIterable, Sendable {
     public var fileName: String { "input-\(rawValue).conf" }
 
     /// The profile's own lines. Editing has none: the layout's buttons, marks and their edges under back and forward.
-    /// In Viewing (the default), Back shows the file's info and Forward toggles artifact filters.
+    /// In Viewing (the default), Back shows file info. Forward toggles filters, Shift+Forward saves their default.
     /// Forward + wheel adjusts the overall filter strength. The gesture, panel and middle buttons use the layout's bindings in both profiles.
     public var defaultConfig: String {
         switch self {
@@ -31,6 +31,7 @@ public enum MouseProfile: String, CaseIterable, Sendable {
             MBTN_BACK+WHEEL_UP ignore
             MBTN_BACK+WHEEL_DOWN ignore
             MBTN_FORWARD toggle-artifact-filters
+            Shift+MBTN_FORWARD save-artifact-filters
             MBTN_FORWARD_LONG ignore
             MBTN_FORWARD+WHEEL_UP add artifact-strength 0.05
             MBTN_FORWARD+WHEEL_DOWN add artifact-strength -0.05

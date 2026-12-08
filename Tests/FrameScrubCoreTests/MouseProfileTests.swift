@@ -35,6 +35,7 @@ import Testing
         #expect(command(viewing, "MBTN_MID") == .cycleFullscreen)
         #expect(command(viewing, "MBTN_BACK") == .stats)
         #expect(command(viewing, "MBTN_FORWARD") == .toggleArtifactFilters)
+        #expect(chord(viewing, "Shift+MBTN_FORWARD")?.configText == "save-artifact-filters")
         for gone in ["MBTN_BACK_LONG", "MBTN_FORWARD_LONG"] { #expect(command(viewing, gone) == nil, "\(gone)") }
         for gone in ["MBTN_BACK+WHEEL_UP", "MBTN_BACK+WHEEL_DOWN"] {
             #expect(chord(viewing, gone) == nil, "\(gone)")

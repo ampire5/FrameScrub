@@ -5,12 +5,20 @@ import FrameScrubSettings
 /// Menu target retained by the root item; no second settings store or polling.
 final class ArtifactFilterMenu: NSObject, NSMenuItemValidation {
     private let preferences: () -> PreferencesStore?
+    private let currentEnabled: () -> Bool?
+    private let toggleCurrent: () -> Void
     private let onError: (String) -> Void
-    private init(preferences: @escaping () -> PreferencesStore?, onError: @escaping (String) -> Void) {
-        self.preferences = preferences; self.onError = onError
+    private init(preferences: @escaping () -> PreferencesStore?, currentEnabled: @escaping () -> Bool?,
+                 toggleCurrent: @escaping () -> Void, onError: @escaping (String) -> Void) {
+        self.preferences = preferences
+        self.currentEnabled = currentEnabled
+        self.toggleCurrent = toggleCurrent
+        self.onError = onError
     }
-    static func make(preferences: @escaping () -> PreferencesStore?, onError: @escaping (String) -> Void) -> NSMenuItem {
-        let owner = ArtifactFilterMenu(preferences: preferences, onError: onError)
+    static func make(preferences: @escaping () -> PreferencesStore?, currentEnabled: @escaping () -> Bool?,
+                     toggleCurrent: @escaping () -> Void, onError: @escaping (String) -> Void) -> NSMenuItem {
+        let owner = ArtifactFilterMenu(preferences: preferences, currentEnabled: currentEnabled,
+                                       toggleCurrent: toggleCurrent, onError: onError)
         let root = NSMenuItem(title: "Experimental Filters (SDR)", action: nil, keyEquivalent: "")
         root.representedObject = owner
         let menu = NSMenu(title: root.title)
@@ -40,7 +48,7 @@ final class ArtifactFilterMenu: NSObject, NSMenuItemValidation {
         do { try preferences.update(keys) { edit(&$0.artifactFilters) } }
         catch { onError("Cannot save filter settings: \(error)") }
     }
-    @objc private func toggleEnabled() { update(["artifact-enabled"]) { $0.enabled.toggle() } }
+    @objc private func toggleEnabled() { toggleCurrent() }
     @objc private func toggleSplit() { update(["artifact-compare"]) { $0.comparison = $0.comparison == .split ? .processed : .split } }
     @objc private func toggleChanges() { update(["artifact-compare"]) { $0.comparison = $0.comparison == .changes ? .processed : .changes } }
     @objc private func setAntiring(_ sender: NSMenuItem) { update(["artifact-antiring"]) { $0.antiring = ArtifactFilterSettings.Antiring.allCases[sender.tag] } }
@@ -71,7 +79,10 @@ final class ArtifactFilterMenu: NSObject, NSMenuItemValidation {
         guard let preferences = preferences() else { return false }
         let s = preferences.config.artifactFilters
         switch item.action {
-        case #selector(toggleEnabled): item.state = s.enabled ? .on : .off
+        case #selector(toggleEnabled):
+            let enabled = currentEnabled()
+            item.state = enabled == true ? .on : .off
+            return enabled != nil
         case #selector(toggleSplit): item.state = s.comparison == .split ? .on : .off
         case #selector(toggleChanges): item.state = s.comparison == .changes ? .on : .off
         case #selector(setAntiring(_:)): item.state = s.antiring == ArtifactFilterSettings.Antiring.allCases[item.tag] ? .on : .off

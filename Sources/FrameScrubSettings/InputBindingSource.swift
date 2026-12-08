@@ -194,7 +194,7 @@ public final class InputBindingSource: KeyBindingSource, ObservableObject {
         "mark-snap", "mark-loop", "mark-delete", "mark-clear", "play-marks", "save-clip", "scrub-edge start",
         "scrub-edge end",
         "toggle-vibrance", "toggle-auto-color", "toggle-artifact-filters", "toggle-upscaler", "cycle-upscaler",
-        "cycle-aspect", "save-auto-color",
+        "cycle-aspect", "save-auto-color", "save-artifact-filters",
         "zoom-reset", "vr-auto", "vr-180", "vr-360", "vr-ordinary", "vr-next-eye", "vr-stabilization", "vr-level-view",
         "vr-tilt-left", "vr-tilt-right", "vr-shift-up", "vr-shift-down",
         "save-auto-color folder", "save-vibrance", "save-vibrance folder", "reset-color file", "reset-color folder",

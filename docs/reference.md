@@ -1097,12 +1097,13 @@ iterations (0.765 RGB8 codes, 16 pixels, one iteration), strength 1, with grain 
 
 ### Compact filter controls
 
-N and the Forward side button in the Viewing mouse profile toggle experimental filters.
+N and the Forward side button in the Viewing mouse profile toggle experimental filters and remember the
+state for the current file. Shift-N and Shift-Forward save the current on/off state as the default for
+files without their own setting. Shift-click the panel checkbox to save the same default.
 Hold Forward and turn the vertical wheel to change Overall effect by 5 percentage points per notch
-(`add artifact-strength ±0.05`). Option-N opens the Filters tab in the shared side slot. Both commands are remappable
-(`toggle-artifact-filters`, `toggle-artifact-filter-panel`). Existing
-left-hand B / Shift-B clip commands are unchanged. Auto activation remains deferred.
-The panel and Settings edit the same saved values. Sliders commit on release.
+(`add artifact-strength ±0.05`). Option-N opens the Filters tab in the shared side slot. The commands
+are remappable (`toggle-artifact-filters`, `save-artifact-filters`, `toggle-artifact-filter-panel`).
+The panel and Settings share the filter parameters. Sliders commit on release.
 
 Start with Adaptive Window, strength 0.5, threshold 9, radius 24, texture protection 1.
 It shrinks its neighbourhood near colour changes and protects local alternating detail.

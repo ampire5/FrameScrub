@@ -153,7 +153,7 @@ public enum Command: Equatable, Sendable {
     /// `show-in-folder`: Home's Folders on the video's folder, the video selected.
     case showInFolder
     case toggleUpscaler, cycleUpscaler
-    case toggleArtifactFilters, toggleArtifactFilterPanel
+    case toggleArtifactFilters, saveArtifactFilters, toggleArtifactFilterPanel
     /// The other mouse profile (`MouseProfile`).
     case cycleMouseProfile
     case toggleVibrance, toggleAutoColor
@@ -285,6 +285,7 @@ public enum Command: Equatable, Sendable {
         case .closeFile: return "close-file"
         case .showInFolder: return "show-in-folder"
         case .toggleArtifactFilters: return "toggle-artifact-filters"
+        case .saveArtifactFilters: return "save-artifact-filters"
         case .toggleArtifactFilterPanel: return "toggle-artifact-filter-panel"
         case .toggleUpscaler: return "toggle-upscaler"
         case .cycleMouseProfile: return "cycle-mouse-profile"
@@ -409,6 +410,7 @@ public enum Command: Equatable, Sendable {
         case ("close-file", nil): return .closeFile
         case ("show-in-folder", nil): return .showInFolder
         case ("toggle-artifact-filters", nil): return .toggleArtifactFilters
+        case ("save-artifact-filters", nil): return .saveArtifactFilters
         case ("toggle-artifact-filter-panel", nil): return .toggleArtifactFilterPanel
         case ("toggle-upscaler", nil): return .toggleUpscaler
         case ("cycle-mouse-profile", nil): return .cycleMouseProfile
@@ -582,6 +584,7 @@ public struct InputMap: Equatable {
     ENTER show-in-folder
     Meta+UP show-in-folder
     n toggle-artifact-filters
+    N save-artifact-filters
     Alt+n toggle-artifact-filter-panel
     u toggle-upscaler
     U cycle-upscaler
@@ -678,6 +681,7 @@ public struct InputMap: Equatable {
     Ctrl+- add vibrance -0.05
     Ctrl+= add vibrance 0.05
     n toggle-artifact-filters
+    N save-artifact-filters
     Alt+n toggle-artifact-filter-panel
     u toggle-upscaler
     U cycle-upscaler

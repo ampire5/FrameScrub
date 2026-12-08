@@ -32,7 +32,7 @@ extension SettingsPanel {
                         description: "0–1, default 0.5. Higher may smooth fine texture; this is a noise filter, not a dedicated deblocker."),
             ]),
             SettingsSection("Experimental Filter Lab (SDR)", rows: [
-                .toggle("artifact-enabled", "Enable experimental filters", symbol: "camera.filters", description: "Default enabled, all modes off. A/B bypass keeps your selected scaler and sharpening. N toggles filters; Option-N opens the compact slot panel. View menu also offers A/B."),
+                .toggle("artifact-enabled", "Enable experimental filters by default", symbol: "camera.filters", description: "N toggles filters for the current video. Shift-N saves its on/off state as the default. Option-N opens the filter panel."),
                 .choice("artifact-compare", "Comparison", [(word: "processed", title: "Processed"), (word: "bypass", title: "Bypass filters"), (word: "split", title: "Original left / filtered right"), (word: "changes", title: "Changed pixels (red)")], description: "Default Processed. Split/changes also render an unfiltered upscale for comparison."),
                 .choice("artifact-antiring", "Edge cleanup", [(word: "off", title: "Off"), (word: "luma", title: "Local luma limit"), (word: "edge", title: "Coherent edges"), (word: "directional", title: "Directional constrained cleanup")], description: "Default off. Luma/edge limits require MetalFX. Directional cleanup works with any scaler; spatial only."),
                 .number("artifact-antiring-strength", "Anti-ringing strength", step: 0.1, description: "0–1, default 1."),

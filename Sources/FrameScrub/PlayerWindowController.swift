@@ -1505,6 +1505,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if seekBar.keepsControlsForVoiceOver { revealSeekBar(linger: false) }
         else { refreshRestingPlaybackControls() }
         slots.isEnabled = true
+        artifactFilterPanel?.refreshEnabled()
         home.isParked = true
         homeSource?.stopImages()
         if let window, let outerFrame {
@@ -1964,6 +1965,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func colorFileChanged() {
         colorMemory.open(core.isWebStream ? nil : core.url, size: core.readCache?.fileSize)
         core.apply(effectiveConfig())
+        artifactFilterPanel?.refreshEnabled()
         SettingsPanel.refreshFolderOverrides()
     }
 
@@ -1999,16 +2001,20 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         seekBar.setMiniFilmSize(width: global.navigationFilmstripWidth, height: global.navigationFilmstripHeight)
         previous.navigationFilmstripWidth = global.navigationFilmstripWidth
         previous.navigationFilmstripHeight = global.navigationFilmstripHeight
-        if previous.artifactFilters.strength != global.artifactFilters.strength {
-            previous.artifactFilters.strength = global.artifactFilters.strength
-            if previous == global {
+        let previousFilters = previous.artifactFilters
+        previous.artifactFilters.enabled = global.artifactFilters.enabled
+        previous.artifactFilters.strength = global.artifactFilters.strength
+        if previous == global {
+            if previousFilters != global.artifactFilters {
                 core.applyArtifactFilters(global.artifactFilters)
-                videoView.artifactSettings = global.artifactFilters
-                artifactFilterPanel?.refreshStrength(global.artifactFilters.strength)
-                return
+                refreshArtifactFilterSwitch()
             }
+            if previousFilters.strength != global.artifactFilters.strength {
+                artifactFilterPanel?.refreshStrength(global.artifactFilters.strength)
+            }
+            return
         }
-        if previous != global { applyEffectiveConfig() }
+        applyEffectiveConfig()
     }
 
     /// Settings or the file's colour changed: bring the running player and the views in line with the effective config.
@@ -2043,7 +2049,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         updatePrecisionWheel()   // wheel-precision may have changed
         videoView.scaleMode = config.scaleMode
         videoView.sharpen = config.sharpen
-        videoView.artifactSettings = config.artifactFilters
+        videoView.artifactSettings = core.config.artifactFilters
         artifactFilterPanel?.refresh()
         refreshLowLatency()
         if !config.autoColor, autoColorFrame != nil || autoColorSeconds != nil { resetAutoColor() }
@@ -2784,7 +2790,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// A menu item's command (its key equivalent counts as the keyboard).
     func runCommand(_ command: Command) {
         if command == .deleteFile, showsHome { trashFileViewSelection(); return }
-        runInput(command, from: menuSource)
+        let effective = command == .toggleArtifactFilters && NSEvent.modifierFlags.contains(.shift)
+            ? .saveArtifactFilters : command
+        runInput(effective, from: menuSource)
     }
 
     private var focusedFileView: HomeBrowserView? {
@@ -3307,9 +3315,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         case .cycleMouseProfile:
             switchMouseProfile()
         case .toggleArtifactFilters:
-            do { try preferences.update(["artifact-enabled"]) { $0.artifactFilters.enabled.toggle() } }
-            catch { showMessage("Cannot save settings: \(error)", duration: 4) }
-            showMessage(preferences.config.artifactFilters.summary)
+            guard let enabled = core.toggleArtifactFilters() else {
+                haptics.play(.error)
+                showMessage("No video open")
+                return
+            }
+            refreshArtifactFilterSwitch()
+            showMessage("Filters: \(enabled ? "on" : "off") · file")
+        case .saveArtifactFilters:
+            saveArtifactFilters()
         case .toggleArtifactFilterPanel:
             slots.toggleArtifactFilterPanel()
         case .toggleUpscaler:
@@ -3403,7 +3417,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Adjusts the shared artifact-filter preference on its 0.05 grid.
     private func addArtifactStrength(_ delta: Double) {
-        let settings = preferences.config.artifactFilters
+        let settings = core.config.artifactFilters
         let (value, event) = AdjustStep.apply(settings.strength, by: delta, step: 0.05, range: 0...1,
                                               detents: [0.25, 0.5, 0.75])
         preferences.updateCoalesced(["artifact-strength"], onError: { [weak self] error in
@@ -3412,6 +3426,32 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         haptics.play(event)
         let bypassed = !settings.enabled || settings.comparison == .bypass
         showMessage("Filter strength \(Int((value * 100).rounded()))%" + (bypassed ? " (bypassed)" : ""))
+    }
+
+    var artifactFiltersEnabled: Bool? {
+        guard core.url != nil, !showsHome else { return nil }
+        return core.config.artifactFilters.enabled
+    }
+
+    private func refreshArtifactFilterSwitch() {
+        videoView.artifactSettings = core.config.artifactFilters
+        artifactFilterPanel?.refreshEnabled()
+    }
+
+    private func saveArtifactFilters() {
+        guard artifactFiltersEnabled != nil else {
+            haptics.play(.error)
+            showMessage("No video open")
+            return
+        }
+        Task { [weak self, core, preferences] in
+            do {
+                guard let enabled = try await core.saveArtifactFiltersAsDefault(in: preferences) else { return }
+                self?.showMessage("Filters: \(enabled ? "on" : "off") saved as default")
+            } catch {
+                self?.showMessage("Cannot save filter default: \(error)", duration: 4)
+            }
+        }
     }
 
     /// Commands that move the position or change the file: they end a scene search that is still waiting.
@@ -5416,7 +5456,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         slots = SlotsController(container: container, above: failureView, config: globalConfig, playlistView: playlistPanel)
         slots.makeArtifactFilterPanel = { [weak self] in
             let panel = ArtifactFilterPanelView()
-            panel.settings = { [weak self] in self?.preferences.config.artifactFilters ?? .init() }
+            panel.settings = { [weak self] in self?.core.config.artifactFilters ?? .init() }
+            panel.canToggle = { [weak self] in self?.artifactFiltersEnabled != nil }
+            panel.toggleEnabled = { [weak self] in self?.runCommand(.toggleArtifactFilters) }
             panel.update = { [weak self] keys, edit in
                 guard let self else { return }
                 do { try preferences.update(keys) { edit(&$0.artifactFilters) } }
