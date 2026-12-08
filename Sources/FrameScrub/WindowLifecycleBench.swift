@@ -9,6 +9,7 @@ final class WindowLifecycleBench: Sendable {
         case home, launch, picture, open, close, hover, cursor
         case infoPanel = "info-panel"
         case sequentialScrub = "sequential-scrub"
+        case precisionScroll = "precision-scroll"
     }
     let mode: Mode
     let directory: URL

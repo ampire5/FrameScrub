@@ -4,19 +4,30 @@ import Testing
 struct SequentialScrubTests {
     private let ready: (Int) -> Bool = { _ in true }
 
+    @Test func overflowingPresentationCapacityReturnsAllPendingTravel() {
+        var scrub = SequentialScrub()
+        #expect(scrub.offer(1, limit: 3) == nil)
+        #expect(scrub.beginStep(nextFrameReady: ready) == .present(1))
+        #expect(scrub.offer(2, limit: 3) == nil)
+        #expect(scrub.offer(2, limit: 3) == 4)
+        #expect(scrub.beginStep(nextFrameReady: ready) == nil)
+        #expect(scrub.offer(-1, limit: 3) == nil)
+        #expect(scrub.beginStep(nextFrameReady: ready) == .present(-1))
+    }
+
     @Test func aCacheGapUsesTheRemainingDistanceWithoutWaitingForPresentation() {
         var scrub = SequentialScrub()
-        scrub.offer(9, limit: 3)
-        #expect(scrub.beginStep(nextFrameReady: { _ in true }, uncappedDistance: 9) == .present(1))
+        #expect(scrub.offer(3, limit: 3) == nil)
+        #expect(scrub.beginStep(nextFrameReady: ready) == .present(1))
         scrub.finishStep()
         #expect(scrub.beginStep(nextFrameReady: { _ in false }) == .jump(2))
-        scrub.offer(-9, limit: 3)
-        #expect(scrub.beginStep(nextFrameReady: { _ in false }, uncappedDistance: -9) == .jump(-9))
+        #expect(scrub.offer(-2, limit: 3) == nil)
+        #expect(scrub.beginStep(nextFrameReady: { _ in false }) == .jump(-2))
     }
 
     @Test func aLargeStepAdvancesOneFramePerPresentation() {
         var scrub = SequentialScrub()
-        scrub.offer(9, limit: 3)
+        #expect(scrub.offer(3, limit: 3) == nil)
         #expect(scrub.beginStep(nextFrameReady: ready) == .present(1))
         #expect(scrub.beginStep(nextFrameReady: ready) == nil)
         scrub.finishStep()
@@ -29,9 +40,9 @@ struct SequentialScrubTests {
 
     @Test func reversalDropsUnshownForwardTravel() {
         var scrub = SequentialScrub()
-        scrub.offer(3, limit: 3)
+        #expect(scrub.offer(3, limit: 3) == nil)
         #expect(scrub.beginStep(nextFrameReady: ready) == .present(1))
-        scrub.offer(-1, limit: 3)
+        #expect(scrub.offer(-1, limit: 3) == nil)
         #expect(scrub.beginStep(nextFrameReady: ready) == nil)
         scrub.finishStep()
         #expect(scrub.beginStep(nextFrameReady: ready) == .present(-1))
@@ -39,18 +50,11 @@ struct SequentialScrubTests {
         #expect(scrub.beginStep(nextFrameReady: ready) == nil)
     }
 
-    @Test func repeatedInputWhileWaitingCannotGrowTheBacklog() {
+    @Test func veryLargeInputJumpsWithoutOverflowing() {
         var scrub = SequentialScrub()
-        scrub.offer(1, limit: 2)
-        #expect(scrub.beginStep(nextFrameReady: ready) == .present(1))
-        scrub.offer(Int.max, limit: 2)
-        scrub.offer(Int.max, limit: 2)
-        #expect(scrub.beginStep(nextFrameReady: ready) == nil)
-        scrub.finishStep()
-        #expect(scrub.beginStep(nextFrameReady: ready) == .present(1))
-        scrub.finishStep()
-        #expect(scrub.beginStep(nextFrameReady: ready) == .present(1))
-        scrub.finishStep()
-        #expect(scrub.beginStep(nextFrameReady: ready) == nil)
+        #expect(scrub.offer(1, limit: 2) == nil)
+        #expect(scrub.offer(Int.max, limit: 2) == Int.max)
+        #expect(scrub.offer(-1, limit: 2) == nil)
+        #expect(scrub.offer(Int.min, limit: 2) == Int.min)
     }
 }

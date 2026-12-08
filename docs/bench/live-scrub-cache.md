@@ -85,9 +85,9 @@ done
 ## Sequential device scrub
 
 2026-12-08 · Apple M4 Max, macOS 27.2.1 · arm64 debug · 60 Hz. The standalone player received
-a six-frame input burst while paused on frame 20. The three-slot cap admitted frames 21–23, and Metal
-confirmed all three presentations in 94.2 ms from input. An immediate reversal during the next burst
-presented 24 then 23. After the cache was cleared, a cold eight-frame input jumped from 580 to 588.
+a three-frame input burst while paused on frame 20. Metal confirmed frames 21–23 in 134.5 ms from input.
+An immediate reversal during the next burst presented 24 then 23. After the cache was cleared, a cold
+two-frame input jumped from 580 to 582.
 The cap bounds pending distance to 50 ms at the nominal refresh rate. Actual drain time includes
 render and display callback latency.
 
@@ -97,6 +97,26 @@ cp Tests/Fixtures/h264_cfr_gop250.mp4 "$bench_dir/fixture.mp4"
 FRAMESCRUB_CONFIG_DIR="$bench_dir" .build/debug/FrameScrub \
   --bench-window-lifecycle sequential-scrub "$bench_dir" "$bench_dir/fixture.mp4"
 ```
+
+### Precision Scroll above display capacity
+
+2026-12-08 · Apple M4 Max, macOS 27.2.1 · arm64 debug · 60 Hz. The standalone player replayed
+two seconds of vertical wheel events through `GestureRouter` on the same warm 30 fps fixture.
+Precision Scroll used six events per notch, 100 ms of video per notch, and acceleration off. All
+inputs had a ready adjacent picture in the cache.
+
+| Events/s | Frame-by-frame | Requested frames | Moved before | Moved after | Adjacent presentations before / after |
+|---:|:---|---:|---:|---:|---:|
+| 120 | Off | 120 | 120 | 120 | — |
+| 120 | On | 120 | 23 | 120 | 21 / 20 |
+| 36 | On | 36 | 36 | 36 | 36 / 36 |
+
+At 120 events/s, `sample` found the main thread waiting for AppKit events in `mach_msg2_trap`
+in 324 of 373 samples before and 427 of 489 samples after. The distance was being dropped by
+the pending-frame limit while waiting for presentation. The limit still bounds outstanding work,
+and overflow now uses a regular scrub jump for the full outstanding distance.
+
+For this trace, run the command above with `--bench-window-lifecycle precision-scroll`.
 
 ## HLS VOD
 

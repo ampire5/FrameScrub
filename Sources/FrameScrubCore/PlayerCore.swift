@@ -1578,7 +1578,7 @@ public final class PlayerCore {
         let direction = frames > 0 ? 1 : -1
         let from = position
         defer { noteEnd(moved: position != from, direction: direction) }
-        var n = min(max(position + frames, 0), index.frameCount - 1)
+        var n = position + min(max(frames, -position), index.frameCount - 1 - position)
         if skippingUndecodable {
             while cache.isUndecodable(n), n + direction >= 0, n + direction < index.frameCount { n += direction }
         } else {

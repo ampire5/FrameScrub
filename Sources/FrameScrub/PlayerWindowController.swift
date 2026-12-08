@@ -3938,9 +3938,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             // Keep at most 50 ms of nominal display slots beyond the picture already in flight.
             let refreshRate = window?.screen?.maximumFramesPerSecond ?? 60
             let slots = max(1, refreshRate / 20)
-            sequentialScrub.offer(frames, limit: slots)
-            sequentialScrubInput = (source, ticks, fresh || sequentialScrubInput?.fresh == true)
-            advanceSequentialScrub(uncappedDistance: frames)
+            let freshInput = fresh || sequentialScrubInput?.fresh == true
+            if let jump = sequentialScrub.offer(frames, limit: slots) {
+                cancelSequentialScrub()
+                applyDeviceScrub(jump, ticks: ticks, from: source, fresh: freshInput)
+                return
+            }
+            sequentialScrubInput = (source, ticks, freshInput)
+            advanceSequentialScrub()
         } else {
             cancelSequentialScrub()
             applyDeviceScrub(frames, ticks: ticks, from: source, fresh: fresh)
@@ -3957,12 +3962,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         recordNavigation(from: origin)
     }
 
-    private func advanceSequentialScrub(uncappedDistance: Int? = nil) {
+    private func advanceSequentialScrub() {
         guard videoView.awaitingScrubFrame == nil, let input = sequentialScrubInput else { return }
         let position = core.position
         let cache = core.cache
-        guard let step = sequentialScrub.beginStep(nextFrameReady: { cache.hasReadyFrame(position + $0) },
-                                                  uncappedDistance: uncappedDistance) else {
+        guard let step = sequentialScrub.beginStep(nextFrameReady: { cache.hasReadyFrame(position + $0) }) else {
             sequentialScrubInput = nil
             return
         }
@@ -8595,6 +8599,7 @@ extension PlayerWindowController {
             case .open, .close: await benchOpenRequests(bench)
             case .hover: await benchHover(bench)
             case .sequentialScrub: await benchSequentialScrub(bench.urls[0])
+            case .precisionScroll: await benchPrecisionScroll(bench.urls[0])
             case .cursor:
                 if let failure = await benchViewingCursor(bench.urls[0]) { WindowLifecycleBench.fail(failure) }
             }
@@ -8645,7 +8650,7 @@ extension PlayerWindowController {
         var frames: [Int] = []
         onBenchSequentialScrubPresented = { frames.append($0) }
         let started = CACurrentMediaTime()
-        perform([.scrubFrames(2 * slots, ticks: false)], from: .menu, fresh: true)
+        perform([.scrubFrames(slots, ticks: false)], from: .menu, fresh: true)
         guard await benchWait({ videoView.awaitingScrubFrame == nil }), frames == Array(21...(20 + slots)) else {
             WindowLifecycleBench.fail("forward burst presented \(frames), expected \(slots) consecutive frames")
         }
@@ -8655,7 +8660,7 @@ extension PlayerWindowController {
             WindowLifecycleBench.fail("the first reversal frame did not warm up")
         }
         frames.removeAll()
-        perform([.scrubFrames(2 * slots, ticks: false)], from: .menu, fresh: true)
+        perform([.scrubFrames(slots, ticks: false)], from: .menu, fresh: true)
         perform([.scrubFrames(-1, ticks: false)], from: .menu, fresh: false)
         guard await benchWait({ videoView.awaitingScrubFrame == nil }), frames == [origin + 1, origin] else {
             WindowLifecycleBench.fail("direction change presented \(frames)")
@@ -8664,13 +8669,76 @@ extension PlayerWindowController {
         core.cache.removeAll()
         guard !core.cache.hasReadyFrame(coldOrigin + 1) else { WindowLifecycleBench.fail("cold range is already cached") }
         core.seek(toFrame: coldOrigin)
-        perform([.scrubFrames(8, ticks: false)], from: .menu, fresh: true)
-        guard core.position == coldOrigin + 8, videoView.awaitingScrubFrame == nil else {
+        let coldStep = min(2, slots)
+        perform([.scrubFrames(coldStep, ticks: false)], from: .menu, fresh: true)
+        guard core.position == coldOrigin + coldStep, videoView.awaitingScrubFrame == nil else {
             WindowLifecycleBench.fail("a cache miss did not jump by the full input distance")
         }
         print(String(format: "sequential-scrub: %d consecutive presentations in %.1f ms. Reversal %d → %d. Cold jump %d → %d.",
                      slots, elapsed, origin + 1, origin, coldOrigin, core.position))
         onBenchSequentialScrubPresented = nil
+    }
+
+    private func benchPrecisionScroll(_ url: URL) async {
+        await benchOpenPicture(url)
+        window?.makeKeyAndOrderFront(nil)
+        window?.orderFrontRegardless()
+        NSApp.activate()
+        guard await benchWait({ core.index?.isExact == true && window?.occlusionState.contains(.visible) == true }),
+              let info = core.info, core.frameCount > 265 else {
+            let visible = window?.occlusionState.contains(.visible) == true
+            WindowLifecycleBench.fail("Precision Scroll setup: visible=\(visible), index=\(core.indexStatus), frames=\(core.frameCount)")
+        }
+        let origin = 20
+        for frame in origin...265 where !core.cache.hasReadyFrame(frame) {
+            core.seek(toFrame: frame)
+            guard await benchWait({ core.cache.hasReadyFrame(frame) }) else {
+                WindowLifecycleBench.fail("could not warm frame \(frame)")
+            }
+        }
+
+        var config = core.config
+        config.scrub.accelerate = false
+        config.scrub.precisionMode = .fps
+        config.scrub.precisionMsPerNotch = 100
+        let router = GestureRouter(inputMap: inputMap, scrubSettings: config.scrub)
+        router.scrubber.videoFPS = info.frameRate
+        router.wheelEventsPerNotch = GestureRouter.precisionEventsPerNotch
+        let clock = ContinuousClock()
+        var lostDistance = false
+        for (rate, sequential) in [(120, false), (120, true), (36, true)] {
+            router.resetScroll()
+            config.scrub.sequential = sequential
+            core.apply(config)
+            core.seek(toFrame: origin)
+            guard await benchWait({ core.displayedFrame == origin }) else { WindowLifecycleBench.fail("could not reset origin") }
+            let start = clock.now
+            var input = 0, cold = 0, presented = 0
+            onBenchSequentialScrubPresented = { _ in presented += 1 }
+            print("precision-scroll: start \(rate) events/s sequential=\(sequential)")
+            fflush(nil)
+            for event in 0..<(2 * rate) {
+                try? await clock.sleep(until: start + .seconds(Double(event) / Double(rate)))
+                let sample = ScrollSample(deltaX: 0, deltaY: -1, precise: false, momentum: false,
+                                          began: event == 0, time: Double(event) / Double(rate),
+                                          modifiers: [], rightButton: false)
+                let actions = router.route(sample)
+                for case let .scrubFrames(frames, _) in actions {
+                    input += frames
+                    if !core.cache.hasReadyFrame(core.position + frames.signum()) { cold += 1 }
+                }
+                perform(actions, from: .mouse, fresh: event == 0)
+            }
+            guard await benchWait({ videoView.awaitingScrubFrame == nil && core.displayedFrame == core.position }) else {
+                WindowLifecycleBench.fail("Precision Scroll did not settle")
+            }
+            let moved = core.position - origin
+            print("precision-scroll: requested=\(input) moved=\(moved) cold=\(cold) sequentialPresentations=\(presented)")
+            fflush(nil)
+            lostDistance = lostDistance || moved != input
+        }
+        onBenchSequentialScrubPresented = nil
+        if lostDistance { WindowLifecycleBench.fail("Precision Scroll lost input distance") }
     }
 
     private func benchViewingCursor(_ url: URL) async -> String? {

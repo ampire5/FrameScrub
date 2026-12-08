@@ -27,7 +27,7 @@ extension SettingsPanel {
                                     description: "30–2000, default 240."),
                         ]),
                 .toggle("scrub-sequential", "Prefer frame-by-frame scrubbing", symbol: "film",
-                        description: "Show ready frames in order and skip ahead across cache gaps. Default off."),
+                        description: "Show ready frames in order and skip ahead when the cache or display falls behind. Default off."),
                 .number("scrub-fast-multiplier", "Fast scrub", unit: "×", step: 1, symbol: "forward",
                         description: "How many times faster the fast scrub binding goes. 1–100, default 10."),
                 .toggle("scrub-invert", "Invert scrub direction", symbol: "arrow.left.arrow.right",

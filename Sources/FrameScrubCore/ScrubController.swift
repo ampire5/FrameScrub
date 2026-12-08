@@ -53,20 +53,26 @@ public struct SequentialScrub {
 
     public init() {}
 
-    public mutating func offer(_ frames: Int, limit: Int) {
-        guard frames != 0, limit > 0 else { return }
+    /// Returns the whole outstanding distance for an immediate jump when presentation falls behind.
+    public mutating func offer(_ frames: Int, limit: Int) -> Int? {
+        guard frames != 0, limit > 0 else { return nil }
         if pending.signum() != frames.signum() { pending = 0 }
         let (total, overflow) = pending.addingReportingOverflow(frames)
-        pending = overflow ? frames.signum() * limit : min(max(total, -limit), limit)
+        let distance = overflow ? (frames > 0 ? Int.max : Int.min) : total
+        guard (-limit...limit).contains(distance) else {
+            self = SequentialScrub()
+            return distance
+        }
+        pending = distance
+        return nil
     }
 
-    /// A cache miss at the start of a burst can use the full input distance. During a burst only the
-    /// bounded pending distance remains.
-    public mutating func beginStep(nextFrameReady: (Int) -> Bool, uncappedDistance: Int? = nil) -> Step? {
+    /// Jumps by the pending distance on a cache miss.
+    public mutating func beginStep(nextFrameReady: (Int) -> Bool) -> Step? {
         guard !waitingForPresentation, pending != 0 else { return nil }
         let direction = pending.signum()
         guard nextFrameReady(direction) else {
-            let distance = uncappedDistance ?? pending
+            let distance = pending
             pending = 0
             return .jump(distance)
         }
