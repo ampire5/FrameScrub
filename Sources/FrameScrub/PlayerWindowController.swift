@@ -21,6 +21,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// the page that claimed it first. Dropped when the page goes away.
     private var pluginActions: [(page: Int, actions: [PluginAction])] = []
     private let gestures: GestureRouter
+    private var sequentialScrub = SequentialScrub()
+    private var sequentialScrubInput: (source: MouseHaptics.Source, ticks: Bool, fresh: Bool)?
+#if DEBUG
+    private var onBenchSequentialScrubPresented: ((Int) -> Void)?
+#endif
     private let mouseMotionInput = MouseMotionInput()
     private let mouseMotionScrubber = ScrubController()
     private var mouseScrubRequested = false
@@ -882,6 +887,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Whatever opened or was shown next replaces a file still being read: its answer is dropped and its reads stop.
     private func abandonOpening() {
+        cancelSequentialScrub()
         closeClipSheet()
         suspendMouseScrub()
         fileOpens += 1
@@ -1922,6 +1928,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Leaves the file (its position is kept for the next open); framescrub.conf's colour applies again.
     private func closeCore() {
+        cancelSequentialScrub()
         stopViewingCursorHide()
         dismissExportRangePrompt()
         closeExportSheet()
@@ -2008,6 +2015,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func applyEffectiveConfig() {
         defer { SettingsPanel.refreshFolderOverrides() }   // a colour command may have set or dropped a level
         let config = effectiveConfig()
+        if config.scrub.sequential != core.config.scrub.sequential { cancelSequentialScrub() }
         let sortChanged = config.playlistSort != core.config.playlistSort
         let stashChanged = config.stashURL != core.config.stashURL || config.stashAPIKey != core.config.stashAPIKey
             || config.stashPathMap != core.config.stashPathMap || config.stashStream != core.config.stashStream
@@ -2555,6 +2563,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             seekBar.revealPlaybackControls()
         }
         core.onIndexReady = { [weak self] in
+            self?.cancelSequentialScrub()
             if let cut = self?.virtualCut, let source = cut.loadedSource { cut.rememberIndex($0, for: source) }
             self?.refreshClipSheet()
             self?.refreshExportSheet(indexChanged: true)
@@ -3200,6 +3209,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var menuSource: MouseHaptics.Source { NSApp.currentEvent?.type == .keyDown ? .keyboard : .menu }
 
     private func run(_ command: Command) {
+        if Self.movesPosition(command) { cancelSequentialScrub() }
         switch command {
         case .frameStep, .frameBackStep:
             if !navigationRibbon.isPresenting { navigationRibbon.clear() }
@@ -3420,6 +3430,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Shift+↑ (+1) / Shift+↓ (-1): presses in the same direction while a search runs add a scene each; the other
     /// direction starts over.
     private func sceneJump(_ direction: Int) {
+        cancelSequentialScrub()
         guard let search = currentSceneSearch() else {
             if core.url == nil { showMessage("No video open") }   // open but not ready yet: nothing to say
             return
@@ -3519,7 +3530,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     /// A seek outside `run(_:)` (go-to field, seek bar, trackpad scrub): ends the wait and lets its frame line show.
-    private func positionWillMove(keepingFilmScroll: Bool = false, keepingTrackpadScrub: Bool = false) {
+    private func positionWillMove(keepingFilmScroll: Bool = false, keepingTrackpadScrub: Bool = false,
+                                  keepingSequentialScrub: Bool = false) {
+        if !keepingSequentialScrub { cancelSequentialScrub() }
         videoView.cancelFilmSeekPreview()
         if !keepingFilmScroll { seekBar.cancelFilmScroll() }
         if !keepingTrackpadScrub { gestures.cancelScrubMomentum() }
@@ -3818,6 +3831,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private func suspendMouseScrub() {
+        if mouseMotionInput.isActive { cancelSequentialScrub() }
         mouseMotionInput.stop()
         mouseScrubFlush?.cancel()
         mouseScrubFlush = nil
@@ -3869,6 +3883,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         lastWheelTime = sample.time
         if event.phase.contains(.cancelled) || !event.momentumPhase.isDisjoint(with: [.ended, .cancelled]) {
             gestures.resetScroll()
+            if event.phase.contains(.cancelled) || event.momentumPhase.contains(.cancelled) { cancelSequentialScrub() }
             return
         }
         let overVideo = source == nil && !showsHome && openingURL == nil && core.index != nil
@@ -3904,16 +3919,84 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             case .scrubFrames where showsHome, .scrubEdge where showsHome:
                 continue   // the wheel over Home scrolls Home
             case let .scrubFrames(frames, ticks):
-                let origin = navigationPosition
-                positionWillMove(keepingTrackpadScrub: true)
-                core.inputIsFresh = fresh
-                haptics.from(source) { if !scrubVirtualCut(frames) { core.scrub(by: frames, ticks: ticks) } }
-                recordNavigation(from: origin)
+                scrubFromDevice(frames, ticks: ticks, from: source, fresh: fresh, keepingTrackpadScrub: true)
             case let .command(command): runInput(command, from: source, fresh: fresh)
             case let .scrubEdge(edge, frames): scrubEdge(edge, by: frames, heldButton: heldButton, from: source, fresh: fresh)
             case .zoomBy: break   // `handleMagnify` gives the continuous zoom's pinch to the view
             }
         }
+    }
+
+    private func scrubFromDevice(_ frames: Int, ticks: Bool, from source: MouseHaptics.Source, fresh: Bool,
+                                 keepingTrackpadScrub: Bool = false) {
+        positionWillMove(keepingTrackpadScrub: keepingTrackpadScrub, keepingSequentialScrub: true)
+        if core.config.scrub.sequential, virtualCut == nil {
+            guard openingURL == nil, window?.occlusionState.contains(.visible) == true else {
+                cancelSequentialScrub()
+                return
+            }
+            // Keep at most 50 ms of nominal display slots beyond the picture already in flight.
+            let refreshRate = window?.screen?.maximumFramesPerSecond ?? 60
+            let slots = max(1, refreshRate / 20)
+            sequentialScrub.offer(frames, limit: slots)
+            sequentialScrubInput = (source, ticks, fresh || sequentialScrubInput?.fresh == true)
+            advanceSequentialScrub(uncappedDistance: frames)
+        } else {
+            cancelSequentialScrub()
+            applyDeviceScrub(frames, ticks: ticks, from: source, fresh: fresh)
+        }
+    }
+
+    private func applyDeviceScrub(_ frames: Int, ticks: Bool, from source: MouseHaptics.Source, fresh: Bool,
+                                  exactPictureOnly: Bool = false) {
+        let origin = navigationPosition
+        core.inputIsFresh = fresh
+        haptics.from(source) {
+            if !scrubVirtualCut(frames) { core.scrub(by: frames, ticks: ticks, skippingUndecodable: !exactPictureOnly) }
+        }
+        recordNavigation(from: origin)
+    }
+
+    private func advanceSequentialScrub(uncappedDistance: Int? = nil) {
+        guard videoView.awaitingScrubFrame == nil, let input = sequentialScrubInput else { return }
+        let position = core.position
+        let cache = core.cache
+        guard let step = sequentialScrub.beginStep(nextFrameReady: { cache.hasReadyFrame(position + $0) },
+                                                  uncappedDistance: uncappedDistance) else {
+            sequentialScrubInput = nil
+            return
+        }
+        let direction: Int
+        switch step {
+        case let .jump(frames):
+            cancelSequentialScrub()
+            applyDeviceScrub(frames, ticks: input.ticks, from: input.source, fresh: input.fresh)
+            return
+        case let .present(stepDirection): direction = stepDirection
+        }
+        sequentialScrubInput?.fresh = false
+        let expected = position + direction
+        applyDeviceScrub(direction, ticks: input.ticks, from: input.source, fresh: input.fresh, exactPictureOnly: true)
+        guard core.position == expected, !core.cache.isUndecodable(expected) else {
+            cancelSequentialScrub()
+            return
+        }
+        videoView.waitForScrubPresentation(of: expected) { [weak self] presented in
+            guard let self else { return }
+            guard presented, core.isPaused, core.position == expected else { cancelSequentialScrub(); return }
+#if DEBUG
+            onBenchSequentialScrubPresented?(expected)
+#endif
+            sequentialScrub.finishStep()
+            advanceSequentialScrub()
+        }
+    }
+
+    private func cancelSequentialScrub() {
+        guard sequentialScrubInput != nil else { return }
+        sequentialScrub = SequentialScrub()
+        sequentialScrubInput = nil
+        videoView.cancelScrubPresentation()
     }
 
     /// A `scrub-edge` wheel step (mouse spec §5.4): drags the mark edge while `heldButton` is down; its release
@@ -3947,6 +4030,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Everything the mouse buttons have in flight: presses (and the button timer), the edge drag.
     private func cancelMouseInput() {
+        cancelSequentialScrub()
         buttons.cancelAll()
         gestures.resetScroll()
         homeButtons.cancelAll()
@@ -4006,6 +4090,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private func cancelTourBoxInput() {
+        cancelSequentialScrub()
         seekBar.cancelFilmScroll()
         tourBoxTap?.cancel(); tourBoxTap = nil
         _ = tourBoxRouter.cancel()
@@ -4020,9 +4105,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 switch action {
                 case let .command(command): runInput(command, from: .menu)
                 case let .scrub(frames):
-                    let origin = navigationPosition
-                    positionWillMove(); core.inputIsFresh = true; if !scrubVirtualCut(frames) { core.scrub(by: frames) }
-                    recordNavigation(from: origin)
+                    scrubFromDevice(frames, ticks: false, from: .menu, fresh: true)
                 case let .edge(edge, frames):
                     seekBar.cancelMarkDrag()
                     if !tourBoxEditsEdge {
@@ -4062,6 +4145,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func receiveD100H(_ input: D100HInput, at time: Double) {
         guard input != .cancelled, acceptsD100H else {
+            cancelSequentialScrub()
             _ = d100hProfile.receive(.cancelled, at: time)
             d100hGestures.resetScroll()
             d100hLastTurnTime = nil
@@ -6334,6 +6418,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     func playerStateDidChange(_ player: PlayerCore) {
+        if let frame = videoView.awaitingScrubFrame,
+           !core.isPaused || core.position != frame || core.cache.isUndecodable(frame) { cancelSequentialScrub() }
         refreshExportRangePrompt()
         if let frames = exportSheet?.review.summary.frames,
            core.loopA != frames.lowerBound || core.loopB != frames.upperBound {
@@ -6497,6 +6583,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             showKeptMiniPosition()
             filmstripLoader?.resume()
         } else {
+            cancelSequentialScrub()
             stopViewingCursorHide()
             navigationRibbon.clear()
             filmstripLoader?.cancelVisible()
@@ -8507,6 +8594,7 @@ extension PlayerWindowController {
                 await benchHomeFolderReturn(bench.urls[0], checkInfoPanel: checkInfoPanel)
             case .open, .close: await benchOpenRequests(bench)
             case .hover: await benchHover(bench)
+            case .sequentialScrub: await benchSequentialScrub(bench.urls[0])
             case .cursor:
                 if let failure = await benchViewingCursor(bench.urls[0]) { WindowLifecycleBench.fail(failure) }
             }
@@ -8537,6 +8625,52 @@ extension PlayerWindowController {
         guard await benchWait({ self.core.url == url && self.videoView.displayedImage != nil }) else {
             WindowLifecycleBench.fail("fixture picture did not arrive")
         }
+    }
+
+    private func benchSequentialScrub(_ url: URL) async {
+        await benchOpenPicture(url)
+        guard await benchWait({ core.index?.isExact == true && window?.occlusionState.contains(.visible) == true }) else {
+            WindowLifecycleBench.fail("sequential scrub needs a visible window and an indexed fixture")
+        }
+        let slots = max(1, (window?.screen?.maximumFramesPerSecond ?? 60) / 20)
+        for frame in 20...(21 + slots) {
+            core.seek(toFrame: frame)
+            guard await benchWait({ core.displayedFrame == frame && core.cache.hasReadyFrame(frame) }) else {
+                WindowLifecycleBench.fail("frame \(frame) did not warm up")
+            }
+        }
+        core.seek(toFrame: 20)
+        guard await benchWait({ core.displayedFrame == 20 }) else { WindowLifecycleBench.fail("frame 20 did not decode") }
+
+        var frames: [Int] = []
+        onBenchSequentialScrubPresented = { frames.append($0) }
+        let started = CACurrentMediaTime()
+        perform([.scrubFrames(2 * slots, ticks: false)], from: .menu, fresh: true)
+        guard await benchWait({ videoView.awaitingScrubFrame == nil }), frames == Array(21...(20 + slots)) else {
+            WindowLifecycleBench.fail("forward burst presented \(frames), expected \(slots) consecutive frames")
+        }
+        let elapsed = (CACurrentMediaTime() - started) * 1_000
+        let origin = core.position
+        guard await benchWait({ core.cache.hasReadyFrame(origin + 1) }) else {
+            WindowLifecycleBench.fail("the first reversal frame did not warm up")
+        }
+        frames.removeAll()
+        perform([.scrubFrames(2 * slots, ticks: false)], from: .menu, fresh: true)
+        perform([.scrubFrames(-1, ticks: false)], from: .menu, fresh: false)
+        guard await benchWait({ videoView.awaitingScrubFrame == nil }), frames == [origin + 1, origin] else {
+            WindowLifecycleBench.fail("direction change presented \(frames)")
+        }
+        let coldOrigin = core.frameCount - 20
+        core.cache.removeAll()
+        guard !core.cache.hasReadyFrame(coldOrigin + 1) else { WindowLifecycleBench.fail("cold range is already cached") }
+        core.seek(toFrame: coldOrigin)
+        perform([.scrubFrames(8, ticks: false)], from: .menu, fresh: true)
+        guard core.position == coldOrigin + 8, videoView.awaitingScrubFrame == nil else {
+            WindowLifecycleBench.fail("a cache miss did not jump by the full input distance")
+        }
+        print(String(format: "sequential-scrub: %d consecutive presentations in %.1f ms. Reversal %d → %d. Cold jump %d → %d.",
+                     slots, elapsed, origin + 1, origin, coldOrigin, core.position))
+        onBenchSequentialScrubPresented = nil
     }
 
     private func benchViewingCursor(_ url: URL) async -> String? {

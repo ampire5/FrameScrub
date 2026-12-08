@@ -82,6 +82,22 @@ for cadence in burst ack; do
 done
 ```
 
+## Sequential device scrub
+
+2026-12-08 · Apple M4 Max, macOS 27.2.1 · arm64 debug · 60 Hz. The standalone player received
+a six-frame input burst while paused on frame 20. The three-slot cap admitted frames 21–23, and Metal
+confirmed all three presentations in 94.2 ms from input. An immediate reversal during the next burst
+presented 24 then 23. After the cache was cleared, a cold eight-frame input jumped from 580 to 588.
+The cap bounds pending distance to 50 ms at the nominal refresh rate. Actual drain time includes
+render and display callback latency.
+
+```sh
+bench_dir=$(mktemp -d)
+cp Tests/Fixtures/h264_cfr_gop250.mp4 "$bench_dir/fixture.mp4"
+FRAMESCRUB_CONFIG_DIR="$bench_dir" .build/debug/FrameScrub \
+  --bench-window-lifecycle sequential-scrub "$bench_dir" "$bench_dir/fixture.mp4"
+```
+
 ## HLS VOD
 
 2026-11-20 · Apple M4 Max, macOS 27.2.1 · arm64 release · 60 Hz display.

@@ -22,6 +22,8 @@ public struct ScrubSettings: Equatable, Sendable {
     public var fastMultiplier = 10.0
     /// `scrub-accel`: faster movement takes bigger steps; off, every frame is visited (one per notch / `pxPerFrame`).
     public var accelerate = true
+    /// Pace device scrubbing by presentation while adjacent source frames are ready.
+    public var sequential = false
     /// `wheel-precision-frames`: frames a notch of a high-resolution wheel moves a plain scrub (0.5…6; 6 = a frame
     /// per event of the ~6 a notch sends).
     public var precisionFramesPerNotch = 6.0
@@ -37,6 +39,43 @@ public struct ScrubSettings: Equatable, Sendable {
         self.invert = invert
         self.fastMultiplier = fastMultiplier
     }
+}
+
+/// Keeps only a short signed distance while one frame is being decoded and presented.
+public struct SequentialScrub {
+    public enum Step: Equatable {
+        case present(Int)
+        case jump(Int)
+    }
+
+    private var pending = 0
+    private var waitingForPresentation = false
+
+    public init() {}
+
+    public mutating func offer(_ frames: Int, limit: Int) {
+        guard frames != 0, limit > 0 else { return }
+        if pending.signum() != frames.signum() { pending = 0 }
+        let (total, overflow) = pending.addingReportingOverflow(frames)
+        pending = overflow ? frames.signum() * limit : min(max(total, -limit), limit)
+    }
+
+    /// A cache miss at the start of a burst can use the full input distance. During a burst only the
+    /// bounded pending distance remains.
+    public mutating func beginStep(nextFrameReady: (Int) -> Bool, uncappedDistance: Int? = nil) -> Step? {
+        guard !waitingForPresentation, pending != 0 else { return nil }
+        let direction = pending.signum()
+        guard nextFrameReady(direction) else {
+            let distance = uncappedDistance ?? pending
+            pending = 0
+            return .jump(distance)
+        }
+        pending -= direction
+        waitingForPresentation = true
+        return .present(direction)
+    }
+
+    public mutating func finishStep() { waitingForPresentation = false }
 }
 
 /// Turns horizontal scroll input into frame steps (positive = forward).

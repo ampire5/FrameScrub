@@ -26,6 +26,8 @@ extension SettingsPanel {
                             .number("scrub-accel-max", "Fastest accelerated scrub", unit: "fps", step: 10,
                                     description: "30–2000, default 240."),
                         ]),
+                .toggle("scrub-sequential", "Prefer frame-by-frame scrubbing", symbol: "film",
+                        description: "Show ready frames in order and skip ahead across cache gaps. Default off."),
                 .number("scrub-fast-multiplier", "Fast scrub", unit: "×", step: 1, symbol: "forward",
                         description: "How many times faster the fast scrub binding goes. 1–100, default 10."),
                 .toggle("scrub-invert", "Invert scrub direction", symbol: "arrow.left.arrow.right",

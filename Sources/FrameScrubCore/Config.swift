@@ -307,6 +307,7 @@ public struct Config: Equatable, Sendable {
         "d100h", "d100h-mute-detents", "d100h-edge-offset",
         "cache-size", "read-cache", "volume", "resume-playback", "playlist-autoadvance", "autoplay", "activate-on-open", "playlist-sort", "playlist-font-size", "playlist-view", "playlist-strip-return", "home-card-size", "recent-count", "home-sidebar", "session-restore", "icon-set", "single-instance", "home-tab", "stash-url", "stash-api-key", "stash-path-map", "stash-stream", "plugin-open-allowed", "slot-left", "slot-right", "slot-bottom", "slot-reveal-distance", "slot-flash", "mouse-profile", "seek-mode", "scene-threshold", "scene-lookahead", "scene-check-time", "scene-search-time", "hwdec", "network-mode",
         "scrub-px-per-frame", "scrub-accel-from", "scrub-accel-max", "scrub-invert", "scrub-fast-multiplier", "scrub-accel",
+        "scrub-sequential",
         "mouse-scrub-auto", "mouse-scrub-sensitivity",
         "scrub-trackpad-momentum", "scrub-trackpad-momentum-distance", "wheel-precision", "wheel-precision-mode", "wheel-precision-frames", "wheel-precision-time",
         "mouse-long-press", "mouse-haptics", "haptic-step", "haptic-detent", "haptic-limit", "haptic-long-armed", "haptic-toggle", "haptic-end", "haptic-keyframe", "haptic-mark", "haptic-done", "haptic-error", "haptic-strong-strength", "mx-side-buttons",
@@ -379,6 +380,7 @@ public struct Config: Equatable, Sendable {
         case "scrub-accel-max": return formatNumber(scrub.accelMax)
         case "scrub-invert": return yesNo(scrub.invert)
         case "scrub-accel": return yesNo(scrub.accelerate)
+        case "scrub-sequential": return yesNo(scrub.sequential)
         case "scrub-trackpad-momentum": return yesNo(scrub.trackpadMomentum)
         case "scrub-trackpad-momentum-distance": return formatNumber(scrub.trackpadMomentumDistance)
         case "wheel-precision": return yesNo(wheelPrecision)
@@ -539,6 +541,7 @@ public struct Config: Equatable, Sendable {
         case "scrub-accel-max": guard let v = double(30...2000) else { return false }; scrub.accelMax = v
         case "scrub-invert": guard let v = bool() else { return false }; scrub.invert = v
         case "scrub-accel": guard let v = bool() else { return false }; scrub.accelerate = v
+        case "scrub-sequential": guard let v = bool() else { return false }; scrub.sequential = v
         case "scrub-trackpad-momentum": guard let v = bool() else { return false }; scrub.trackpadMomentum = v
         case "scrub-trackpad-momentum-distance":
             guard let v = double(ScrubSettings.trackpadMomentumDistanceRange) else { return false }

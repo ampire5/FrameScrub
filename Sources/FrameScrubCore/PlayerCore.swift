@@ -246,7 +246,7 @@ public final class PlayerCore {
     /// other seek so a late landing never moves the user.
     private(set) var landingID = 0
     private var pendingHandoffTime: Double?
-    private var waitsForHandoffPicture = false
+    private var waitsForExactPicture = false
     /// Direction of the running seek series (spec §3.2): frames that arrive on the way are shown only if
     /// they move the picture this way.
     var seekDirection = 1
@@ -487,8 +487,8 @@ public final class PlayerCore {
         }
         let initialFrame = virtualBounds != nil || isWebStream ? landingTime.map(initialIndex.frameNumber(forSeconds:)) ?? 0 : 0
         seek(toFrame: initialFrame)
-        waitsForHandoffPicture = startPaused && landingTime != nil
-        if waitsForHandoffPicture, !initialIndex.isExact { pendingHandoffTime = landingTime }
+        waitsForExactPicture = startPaused && landingTime != nil
+        if waitsForExactPicture, !initialIndex.isExact { pendingHandoffTime = landingTime }
         resumeIfRemembered(url, fallback: fallbackPosition, seeks: landingTime == nil)
         if config.autoplay, virtualBounds == nil, !startPaused,
            !isResolvedPage || position < initialIndex.frameCount - 1 { play() }
@@ -505,7 +505,7 @@ public final class PlayerCore {
     /// `announcing` false: `onSegmentChange` is left for the caller (`open` restoring segments given before it).
     private func close(announcing: Bool) {
         pendingHandoffTime = nil
-        waitsForHandoffPicture = false
+        waitsForExactPicture = false
         cancelEdgeDrag()   // before the marks are remembered: the drag never reached them
         // Persist only an observed display date: Home may have hidden this paused video for hours.
         rememberPosition()
@@ -828,7 +828,7 @@ public final class PlayerCore {
     public func play() {
         guard let index else { return }
         pendingHandoffTime = nil
-        waitsForHandoffPicture = false
+        waitsForExactPicture = false
         if shuttleSpeed { applySpeed(1) }   // Space after the shuttle: 1× (spec §2)
         let loop = playbackLoop
         if virtualPlaybackBounds != nil {
@@ -902,29 +902,32 @@ public final class PlayerCore {
         return true
     }
 
-    private func seek(toFrame n: Int, direction: Int, hold: SegmentHold, supersedesRead: Bool = true) {
+    private func seek(toFrame n: Int, direction: Int, hold: SegmentHold, supersedesRead: Bool = true,
+                      exactPictureOnly: Bool = false) {
         landingID += 1
         exportKeyframeLanding = nil
         readCache?.cancelReadAhead()   // blocks queued for the old position would delay this one
-        move(toFrame: n, direction: direction, hold: hold, supersedesRead: supersedesRead)
+        move(toFrame: n, direction: direction, hold: hold, supersedesRead: supersedesRead,
+             exactPictureOnly: exactPictureOnly)
     }
 
     /// Every seek, step and scrub ends here, so each is held inside the locked segments.
-    private func move(toFrame n: Int, direction: Int, hold: SegmentHold, supersedesRead: Bool = true) {
+    private func move(toFrame n: Int, direction: Int, hold: SegmentHold, supersedesRead: Bool = true,
+                      exactPictureOnly: Bool = false) {
         guard let index else { return }
         let previousPicture = displayedFrame
         pendingHandoffTime = nil
-        waitsForHandoffPicture = false
         if let bounds = virtualFrameBounds {
             position = min(max(n, bounds.lowerBound), bounds.upperBound)
         } else {
             position = held(min(max(n, 0), max(index.frameCount - 1, 0)), hold: hold)
         }
+        waitsForExactPicture = exactPictureOnly && position != previousPicture
         refocus(direction: direction, supersedesRead: supersedesRead)
         if !isPaused { restartClock() }
         showCurrent()
         if supersedesRead, isPaused, !networkPolicy.isNetwork, info?.isHLS != true, index.isExact,
-           virtualFrameBounds == nil, !segmentsLocked, loopRange == nil, !waitsForHandoffPicture,
+           virtualFrameBounds == nil, !segmentsLocked, loopRange == nil, !waitsForExactPicture,
            let previousPicture, previousPicture - position > 48, !cache.isResolved(position),
            let shown = displayedFrame {
             let distance = abs(shown - position)
@@ -942,10 +945,10 @@ public final class PlayerCore {
 
     /// `scrub(by:)`; `ticks`: a plain (not fast, multiplier 1) mouse-wheel scrub, which plays `.mark` when it passes a
     /// mark edge, A or B and `.keyframe` when it passes a keyframe (spec §5.6).
-    public func scrub(by frames: Int, ticks: Bool) {
+    public func scrub(by frames: Int, ticks: Bool, skippingUndecodable: Bool = true) {
         scrubAudio?.userActed()
         let from = position
-        step(by: frames)
+        step(by: frames, skippingUndecodable: skippingUndecodable)
         if ticks { playScrubTick(from: from, marks: tickMarks) }
     }
 
@@ -1428,7 +1431,7 @@ public final class PlayerCore {
             delegate?.playerStateDidChange(self)
             return
         }
-        if waitsForHandoffPicture {
+        if waitsForExactPicture {
             if let frame = cache.frame(position) { display(frame) }
             delegate?.playerStateDidChange(self)
             return
@@ -1468,8 +1471,8 @@ public final class PlayerCore {
 
     /// Puts `frame` on screen; in pause it also gets its piece of scrub audio.
     private func display(_ frame: DecodedFrame, withScrubAudio: Bool = true) {
-        guard pendingHandoffTime == nil, !waitsForHandoffPicture || frame.number == position else { return }
-        waitsForHandoffPicture = false
+        guard pendingHandoffTime == nil, !waitsForExactPicture || frame.number == position else { return }
+        waitsForExactPicture = false
         StartupTrace.markOnce("first frame to view")
         if !isPaused, !clockWaitsForPicture, speed == 1 {
             if let previous = playbackGapAnchor {
@@ -1566,7 +1569,7 @@ public final class PlayerCore {
         onWebPlaybackInterrupted()
     }
 
-    private func step(by frames: Int) {
+    private func step(by frames: Int, skippingUndecodable: Bool = true) {
         guard frames != 0, let index else { return }
         if !isPaused {
             pause()
@@ -1576,8 +1579,13 @@ public final class PlayerCore {
         let from = position
         defer { noteEnd(moved: position != from, direction: direction) }
         var n = min(max(position + frames, 0), index.frameCount - 1)
-        while cache.isUndecodable(n), n + direction >= 0, n + direction < index.frameCount { n += direction }
-        seek(toFrame: n, direction: direction, hold: .glued, supersedesRead: false)
+        if skippingUndecodable {
+            while cache.isUndecodable(n), n + direction >= 0, n + direction < index.frameCount { n += direction }
+        } else {
+            guard !cache.isUndecodable(n) else { return }
+        }
+        seek(toFrame: n, direction: direction, hold: .glued, supersedesRead: false,
+             exactPictureOnly: !skippingUndecodable)
         frameOSDPending = !cache.hasReadyFrame(position)
         osd(frameText)
     }
@@ -1883,7 +1891,7 @@ public final class PlayerCore {
         if let index, let time = landing.time {
             if landing.paused == true, !index.isExact {
                 pendingHandoffTime = time
-                waitsForHandoffPicture = true
+                waitsForExactPicture = true
             } else {
                 seek(toFrame: index.frameNumber(forSeconds: time), direction: 0, hold: .nearest)
             }

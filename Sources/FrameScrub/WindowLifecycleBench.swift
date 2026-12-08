@@ -8,6 +8,7 @@ final class WindowLifecycleBench: Sendable {
     enum Mode: String {
         case home, launch, picture, open, close, hover, cursor
         case infoPanel = "info-panel"
+        case sequentialScrub = "sequential-scrub"
     }
     let mode: Mode
     let directory: URL
@@ -29,6 +30,7 @@ final class WindowLifecycleBench: Sendable {
         config.autoplay = false
         config.volume = 0
         config.singleInstance = false
+        config.scrub.sequential = mode == .sequentialScrub
         return config
     }
 

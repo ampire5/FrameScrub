@@ -412,6 +412,13 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
 - Paused scrubbing takes ready pixels directly from the cache. Only a missing target needs a stand-in lookup.
   The seek bar reuses its resident ranges until a frame enters or leaves the cache. Moving between packed
   and ready storage preserves those ranges.
+- The standalone player's optional sequential device scrub uses the same input gains, then consumes the
+  resulting distance one source frame at a time while the next frame is ready. A cache miss uses the
+  ordinary scrub jump for the remaining distance. The window retains only a signed distance of up to
+  50 ms worth of nominal display slots beyond its one in-flight frame. `VideoView` acknowledges that frame
+  after actual Metal presentation. Reversal replaces pending distance. Seeking, changing files or index,
+  hiding the window, and decode or presentation failure clear the burst. Virtual cuts and timeline navigation
+  use their existing paths.
 - Paused audio uses a separate `ScrubAudio` decoder and a bounded PCM window. The picture on screen
   primes that window when audio attaches and when playback pauses. The worker wakes on transport or picture
   changes, continues a contiguous decode without seeking again and fills tape extensions in batches for

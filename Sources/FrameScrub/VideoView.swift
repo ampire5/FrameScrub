@@ -64,6 +64,15 @@ final class VideoView: NSView {
     private var pictureEpoch = 0
     private var submittedPicture = 0
     private var confirmedPicture = 0
+    private struct ScrubPresentation {
+        let id: Int
+        let frame: Int
+        let completed: (Bool) -> Void
+        var submitted = false
+    }
+    private var scrubPresentationID = 0
+    private var scrubPresentation: ScrubPresentation?
+    var awaitingScrubFrame: Int? { scrubPresentation?.frame }
     private var mayRetryVRDraw = true
     private var vrTransportPlaying = false
     private static let traceVRPresentation = ProcessInfo.processInfo.environment["FRAMESCRUB_TRACE_VR_PRESENTATION"] == "1"
@@ -356,6 +365,7 @@ final class VideoView: NSView {
     /// Drops the displayed frame (used when a new file is opened). The old picture stays on screen until the next
     /// one is drawn, unless `blank` paints the view black now (nothing will follow: an error, no file left).
     func clear(blank: Bool = false, keepingPicture: Bool = false) {
+        if let request = scrubPresentation { finishScrubPresentation(request.id, presented: false) }
         cancelFilmSeekPreview()
         filmSeekRenderSample = nil
         filmSeekRenderCost = 0
@@ -382,6 +392,39 @@ final class VideoView: NSView {
         PlaybackFrameTrace.shared?.record(.resetView)
         submittedSinceDisplayTick = false
         needsRender = blank
+    }
+
+    func waitForScrubPresentation(of frame: Int, completed: @escaping (Bool) -> Void) {
+        scrubPresentationID &+= 1
+        scrubPresentation = ScrubPresentation(id: scrubPresentationID, frame: frame, completed: completed)
+        if currentFrame?.number == frame {
+            needsRender = true
+            schedulePausedRender()
+        }
+    }
+
+    func cancelScrubPresentation() { scrubPresentation = nil }
+
+    private func finishScrubPresentation(_ id: Int, presented: Bool) {
+        guard let request = scrubPresentation, request.id == id else { return }
+        scrubPresentation = nil
+        request.completed(presented)
+    }
+
+    private func failUnsubmittedScrubPresentation() {
+        guard let request = scrubPresentation, !request.submitted, currentFrame?.number == request.frame else { return }
+        finishScrubPresentation(request.id, presented: false)
+    }
+
+    private func trackScrubPresentation(_ frame: Int, drawable: CAMetalDrawable, buffer: MTLCommandBuffer) {
+        guard let request = scrubPresentation, request.frame == frame, !request.submitted else { return }
+        scrubPresentation?.submitted = true
+        let id = request.id
+        let finished: @Sendable (Bool) -> Void = { [weak self] presented in
+            DispatchQueue.main.async { [weak self] in self?.finishScrubPresentation(id, presented: presented) }
+        }
+        drawable.addPresentedHandler { finished($0.presentedTime > 0) }
+        buffer.addCompletedHandler { if $0.status == .error { finished(false) } }
     }
 
     /// `playing`: false while paused, so a frame stepped or scrubbed to gets a finer mask.
@@ -823,6 +866,7 @@ final class VideoView: NSView {
             }
             traceVR("drawable unavailable", "size=\(requestedSize)")
             retryPausedVRDraw()
+            failUnsubmittedScrubPresentation()
             return
         }
         let size = CGSize(width: drawable.texture.width, height: drawable.texture.height)
@@ -889,6 +933,7 @@ final class VideoView: NSView {
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             if let traceRender { trace?.record(.renderFailed(render: traceRender, stage: "commandBuffer")) }
             retryPausedVRDraw()
+            if !isPreview { failUnsubmittedScrubPresentation() }
             return
         }
         needsRender = false
@@ -990,6 +1035,7 @@ final class VideoView: NSView {
             if let traceRender { trace?.record(.renderFailed(render: traceRender, stage: "encode")) }
             traceVR("CI error", String(describing: error))
             retryPausedVRDraw()
+            if !isPreview { failUnsubmittedScrubPresentation() }
             return
         }
         if Self.traceVRPresentation, vrTraceCounts["handler", default: 0] < 4 {
@@ -1116,7 +1162,12 @@ final class VideoView: NSView {
                 }
             }
         }
-        if !dropPresentation { commandBuffer.present(drawable) }
+        if !dropPresentation {
+            if !isPreview { trackScrubPresentation(frameNumber, drawable: drawable, buffer: commandBuffer) }
+            commandBuffer.present(drawable)
+        } else {
+            failUnsubmittedScrubPresentation()
+        }
         if let foreground {
             commandBuffer.addCompletedHandler { _ in foreground.endProjection() }
             submittedForeground = true
