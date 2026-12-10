@@ -14,7 +14,9 @@ import AppKit
                   let request = String(data: data as Data, encoding: .utf8) else { return nil }
             let owner = Unmanaged<ControlSurfacePort>.fromOpaque(pointer).takeUnretainedValue()
             let response: Data? = MainActor.assumeIsolated {
-                try? JSONSerialization.data(withJSONObject: owner.reply(request))
+                var snapshot = owner.reply(request)
+                snapshot["positionEvents"] = "1"
+                return try? JSONSerialization.data(withJSONObject: snapshot)
             }
             return response.map { Unmanaged.passRetained($0 as CFData) }
         }, &context, nil), let source = CFMessagePortCreateRunLoopSource(nil, port, 0) else { return nil }

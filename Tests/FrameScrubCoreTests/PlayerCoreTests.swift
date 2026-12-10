@@ -896,6 +896,42 @@ final class HapticLog {
         #expect(delegate.messages.last?.hasPrefix("Frame 127") == true)
     }
 
+    @Test func aBatchOfFrameStepsKeepsReversalsAtBothEndsAndShowsOnePicture() async throws {
+        let (player, delegate, _) = try makePlayer(configure: { $0.autoplay = false })
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true && player.displayedFrame == 0 })
+        player.performFrameSteps([-1, 1])
+        #expect(player.position == 1)
+
+        let last = player.frameCount - 1
+        player.seek(toFrame: last - 1)
+        #expect(await eventually { player.displayedFrame == last - 1 })
+        player.seek(toFrame: last)
+        #expect(await eventually { player.displayedFrame == last })
+        delegate.frames.removeAll()
+        player.performFrameSteps([-1, 1, 1, -1])
+        #expect(player.position == last - 1)
+        #expect(delegate.frames.map(\.number) == [last - 1])
+    }
+
+    @Test func aBatchOfFrameStepsMatchesIndividualStepsInLockedSegments() async throws {
+        let (player, _, _) = try makePlayer(configure: { $0.autoplay = false })
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true })
+        let index = try #require(player.index)
+        let ranges = [4...6, 12...14].map {
+            index.seconds(forFrame: $0.lowerBound)...index.seconds(forFrame: $0.upperBound)
+        }
+        try #require(player.setSegments(seconds: ranges, lock: true))
+        let steps = [1, 1, 1, 1, 1, -1, -1, -1, -1]
+        player.seek(toFrame: 5)
+        for step in steps { player.perform(step > 0 ? .frameStep : .frameBackStep) }
+        let expected = player.position
+        player.seek(toFrame: 5)
+        player.performFrameSteps(steps)
+        #expect(player.position == expected)
+    }
+
     @Test func abLoopConfinesTheCacheAndClearingItReleasesIt() async throws {
         let (player, _, _) = try makePlayer()   // keyframes 0/250/500
         defer { player.close() }

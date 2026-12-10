@@ -19,6 +19,8 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
 
 ## Ownership and flows
 
+- Local control clients send semantic commands or read a snapshot through the login-session control surface port. Snapshot capability `positionEvents=1` advertises the Darwin notification `local.framescrub.controlSurface.position.v1`. Player frame and state delegates signal changes of the displayed position. Notifications are coalescible invalidations without a payload. Subscribers read the current snapshot through the same port. Ready snapshots for ordinary media advertise `frameSteps=1`. A `frameSteps:` request applies its `+` and `-` detents in order and returns one snapshot. The core requests one picture at the final destination. Virtual cuts keep the existing frame commands that can cross source boundaries asynchronously.
+
 - `AppDelegate` handles launch/open events, menus, settings and top-level application coordination.
 - `PlayerWindowController` coordinates a player window, its `PlayerCore`, views, playlist, Home, slots, inspector
   and plugin panel. Its large size is not permission to mix another independent subsystem into it.

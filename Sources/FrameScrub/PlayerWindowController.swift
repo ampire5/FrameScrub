@@ -3261,6 +3261,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if let entry = fileInformationEntry { MediaMetadataInspector.shared.show(entry) }
     }
 
+    private var lastControlPosition: (Int, Double)?
+    private func signalControlPosition() {
+        let position = (core.displayedFrame ?? core.position, navigationPosition ?? core.currentSeconds)
+        if let previous = lastControlPosition, previous == position { return }
+        lastControlPosition = position
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("local.framescrub.controlSurface.position.v1" as CFString), nil, nil, true)
+    }
+
     func controlSurfaceReply(_ request: String) -> [String: String] {
         if request == "fileInfo" { showFileInformation() }
         guard !showsHome, core.index != nil else { return ["status": "No video"] }
@@ -3279,7 +3288,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             "play": .cyclePause, "back": .frameBackStep, "forward": .frameStep, "prevScene": .sceneBackStep,
             "nextScene": .sceneStep, "slower": .stepSpeed(-1), "faster": .stepSpeed(1), "mute": .cycleMute,
             "prev": .playlistPrev, "next": .playlistNext, "full": .cycleFullscreen, "stats": .stats,
-            "aspect": .cycleAspect, "scrubAudio": .toggleScrubAudio, "pitch": .toggleScrubAudioPitch,
+            "cycleUpscaler": .cycleUpscaler, "zoomReset": .zoomReset, "aspect": .cycleAspect, "scrubAudio": .toggleScrubAudio, "pitch": .toggleScrubAudioPitch,
             "filter": .toggleArtifactFilters, "focus": .toggleSubjectFocus, "upscale": .toggleUpscaler,
             "speed": .setSpeed(1), "loopMode": .cycleABLoopMode,
             "shuttleBack": .shuttleBack, "shuttleStop": .shuttleStop, "shuttleForward": .shuttleForward,
@@ -3289,8 +3298,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             "autoDown": .addAutoColorStrength(-0.05), "autoUp": .addAutoColorStrength(0.05),
             "vibranceDown": .addVibranceStrength(-0.05), "vibranceUp": .addVibranceStrength(0.05)]
         if let command = commands[request] { run(command) }
+        let stepPrefix = "frameSteps:"
+        if request.hasPrefix(stepPrefix) {
+            let steps = request.utf8.dropFirst(stepPrefix.utf8.count)
+            if !steps.isEmpty, steps.allSatisfy({ $0 == 43 || $0 == 45 }) {
+                runControlSurfaceFrameSteps(steps.map { $0 == 43 ? 1 : -1 })
+            }
+        }
         let config = core.config
-        return ["status": "ready", "auto": config.autoColor ? "\(Int(config.autoColorStrength * 100))%" : "OFF",
+        return ["status": "ready", "frameSteps": virtualCut == nil ? "1" : "0", "auto": config.autoColor ? "\(Int(config.autoColorStrength * 100))%" : "OFF",
                 "vibrance": config.vibranceOn ? "\(Int(config.vibrance * 100))%" : "OFF",
                 "autoLevel": String(Int((config.autoColorStrength * 100).rounded())),
                 "vibranceLevel": String(Int((config.vibrance * 100).rounded())),
@@ -3301,6 +3317,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 "transport": core.isPaused ? "stop" : core.direction < 0 ? "back" : "forward",
                 "bitRate": String(core.info?.format.fileBitRate ?? 0),
                 "fps": core.info.map { String(format: "%.3g", $0.frameRate) } ?? "",
+                "zoom": videoView.vrActive ? "—" : "\(Int((videoView.zoomPan.transform.scale * 100).rounded()))%",
+                "displayScaler": videoView.displayScalerName,
+                "zoomMode": videoView.vrActive ? "VR" : videoView.zoomPan.isAtFit ? "Вписано" : "Вручную",
                 "aspect": aspectMode.label, "scrubAudio": config.scrubAudio ? "ON" : "OFF",
                 "pitch": config.scrubAudioPitch.rawValue, "filter": config.artifactFilters.enabled ? "ON" : "OFF",
                 "focus": videoView.subjectFocus?.rawValue ?? "OFF", "upscale": config.lowLatency.scale.rawValue,
@@ -3310,6 +3329,21 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 "mute": core.isMuted ? "MUTED" : "\(Int(core.volume))%", "frame": "\(core.displayedFrame ?? core.position)",
                 "seconds": String(navigationPosition ?? core.currentSeconds),
                 "duration": String(virtualCut?.playback.timeline.duration ?? core.durationSeconds)]
+    }
+
+    private func runControlSurfaceFrameSteps(_ steps: [Int]) {
+        if virtualCut != nil {
+            for step in steps { run(step > 0 ? .frameStep : .frameBackStep) }
+            return
+        }
+        cancelSequentialScrub()
+        let origin = navigationRibbon.isPresenting ? navigationPosition : nil
+        if !navigationRibbon.isPresenting { navigationRibbon.clear() }
+        sceneFrameOSDToDrop = nil
+        seekBar.cancelFilmScroll()
+        cancelSceneSearch()
+        core.performFrameSteps(steps)
+        recordNavigation(from: origin)
     }
 
     private func run(_ command: Command) {
@@ -6605,6 +6639,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if let index = core.index { vrViewing.requestMotion(at: index.seconds(forPTS: frame.pts)) }
         refreshLowLatency()
         checkSceneCut(frame)
+        signalControlPosition()
         pushPluginState(force: false)
         recomputeAutoColorIfDue(frame)
     }
@@ -6618,6 +6653,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             refreshExportSheet()
         }
         virtualCut?.playback.update(sourceTime: core.currentSeconds)
+        signalControlPosition()
         maybeWarmVirtualCut()
         if core.edgeDrag == nil, seekBar.isDraggingMark { seekBar.cancelMarkDrag() }
         videoView.updateFilmSeekPreview(position: core.position, paused: core.isPaused,

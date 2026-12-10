@@ -302,10 +302,24 @@ final class VideoView: NSView {
         settingsObserver = nil
     }
 
+    private var activeDisplayScaler: DisplayScaler {
+        zoomPan.isAtFit ? (llImage == nil ? scaler : llScaler) : (llImage == nil ? zoomScaler : llZoomScaler)
+    }
+
+    var displayScalerName: String {
+        if vrActive && !vrUsesScaler { return "Bilinear" }
+        switch (vrActive ? zoomScaler! : activeDisplayScaler).lastChoice {
+        case .none: return "—"
+        case .bilinear: return "Bilinear"
+        case .lanczos: return "Lanczos"
+        case .metalFX: return "MetalFX"
+        }
+    }
+
     /// The scaler in use, for the stats: "MetalFX", "Lanczos".
     var scalerText: String {
         if vrActive { return vrUsesScaler ? "VR · \(zoomScaler.statusText)" : "VR · Bilinear projection" }
-        let active = zoomPan.isAtFit ? (llImage == nil ? scaler : llScaler)! : (llImage == nil ? zoomScaler : llZoomScaler)!
+        let active = activeDisplayScaler
         let scale = active.statusText.replacingOccurrences(of: "Scaling: ", with: "")
         return scale + "; " + llStatus + "; " + (artifactPipelineError.map { "Filters unavailable: " + $0 } ?? active.artifactStatus)
     }

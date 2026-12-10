@@ -962,11 +962,7 @@ public final class PlayerCore {
         guard let index else { return }
         let previousPicture = displayedFrame
         pendingHandoffTime = nil
-        if let bounds = virtualFrameBounds {
-            position = min(max(n, bounds.lowerBound), bounds.upperBound)
-        } else {
-            position = held(min(max(n, 0), max(index.frameCount - 1, 0)), hold: hold)
-        }
+        position = boundedPosition(n, from: position, index: index, hold: hold)
         waitsForExactPicture = exactPictureOnly && position != previousPicture
         refocus(direction: direction, supersedesRead: supersedesRead)
         if !isPaused { restartClock() }
@@ -1623,14 +1619,44 @@ public final class PlayerCore {
         let direction = frames > 0 ? 1 : -1
         let from = position
         defer { noteEnd(moved: position != from, direction: direction) }
-        var n = position + min(max(frames, -position), index.frameCount - 1 - position)
-        if skippingUndecodable {
-            while cache.isUndecodable(n), n + direction >= 0, n + direction < index.frameCount { n += direction }
-        } else {
-            guard !cache.isUndecodable(n) else { return }
-        }
-        seek(toFrame: n, direction: direction, hold: .glued, supersedesRead: false,
+        let target = frameStepTarget(from: position, by: frames, index: index,
+                                     skippingUndecodable: skippingUndecodable)
+        guard skippingUndecodable || !cache.isUndecodable(target) else { return }
+        seek(toFrame: target, direction: direction, hold: .glued, supersedesRead: false,
              exactPictureOnly: !skippingUndecodable)
+        frameOSDPending = !cache.hasReadyFrame(position)
+        osd(frameText)
+    }
+
+    private func frameStepTarget(from origin: Int, by frames: Int, index: FrameIndex,
+                                 skippingUndecodable: Bool = true) -> Int {
+        var target = origin + min(max(frames, -origin), index.frameCount - 1 - origin)
+        if skippingUndecodable {
+            let direction = frames > 0 ? 1 : -1
+            while cache.isUndecodable(target), (0..<index.frameCount).contains(target + direction) {
+                target += direction
+            }
+        }
+        return target
+    }
+
+    /// Apply the detents in order so reversing after a boundary still moves one frame.
+    /// Request a picture only for the final target.
+    public func performFrameSteps(_ steps: [Int]) {
+        guard let index, let direction = steps.last else { return }
+        scrubAudio?.userActed()
+        if !isPaused {
+            pause()
+            scrubAudio?.userActed()
+        }
+        var target = position
+        for step in steps {
+            let candidate = frameStepTarget(from: target, by: step, index: index)
+            let next = boundedPosition(candidate, from: target, index: index, hold: .glued)
+            noteEnd(moved: next != target, direction: step)
+            target = next
+        }
+        seek(toFrame: target, direction: direction, hold: .glued, supersedesRead: false)
         frameOSDPending = !cache.hasReadyFrame(position)
         osd(frameText)
     }
@@ -1901,11 +1927,18 @@ public final class PlayerCore {
         return segments.ranges[i]
     }
 
+    private func boundedPosition(_ frame: Int, from origin: Int, index: FrameIndex, hold: SegmentHold) -> Int {
+        if let bounds = virtualFrameBounds {
+            return min(max(frame, bounds.lowerBound), bounds.upperBound)
+        }
+        return held(min(max(frame, 0), max(index.frameCount - 1, 0)), hold: hold, from: origin)
+    }
+
     /// `frame` held inside the locked segments (spec §1): kept when inside one, else moved per `hold`.
-    private func held(_ frame: Int, hold: SegmentHold) -> Int {
+    private func held(_ frame: Int, hold: SegmentHold, from origin: Int? = nil) -> Int {
         guard let segments = lockedSegments, segments.index(containing: frame) == nil else { return frame }
         switch hold {
-        case .glued: return segments.glued(from: position, to: frame)
+        case .glued: return segments.glued(from: origin ?? position, to: frame)
         case .nearest: return segments.nearest(frame)
         }
     }
