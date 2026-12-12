@@ -1310,7 +1310,7 @@ public final class PlayerCore {
              .zoom, .zoomReset, .vrAuto, .vr180, .vr360, .vrOrdinary, .vrNextEye, .vrStabilization, .vrLevelView, .vrTiltLeft, .vrTiltRight, .vrRaiseViewer, .vrLowerViewer,
              .playlistPrev, .playlistNext, .togglePlaylist, .cyclePlaylistSort, .playlistFilter, .deleteFile, .closeFile, .showInFolder, .cycleABLoopMode, .toggleArtifactFilters, .saveArtifactFilters, .toggleArtifactFilterPanel, .toggleUpscaler, .cycleUpscaler, .cycleMouseProfile, .toggleVibrance, .toggleAutoColor, .saveAutoColor, .saveVibrance, .resetColor, .toggleScrubAudio, .toggleScrubAudioPitch, .toggleSubjectFocus, .cycleSubjectFocus, .toggleSubjectFocusPanel, .cycleAspect, .windowScale, .windowFit,
              .revealFrames, .goTo, .holdSpeed, .showKeys, .sceneStep, .sceneBackStep,
-             .highlights, .livingGrid, .activityMap, .nextActivity, .previousActivity,
+             .highlights, .livingGrid, .activityMap, .nextActivity, .previousActivity, .switchCamera,
              .addAutoColorStrength, .addVibranceStrength, .addArtifactStrength, .scrubEdge, .pluginAction: break
         case .shuttleBack: shuttle(.back)
         case .shuttleStop: shuttle(.stop)

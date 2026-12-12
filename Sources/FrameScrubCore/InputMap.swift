@@ -171,7 +171,7 @@ public enum Command: Equatable, Sendable {
     case goTo
     case holdSpeed
     case showKeys
-    case highlights, livingGrid, activityMap, nextActivity, previousActivity
+    case highlights, livingGrid, activityMap, nextActivity, previousActivity, switchCamera
     case quit
     /// `plugin-action <name>`: runs the plugin page's declared action `name` (see `PluginAction`).
     case pluginAction(String)
@@ -313,6 +313,7 @@ public enum Command: Equatable, Sendable {
         case .highlights: return "show-highlights"
         case .livingGrid: return "living-contact-sheet"
         case .activityMap: return "toggle-activity-map"
+        case .switchCamera: return "switch-camera"
         case .nextActivity: return "next-activity"
         case .previousActivity: return "previous-activity"
         case .quit: return "quit"
@@ -428,6 +429,7 @@ public enum Command: Equatable, Sendable {
         case ("show-highlights", nil): return .highlights
         case ("living-contact-sheet", nil): return .livingGrid
         case ("toggle-activity-map", nil): return .activityMap
+        case ("switch-camera", nil): return .switchCamera
         case ("next-activity", nil): return .nextActivity
         case ("previous-activity", nil): return .previousActivity
         case ("toggle-mouse-scrub", "remember"): return args.count == 1 ? .toggleMouseScrub(remember: true) : nil
@@ -616,6 +618,8 @@ public struct InputMap: Equatable {
     Meta+O reveal-frames
     Meta+g go-to
     Ctrl+Shift+g living-contact-sheet
+    Ctrl+Shift+h toggle-activity-map
+    Ctrl+Shift+c switch-camera
     / hold-speed
     ? show-keys
     Meta+= zoom 0.25
@@ -705,6 +709,8 @@ public struct InputMap: Equatable {
     ? show-keys
     Meta+g go-to
     Ctrl+Shift+g living-contact-sheet
+    Ctrl+Shift+h toggle-activity-map
+    Ctrl+Shift+c switch-camera
     Meta+1 set window-scale 0.5
     Meta+2 set window-scale 1
     Meta+3 set window-scale 2

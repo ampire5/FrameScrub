@@ -350,12 +350,25 @@ extension PlayerWindowController {
         leaveHighlights(frame: frame, watchesOriginal: true)
     }
 
-    private func discoverCameras() {
+    private func switchCamera() {
+        if let message = highlightsUnavailable { showMessage(message); return }
+        guard permitsDirectorDiscovery else { showMessage("Open a camera file directly to switch cameras"); return }
+        guard !directorChecking, !directorReturning, highlightsLanding == nil,
+              highlights?.review?.playback.pending == nil else { return }
+        if let director, let url = core.url, let current = director.group.index(of: url) {
+            selectCamera(.camera(director.hasManualPreparation ? current : 1 - current))
+        } else {
+            discoverCameras(switchesCamera: true)
+        }
+    }
+
+    private func discoverCameras(switchesCamera: Bool = false) {
         guard director == nil, !directorChecking, permitsDirectorDiscovery, highlightsUnavailable == nil,
               let url = core.url, let identity = core.sourceIdentity else { return }
         directorChecking = true
         updateHighlightsControls()
-        whenFolderRead { [weak self] in
+        if switchesCamera { showMessage("Finding paired camera…") }
+        whenDirectorFolderRead { [weak self] in
             guard let self, directorChecking, core.sourceIdentity == identity, !showsHome else { return }
             guard let listing = folderListing, listing.folder == folder(of: url),
                   let group = CameraGroup(current: url, candidates: listing.entries.map(\.url)),
@@ -367,7 +380,13 @@ extension PlayerWindowController {
             }
             let session = DirectorSession(group: group)
             director = session
-            session.prepareManual(camera: current == 0 ? 1 : 0, at: 0, player: core) { [weak self, weak session] result in
+            let other = 1 - current
+            if switchesCamera {
+                directorChecking = false
+                selectCamera(.camera(other))
+                return
+            }
+            session.prepareManual(camera: other, at: 0, player: core) { [weak self, weak session] result in
                 guard let self, let session, director === session, core.sourceIdentity == identity else {
                     (try? result.get())?.prepared.discard()
                     return
@@ -443,6 +462,10 @@ extension PlayerWindowController {
                 }
                 showMessage(director.group.cameras[camera].name)
             case let .failure(error):
+                if let url = core.url, let current = director.group.index(of: url) {
+                    director.setMode(.pinned(current))
+                    updateHighlightsControls()
+                }
                 showMessage(error.localizedDescription)
                 if review == nil { leaveHighlights() }
                 else if review?.playback.wantsPlayback == true, review?.presentation != .grid,
@@ -506,6 +529,7 @@ extension PlayerWindowController {
     }
 
     func closeDirector() {
+        pendingDirectorFolderRead = nil
         director?.cancelPending()
         director = nil
         directorChecking = false
@@ -836,6 +860,9 @@ extension PlayerWindowController {
         case .activityMap:
             setActivityVisible(!showsActivity)
             return true
+        case .switchCamera:
+            switchCamera()
+            return true
         case .nextActivity, .previousActivity:
             moveToActivity(inDirection: command == .nextActivity ? 1 : -1)
             return true
@@ -1057,7 +1084,8 @@ extension PlayerWindowController {
         let entryReady = await HighlightsBench.wait { core.displayedFrame == entryFrame }
         HighlightsBench.require(entryReady, "reference picture is unavailable")
         if scenario != "02-pulse-3" {
-            setActivityVisible(true)
+            if scenario == "03-map-3" { pressHighlightsShortcut("H", keyCode: 4, in: window) }
+            else { setActivityVisible(true) }
             let sampled = await HighlightsBench.wait { activityAnalysis?.map.coverage ?? 0 > 0 }
             HighlightsBench.require(sampled, "activity analysis did not publish coverage")
             if scenario == "03-map-3" {
@@ -1076,8 +1104,9 @@ extension PlayerWindowController {
                 HighlightsBench.require(landed, "activity peak opened a different picture")
                 await captureHighlightsBench("activity-map", window: window)
                 print("activity coverage=\(analysis?.map.coverage ?? 0) peaks=\(analysis?.map.peaks.count ?? 0)")
-                setActivityVisible(false)
-                HighlightsBench.require(analysis?.map.coverage == 0, "disabling activity did not release its source")
+                pressHighlightsShortcut("H", keyCode: 4, in: window)
+                HighlightsBench.require(!showsActivity && analysis?.map.coverage == 0,
+                                        "disabling activity did not release its source")
                 return
             }
         }
@@ -1177,45 +1206,63 @@ extension PlayerWindowController {
         print("conveyor confirmed_span=2 source=\(position) side_cards=\(conveyorView.readySideCount) animations=0")
     }
 
+    private func pressHighlightsShortcut(_ letter: String, keyCode: UInt16, in window: NSWindow, repeats: Bool = false) {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control, .shift],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: letter,
+            charactersIgnoringModifiers: letter, isARepeat: repeats, keyCode: keyCode) else { return }
+        window.sendEvent(event)
+    }
+
     private func measureDirector(window: NSWindow) async {
         guard let entry = core.sourceIdentity, let index = core.index else { return }
+        focusVideo()
+        func press(repeats: Bool = false) { pressHighlightsShortcut("C", keyCode: 8, in: window, repeats: repeats) }
         let frame = index.frameNumber(forSeconds: 7.6)
         core.seekReviewFrame(frame)
         let opened = await HighlightsBench.wait { core.displayedFrame == frame }
         HighlightsBench.require(opened, "initial camera target was not decoded")
-        discoverCameras()
-        let paired = await HighlightsBench.wait { !directorChecking }
-        guard paired, let director, let current = core.url.flatMap(director.group.index(of:)) else {
-            HighlightsBench.require(false, "camera pair was not verified")
-            return
-        }
-        let other = current == 0 ? 1 : 0
-        selectCamera(.camera(other))
-        selectCamera(.camera(current))
-        let retained = await HighlightsBench.wait { highlightsLanding == nil && highlights == nil }
-        HighlightsBench.require(retained && core.sourceIdentity == entry, "canceled camera replaced the pinned camera")
-        selectCamera(.camera(other))
+        let started = ProcessInfo.processInfo.systemUptime
+        press()
         let switched = await HighlightsBench.wait {
             core.sourceIdentity != entry && highlightsLanding == nil && highlights == nil
         }
+        let firstMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
+        guard switched, let director, let alternate = core.sourceIdentity, let alternateIndex = core.index else {
+            HighlightsBench.require(false, "first shortcut did not discover and open the alternate camera")
+            return
+        }
         let delta = abs(core.positionSeconds - index.seconds(forFrame: frame))
-        HighlightsBench.require(switched && core.isPaused && delta <= 0.041, "camera PTS or paused state did not match")
+        HighlightsBench.require(core.isPaused && delta <= 0.041, "camera PTS or paused state did not match")
+        press(repeats: true)
+        HighlightsBench.require(!director.hasManualPreparation, "holding the shortcut requested a second switch")
         openHighlightsControls()
         if let popup = highlightsControls?.view.window {
             await HighlightsBench.screenshot("highlights-director", window: popup)
         }
         highlightsPopover?.performClose(nil)
-        selectCamera(.camera(current))
+        focusVideo()
+        let movedFrame = alternateIndex.frameNumber(forSeconds: 12.32)
+        core.seekReviewFrame(movedFrame)
+        let moved = await HighlightsBench.wait { core.displayedFrame == movedFrame }
+        HighlightsBench.require(moved, "could not move the playhead on the alternate camera")
+        press()
+        press()
+        let retained = await HighlightsBench.wait { highlightsLanding == nil && highlights == nil }
+        HighlightsBench.require(retained && core.sourceIdentity == alternate, "second press did not cancel the pending switch")
+        press()
         let returned = await HighlightsBench.wait { core.sourceIdentity == entry && highlightsLanding == nil }
-        HighlightsBench.require(returned, "could not return to first camera")
+        let returnDelta = abs(core.positionSeconds - alternateIndex.seconds(forFrame: movedFrame))
+        HighlightsBench.require(returned && core.isPaused && returnDelta <= 0.034,
+                                "could not return to the first camera at the new playhead time")
 
         core.seekReviewFrame(index.frameNumber(forSeconds: max(0, core.durationSeconds - 2)))
         let ending = await HighlightsBench.wait { core.displayedFrame == core.position }
         HighlightsBench.require(ending, "could not prepare uncovered source time")
-        selectCamera(.camera(other))
+        press()
         let refused = await HighlightsBench.wait { !director.hasManualPreparation && highlightsLanding == nil && highlights == nil }
         HighlightsBench.require(refused && core.sourceIdentity == entry, "short camera displaced the covered source")
-        print(String(format: "director manual_pts_delta_ms=%.2f canceled=1 uncovered=1", delta * 1000))
+        print(String(format: "director switch_ms=%.2f manual_pts_delta_ms=%.2f return_delta_ms=%.2f canceled=1 uncovered=1",
+                     firstMilliseconds, delta * 1000, returnDelta * 1000))
     }
 
     private func captureHighlightsBench(_ label: String, window: NSWindow) async {

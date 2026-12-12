@@ -610,7 +610,9 @@ export or clear the active playback restriction to use the review.
   Return to open the exact pictured frame with the original play or pause state.
 - **Pulse** offers a time budget in minutes or an interval in seconds between excerpts. The estimate uses the
   indexed frame boundaries. Open Highlights from a zoomed source grid to use its visible range.
-- **Activity on Timeline** shows Heatmap. An unmeasured gap is marked separately from measured stillness.
+- **Heatmap** is the activity track below the timeline. Toggle it with `Ctrl+Shift+H`, **Playback → Show
+  Activity Map** or **Activity on Timeline** in Highlights. A peak shows a strong change between sampled
+  images, such as a cut, movement or changing light. Quiet measured areas and unmeasured gaps look different.
   Point at a peak for its time and explanation, or click it to seek. **Analyze More** measures more of the file
   while the player is paused and visible. Playback also has previous and next peak commands.
 - **Flow** uses the measured image changes and the Pulse time budget. Unknown areas keep a regular sample.
@@ -619,18 +621,21 @@ export or clear the active playback restriction to use the review.
 - **Conveyor** keeps the current excerpt on the video surface, with one poster on each available side.
   Click a poster, use the arrows or scroll horizontally to move between excerpts. Change the presentation
   to Video, Grid or Conveyor in Highlights.
-- **Smart Director** is experimental. Select **Find Pair…** for synchronously started files in one folder
-  with matching titles and two distinct camera markers such as `CAM1` and `CAM 2`. Select a camera to
-  pin it or choose **Automatic** for prepared, higher-scoring angles at review boundaries. Preparation
-  currently needs an exact index from an MP4 or MOV container. A short camera can be selected manually
-  where it has footage. Automatic changes require coverage through the review's final excerpt.
+- **Smart Director** pairs synchronously started files in one folder with matching titles and distinct
+  camera markers such as `CAM1` and `CAM 2`. Press `Ctrl+Shift+C` or choose **Playback → Switch Camera**.
+  The first press finds the pair and changes to the other angle at the current source time. Press again to
+  return at the new playhead time. The switch preserves play or pause and requires the destination MP4 or MOV
+  to provide an exact index and cover that time. In Highlights, **Find Pair…** exposes explicit camera selection
+  and the experimental **Automatic** mode, which can choose higher-scoring angles at review boundaries when
+  both files cover the rest of the review.
 
 Play / Pause works during the review. Return or **Watch from Here** plays the original with up to two
 seconds of context. Esc restores the entry frame and transport. When a review ends, Play / Pause starts
 it again. The active review pauses when the window is hidden and waits for input before playing again.
 
-Use `show-highlights`, `living-contact-sheet`, `toggle-activity-map`, `previous-activity` and
-`next-activity` to assign these actions in `input.conf`. **Keys and Gestures** shows the bindings in use.
+Use `show-highlights`, `living-contact-sheet`, `toggle-activity-map`, `previous-activity`,
+`next-activity` and `switch-camera` to assign these actions in `input.conf`. **Keys and Gestures** shows
+the bindings in use.
 
 ## Settings
 

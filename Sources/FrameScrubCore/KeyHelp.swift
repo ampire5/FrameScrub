@@ -97,6 +97,7 @@ public enum KeyHelp {
         case .activityMap: return (.navigation, 100_012, "Show or hide Activity Map")
         case .previousActivity: return (.navigation, 100_013, "Previous Activity Peak")
         case .nextActivity: return (.navigation, 100_014, "Next Activity Peak")
+        case .switchCamera: return (.navigation, 100_015, "Switch Camera")
         case .sceneBackStep: return (.navigation, 100_002, "Previous scene (or start of this one)")
         case .sceneStep: return (.navigation, 100_003, "Next scene")
         case .playlistPrev: return (.navigation, 100_004, "Previous video in the folder")

@@ -586,8 +586,11 @@ window compares actual timestamps. A per-window utility slot and shared reader c
 changes on mounted media. `ActivityProjection` preserves visible peaks and measured coverage. Flow takes a
 snapshot of the map and returns a plan. Published excerpts stay fixed until the user applies a new draft.
 
-`DirectorSession` verifies an explicitly requested pair against the folder listing and file versions. It keeps
-one replaceable preparation, and an automatic change can consume only a ready exact landing at the requested
+`PlayerWindowController` discovers a requested pair from the shared folder read. One pending discovery waits
+alongside folder navigation, and navigation takes priority if it opens a different file. Switch Camera requests
+the alternate at the displayed source time on first discovery and reuses the pair on subsequent presses.
+`DirectorSession` verifies file versions and keeps one replaceable preparation. An automatic change can consume
+only a ready exact landing at the requested
 fragment boundary. The destination uses the normal native open, exact index and a seeded decoded frame. There
 is one playback clock and audio output, and a manual choice invalidates the outstanding auto decision. The
 entry camera is reverified before restoring its visit. A source change, Home or window close discards pending

@@ -302,6 +302,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     var director: DirectorSession?
     var directorChecking = false
     var directorReturning = false
+    var pendingDirectorFolderRead: (() -> Void)?
     var measuresHighlightsInVisibleWindow = false
     /// `a` cycles it; every file starts at `auto` (aspect spec).
     private var aspectMode = AspectMode.auto
@@ -3472,7 +3473,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func run(_ command: Command) {
         if Self.movesPosition(command) { cancelSequentialScrub() }
         switch command {
-        case .highlights, .livingGrid, .activityMap, .nextActivity, .previousActivity:
+        case .highlights, .livingGrid, .activityMap, .nextActivity, .previousActivity, .switchCamera:
             break // owned by runHighlightsCommand
         case .frameStep, .frameBackStep:
             if !navigationRibbon.isPresenting { navigationRibbon.clear() }
@@ -5243,7 +5244,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func folderReadFinished(_ result: FolderReadResult) {
         if folderRead?.result === result { folderRead = nil }
-        defer { if folderRead == nil { folderWait.readEnded()?() } }   // the command that waited, on the new listing
+        defer {
+            if folderRead == nil { folderWait.readEnded()?() }   // navigation takes priority on the new listing
+            if folderRead == nil, let complete = pendingDirectorFolderRead {
+                pendingDirectorFolderRead = nil
+                complete()
+            }
+        }
         guard let listing = result.listing else { return }
         guard let anchor = playlistAnchor, folder(of: anchor) == listing.folder else { return }   // another folder by now
         let pending = positionPending == anchor
@@ -5258,10 +5265,20 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Commands that need the whole folder (next or previous file, delete) run once a read still
     /// running is over (`FolderWait`), as if it had been made in the open; the window answers meanwhile.
     func whenFolderRead(_ action: @escaping () -> Void) {
+        ensureFolderRead()
+        folderWait.take(reading: folderRead != nil, action)?()   // run once the wait is left: it opens a file
+    }
+
+    func whenDirectorFolderRead(_ action: @escaping () -> Void) {
+        ensureFolderRead()
+        if folderRead != nil { pendingDirectorFolderRead = action }
+        else { action() }
+    }
+
+    private func ensureFolderRead() {
         if folderRead == nil, let anchor = playlistAnchor, folderListing?.folder != folder(of: anchor) {
             readFolder(of: anchor)   // asked for before the first picture started it
         }
-        folderWait.take(reading: folderRead != nil, action)?()   // run once the wait is left: it opens a file
     }
 
     /// The file the playlist is built around (`FolderWait.anchor`).
