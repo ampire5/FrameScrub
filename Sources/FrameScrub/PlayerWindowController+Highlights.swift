@@ -5,7 +5,7 @@ import HomeScreenKit
 extension PlayerWindowController {
     // MARK: Highlights
 
-    private var highlightsUnavailable: String? {
+    var highlightsUnavailable: String? {
         guard !showsHome, hasOriginalHighlightsSource, !core.isWebStream, !videoView.vrActive,
               core.sourceIdentity != nil, core.readCache != nil, core.info?.url.isFileURL == true else {
             return "Highlights requires an open 2D video file"
@@ -19,7 +19,7 @@ extension PlayerWindowController {
         return nil
     }
 
-    private func startHighlightsVisit() -> HighlightsSession? {
+    func startHighlightsVisit() -> HighlightsSession? {
         if let message = highlightsUnavailable { showMessage(message); return nil }
         if let highlights { return highlights }
         guard highlightsLanding == nil, let source = core.sourceIdentity, let index = core.index,
@@ -53,6 +53,8 @@ extension PlayerWindowController {
             highlightsControls = panel
             highlightsPopover = popover
         }
+        // Restore measured windows for Flow even when the activity rail is hidden.
+        if highlightsUnavailable == nil { _ = prepareActivity() }
         updateHighlightsControls()
         let anchor = seekBar.transport.highlightsAnchor
         if seekBar.playbackVisible, seekBar.alphaValue > 0.1, livingGrid?.isHidden != false, !anchor.isHidden {
@@ -104,6 +106,7 @@ extension PlayerWindowController {
             }
         }
         status.heatmapEnabled = showsActivity
+        status.autoAnalyze = activityAnalysis?.automaticallyExpands == true
         status.analysisCoverage = activitySource == nil ? nil : activityAnalysis?.map.coverage(in: range)
         status.canAnalyzeMore = highlightsUnavailable == nil
         status.isReviewing = highlights?.review != nil
@@ -138,6 +141,10 @@ extension PlayerWindowController {
         case .analyzeMore:
             prepareActivity()?.expand()
             updateHighlightsControls()
+        case let .autoAnalyze(enabled):
+            prepareActivity()?.automaticallyExpands = enabled
+            updateHighlightsControls()
+        case .openMosaic: openCameraMosaic()
         case .discoverCameras: discoverCameras()
         case let .chooseCamera(selection): selectCamera(selection)
         }
@@ -358,16 +365,18 @@ extension PlayerWindowController {
         if let director, let url = core.url, let current = director.group.index(of: url) {
             selectCamera(.camera(director.hasManualPreparation ? current : 1 - current))
         } else {
-            discoverCameras(switchesCamera: true)
+            discoverCameras(.switchAngle)
         }
     }
 
-    private func discoverCameras(switchesCamera: Bool = false) {
+    enum CameraIntent { case verify, switchAngle, mosaic }
+
+    func discoverCameras(_ intent: CameraIntent = .verify) {
         guard director == nil, !directorChecking, permitsDirectorDiscovery, highlightsUnavailable == nil,
               let url = core.url, let identity = core.sourceIdentity else { return }
         directorChecking = true
         updateHighlightsControls()
-        if switchesCamera { showMessage("Finding paired camera…") }
+        if intent != .verify { showMessage("Finding paired camera…") }
         whenDirectorFolderRead { [weak self] in
             guard let self, directorChecking, core.sourceIdentity == identity, !showsHome else { return }
             guard let listing = folderListing, listing.folder == folder(of: url),
@@ -381,9 +390,10 @@ extension PlayerWindowController {
             let session = DirectorSession(group: group)
             director = session
             let other = 1 - current
-            if switchesCamera {
+            if intent != .verify {
                 directorChecking = false
-                selectCamera(.camera(other))
+                if intent == .mosaic { openCameraMosaic() }
+                else { selectCamera(.camera(other)) }
                 return
             }
             session.prepareManual(camera: other, at: 0, player: core) { [weak self, weak session] result in
@@ -486,7 +496,7 @@ extension PlayerWindowController {
                                  requiredCoverageEnd: review.plan.spans.last?.end, player: core)
     }
 
-    private func installCamera(_ angle: DirectorSession.Destination, bounds: Range<Double>) {
+    func installCamera(_ angle: DirectorSession.Destination, bounds: Range<Double>) {
         let transport = core.reviewTransport
         core.pause()
         closeActivity()
@@ -536,7 +546,7 @@ extension PlayerWindowController {
         directorReturning = false
     }
 
-    private func makeHighlightsPreviewSource() -> GridPreviewSource? {
+    func makeHighlightsPreviewSource() -> GridPreviewSource? {
         guard let index = core.index, let cache = core.readCache, let info = core.info else { return nil }
         return GridPreviewSource(url: info.url, index: index, rotationClockwise: info.rotationClockwise,
             sampleAspect: info.sampleAspect, readCache: cache, policy: core.networkPolicy,
@@ -635,13 +645,17 @@ extension PlayerWindowController {
     }
 
     func refreshHighlightsWork() {
+        if let cameraMosaic {
+            cameraMosaic.setWorkAllowed(allowsHighlightsPictures && director?.hasManualPreparation != true)
+            return
+        }
         guard let grid = livingGrid, !grid.isHidden else { return }
         let visible = allowsHighlightsPictures
         grid.setWorkAllowed(visible && highlights?.gridMotionPaused != true)
         if visible { grid.resumeWorkIfNeeded() }
     }
 
-    private var allowsHighlightsPictures: Bool {
+    var allowsHighlightsPictures: Bool {
         guard let window, window.isVisible, !window.isMiniaturized,
               window.occlusionState.contains(.visible) else { return false }
         return window.isKeyWindow || measuresHighlightsInVisibleWindow
@@ -655,7 +669,7 @@ extension PlayerWindowController {
         analysis.canWork = { [weak self] in
             guard let self else { return false }
             return !isTerminating && !showsHome && core.isPaused && !core.isExporting
-                && core.allowsBackgroundPreview && reviewLanding == nil && livingGrid?.isHidden != false
+                && core.allowsBackgroundPreview && reviewLanding == nil && livingGrid?.isHidden != false && cameraMosaic == nil
                 && window?.isMiniaturized == false && window?.occlusionState.contains(.visible) == true
         }
         analysis.onUpdate = { [weak self] map in
@@ -664,7 +678,7 @@ extension PlayerWindowController {
             if highlightsPopover?.isShown == true { updateHighlightsControls() }
         }
         analysis.onFailure = { [weak self] in self?.showMessage("Some activity samples were unavailable") }
-        analysis.configure(url: info.url, cache: readCache, duration: core.durationSeconds,
+        analysis.configure(url: info.url, cache: readCache, duration: core.durationSeconds, identity: source,
                            shouldYield: core.previewShouldYield)
         activityAnalysis = analysis
         activitySource = source
@@ -692,14 +706,14 @@ extension PlayerWindowController {
             showTimelineControls(animated: false)
             analysis.sample(near: core.currentSeconds)
         } else {
-            closeActivity()
+            closeActivity(keepingAutoAnalysis: true)
             refreshRestingPlaybackControls()
         }
         showsActivity = enabled
         updateHighlightsControls()
     }
 
-    func closeActivity() {
+    func closeActivity(keepingAutoAnalysis: Bool = false) {
         if showsActivity {
             activityRail?.closePreview()
             activityRail?.isHidden = true
@@ -707,6 +721,7 @@ extension PlayerWindowController {
             seekBar.setActivityRail(nil)
         }
         showsActivity = false
+        if keepingAutoAnalysis && activityAnalysis?.automaticallyExpands == true { return }
         if activitySource != nil {
             activityAnalysis?.stop()
             activitySource = nil
@@ -730,7 +745,7 @@ extension PlayerWindowController {
         else { showMessage(direction > 0 ? "No later measured activity" : "No earlier measured activity") }
     }
 
-    private func selectHighlightPicture(pts: Int64) {
+    func selectHighlightPicture(pts: Int64) {
         guard let index = core.index else { return }
         let frame = index.frameNumber(forPTS: pts)
         guard index.pts(forFrame: frame) == pts else {
@@ -740,7 +755,7 @@ extension PlayerWindowController {
         leaveHighlights(frame: frame)
     }
 
-    private func leaveHighlights(frame chosen: Int? = nil, watchesOriginal: Bool = false) {
+    func leaveHighlights(frame chosen: Int? = nil, watchesOriginal: Bool = false) {
         guard let visit = highlights, let index = core.index else {
             discardHighlights()
             return
@@ -752,6 +767,7 @@ extension PlayerWindowController {
         director?.cancelPending()
         directorReturning = false
         let frame = chosen ?? index.nearestFrameNumber(forPTS: visit.picture.pts)
+        closeCameraMosaic()
         highlights = nil
         reviewLanding = nil
         core.pause()
@@ -789,7 +805,7 @@ extension PlayerWindowController {
         updateTransport()
     }
 
-    private func closeLivingGrid() {
+    func closeLivingGrid() {
         guard let grid = livingGrid, !grid.isHidden else { return }
         grid.close()
         grid.isHidden = true
@@ -799,6 +815,7 @@ extension PlayerWindowController {
         highlightsPopover?.performClose(nil)
         guard highlights != nil || highlightsLanding != nil else { return }
         let visit = highlights
+        closeCameraMosaic()
         highlights = nil
         highlightsLanding = nil
         reviewLanding = nil
@@ -831,9 +848,13 @@ extension PlayerWindowController {
             leaveHighlights()
             return true
         }
+        if let cameraMosaic, cameraMosaic.handleKey(event) { return true }
         if let grid = livingGrid, !grid.isHidden, grid.handleKey(event) { return true }
         if let command = keyCommand(for: event), command == .cyclePause {
-            if !event.isARepeat { toggleHighlightsPlayback() }
+            if !event.isARepeat {
+                if let cameraMosaic { cameraMosaic.setComparing(!cameraMosaic.comparing) }
+                else { toggleHighlightsPlayback() }
+            }
             return true
         }
         if let review = visit.review, review.presentation != .grid, modifiers.isEmpty {
@@ -847,7 +868,20 @@ extension PlayerWindowController {
     }
 
     func runHighlightsCommand(_ command: Command) -> Bool {
+        if let cameraMosaic {
+            switch command {
+            case .cameraMosaic, .highlights: leaveHighlights()
+            case .cyclePause: cameraMosaic.setComparing(!cameraMosaic.comparing)
+            case .switchCamera: cameraMosaic.select(camera: 1 - cameraMosaic.selectedCamera)
+            case .cycleMute, .addVolume, .closeFile, .quit, .cycleFullscreen, .setFullscreen: return false
+            default: break
+            }
+            return true
+        }
         switch command {
+        case .cameraMosaic:
+            openCameraMosaic()
+            return true
         case .highlights:
             openHighlightsControls()
             return true
@@ -940,6 +974,8 @@ extension PlayerWindowController {
             window.contentView?.layoutSubtreeIfNeeded()
             print("highlights: screen=\(window.screen?.frame.size ?? .zero) scale=\(window.backingScaleFactor) window=\(window.frame.size)")
             switch scenario {
+            case "07-mosaic": await controller.measureCameraMosaic(window: window)
+            case "08-activity-cache": await controller.measureActivityReuse()
             case "01-grid-3": await controller.measureLivingGrid(window: window)
             case "01-grid-modes": await controller.measureGridMotionModes()
             case "02-pulse-3", "03-map-3", "04-flow-3":
@@ -975,6 +1011,9 @@ extension PlayerWindowController {
         let first = await HighlightsBench.wait { grid.readyTileCount > 0 }
         let firstMS = (HighlightsBench.now - start) * 1000
         HighlightsBench.require(first, "no poster (key=\(window.isKeyWindow), visible=\(window.occlusionState.contains(.visible)), foregroundReady=\(core.allowsBackgroundPreview), yields=\(core.previewShouldYield()))")
+        let animated = await HighlightsBench.wait { grid.motionTransitions > 0 }
+        HighlightsBench.require(animated, "first tile never moved")
+        print(String(format: "grid first_motion_ms=%.1f", (HighlightsBench.now - start) * 1000))
         let moving = await HighlightsBench.wait { grid.simultaneousMovingTiles >= 2 && grid.motionTransitions >= 2 }
         let movingMS = (HighlightsBench.now - start) * 1000
         HighlightsBench.require(moving, "two prepared tiles never moved simultaneously (\(grid.benchState))")
@@ -1206,7 +1245,7 @@ extension PlayerWindowController {
         print("conveyor confirmed_span=2 source=\(position) side_cards=\(conveyorView.readySideCount) animations=0")
     }
 
-    private func pressHighlightsShortcut(_ letter: String, keyCode: UInt16, in window: NSWindow, repeats: Bool = false) {
+    func pressHighlightsShortcut(_ letter: String, keyCode: UInt16, in window: NSWindow, repeats: Bool = false) {
         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control, .shift],
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: letter,
             charactersIgnoringModifiers: letter, isARepeat: repeats, keyCode: keyCode) else { return }
@@ -1305,5 +1344,35 @@ extension PlayerWindowController {
         HighlightsBench.require(restored && core.isPaused && lastFrame?.pts == original.pts,
                                 "canceling auto review did not restore the entry camera and PTS")
         print(String(format: "director auto_changes=1 span=%d join_delta_ms=%.2f restored_entry=1", span + 1, delta * 1000))
+    }
+}
+
+extension PlayerWindowController {
+    func measureActivityReuse() async {
+        setActivityVisible(true)
+        guard let analysis = activityAnalysis else { exit(EXIT_FAILURE) }
+        let loaded = await HighlightsBench.wait { !analysis.map.samples.isEmpty }
+        HighlightsBench.require(loaded, "initial measurements")
+        let count = analysis.map.samples.count
+        setActivityVisible(false)
+        let start = HighlightsBench.now
+        setActivityVisible(true)
+        let reused = await HighlightsBench.wait { analysis.restoredSampleCount >= count }
+        HighlightsBench.require(reused, "cached activity not restored")
+        print("activity restored=\(analysis.restoredSampleCount) ms=\((HighlightsBench.now - start) * 1000)")
+        runHighlightsAction(.autoAnalyze(true))
+        setActivityVisible(false)
+        let grew = await HighlightsBench.wait { analysis.map.samples.count > count }
+        HighlightsBench.require(grew, "idle analysis did not add samples")
+        runHighlightsAction(.autoAnalyze(false))
+        setActivityVisible(true)
+        let before = analysis.map.samples.count
+        try? await Task.sleep(for: .milliseconds(750))
+        HighlightsBench.require(analysis.map.samples.count == before, "activity continued after disabling")
+        openHighlightsControls()
+        if let popup = highlightsControls?.view.window {
+            await HighlightsBench.screenshot("activity-panel", window: popup)
+        }
+        print("activity auto-expanded to \(before), stopped after disabling")
     }
 }

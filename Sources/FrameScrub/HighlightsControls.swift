@@ -42,6 +42,7 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
         var analysisCoverage: Double?
         var heatmapEnabled = false
         var canAnalyzeMore = false
+        var autoAnalyze = false
         var director: DirectorState = .unavailable
         var problem: String?
         var isReviewing = false
@@ -53,6 +54,8 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
         case choosePresentation(Presentation)
         case setHeatmap(Bool)
         case analyzeMore
+        case autoAnalyze(Bool)
+        case openMosaic
         case discoverCameras
         case chooseCamera(CameraSelection)
     }
@@ -81,6 +84,8 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
     private let start = NSButton(title: "Start Review", target: nil, action: nil)
     private let heatmap = NSButton(checkboxWithTitle: "Activity on Timeline", target: nil, action: nil)
     private let analyze = NSButton(title: "Analyze More", target: nil, action: nil)
+    private let mosaic = NSButton(title: "Camera Mosaic", target: nil, action: nil)
+    private let automatic = NSButton(checkboxWithTitle: "Analyze while paused", target: nil, action: nil)
     private let discover = NSButton(title: "Find Pair…", target: nil, action: nil)
     private let camera = NSPopUpButton(frame: .zero, pullsDown: false)
     private lazy var directorRow = Self.row([Self.label("Camera"), NSView(), discover, camera])
@@ -116,11 +121,14 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
 
         for (button, action) in [(grid, #selector(openGrid)), (start, #selector(startReview)),
                                  (heatmap, #selector(toggleHeatmap)), (analyze, #selector(analyzeMore)),
+                                 (automatic, #selector(toggleAutomatic)), (mosaic, #selector(openMosaic)),
                                  (discover, #selector(discoverCameras))] {
             button.target = self
             button.action = action
             button.controlSize = .small
         }
+        mosaic.toolTip = "Compare two synchronized camera files in this folder"
+        automatic.toolTip = "Measure more of this video while paused and visible. Stops when the file closes."
         start.keyEquivalent = "\r"
         camera.target = self
         camera.action = #selector(selectCamera)
@@ -145,9 +153,10 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
             Self.row([sourceSummary, NSView(), estimateSummary]),
             separator,
             Self.row([heatmap, NSView(), analyze]),
+            Self.row([automatic, NSView()]),
             directorRow,
             notice,
-            Self.row([NSView(), start]),
+            Self.row([mosaic, NSView(), start]),
         ]
         let stack = NSStackView(views: rows)
         stack.orientation = .vertical
@@ -210,6 +219,10 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
         amount.isEnabled = available
         length.isEnabled = available
         heatmap.isEnabled = available
+        automatic.isEnabled = available
+        automatic.state = status.autoAnalyze ? .on : .off
+        mosaic.isHidden = status.director == .unavailable || status.isReviewing
+        mosaic.isEnabled = available && status.director != .checking
         grid.isEnabled = available
         start.title = status.isReviewing ? "Apply Plan" : "Start Review"
         start.isEnabled = available && proposedConfiguration() != nil && status.problem == nil
@@ -239,7 +252,7 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
         } else if configuration.program == .flow {
             let coverage = (status.analysisCoverage ?? 0).formatted(.percent.precision(.fractionLength(0)))
             note = "Experimental · \(coverage) measured"
-        } else if status.heatmapEnabled, let measured = status.analysisCoverage {
+        } else if status.heatmapEnabled || status.autoAnalyze, let measured = status.analysisCoverage {
             note = "Activity coverage \(measured.formatted(.percent.precision(.fractionLength(0))))"
         } else {
             note = nil
@@ -364,6 +377,8 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
 
     @objc private func openGrid() { onAction?(.openGrid) }
     @objc private func toggleHeatmap() { onAction?(.setHeatmap(heatmap.state == .on)) }
+    @objc private func toggleAutomatic() { onAction?(.autoAnalyze(automatic.state == .on)) }
+    @objc private func openMosaic() { onAction?(.openMosaic) }
     @objc private func analyzeMore() { onAction?(.analyzeMore) }
     @objc private func discoverCameras() { onAction?(.discoverCameras) }
 

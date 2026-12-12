@@ -232,7 +232,6 @@ import QuartzCore
             case .finished(let deferred, _, _):
                 self.deferred = deferred
                 if deferred, self.source?.foregroundIsBusy == false { self.resumeWorkIfNeeded() }
-            case .motionReady: break
             }
         }
     }

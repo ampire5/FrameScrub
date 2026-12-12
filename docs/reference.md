@@ -614,13 +614,23 @@ export or clear the active playback restriction to use the review.
   Activity Map** or **Activity on Timeline** in Highlights. A peak shows a strong change between sampled
   images, such as a cut, movement or changing light. Quiet measured areas and unmeasured gaps look different.
   Point at a peak for its time and explanation, or click it to seek. **Analyze More** measures more of the file
-  while the player is paused and visible. Playback also has previous and next peak commands.
+  while the player is paused and visible. **Analyze while paused** continues through gaps one window at a
+  time for this visit, even with the track hidden. Reopening Highlights restores measured timings and scores
+  from the local media cache. Preview pictures stay in memory only. Use Clear Media Cache to erase the data.
+  Playback also has previous and next peak commands.
 - **Flow** uses the measured image changes and the Pulse time budget. Unknown areas keep a regular sample.
   Apply a new draft to use more recent measurements and continue the review. The visible coverage shows how
   much of the selected range has been measured.
 - **Conveyor** keeps the current excerpt on the video surface, with one poster on each available side.
   Click a poster, use the arrows or scroll horizontally to move between excerpts. Change the presentation
   to Video, Grid or Conveyor in Highlights.
+- **Camera Mosaic** opens with `Ctrl+Shift+M` or **Playback → Camera Mosaic** on a directly opened file.
+  It uses the same synchronized pair as Smart Director. Filenames such as `Scene first camera.mp4` and
+  `Scene second camera.mp4` also work. Each column represents one time relative to the start of both files.
+  The selected column plays two short silent loops. Missing footage stays blank. Move through time with
+  ← and → or horizontal scrolling. Select an angle with ↑ and ↓ or vertical scrolling. Use + and − to
+  change the interval, hold a tile or press Space to compare the two angles, and press R to replay.
+  Click or press Return to open the pictured frame. Esc returns to the original frame and playback state.
 - **Smart Director** pairs synchronously started files in one folder with matching titles and distinct
   camera markers such as `CAM1` and `CAM 2`. Press `Ctrl+Shift+C` or choose **Playback → Switch Camera**.
   The first press finds the pair and changes to the other angle at the current source time. Press again to
@@ -633,7 +643,7 @@ Play / Pause works during the review. Return or **Watch from Here** plays the or
 seconds of context. Esc restores the entry frame and transport. When a review ends, Play / Pause starts
 it again. The active review pauses when the window is hidden and waits for input before playing again.
 
-Use `show-highlights`, `living-contact-sheet`, `toggle-activity-map`, `previous-activity`,
+Use `show-highlights`, `living-contact-sheet`, `camera-mosaic`, `toggle-activity-map`, `previous-activity`,
 `next-activity` and `switch-camera` to assign these actions in `input.conf`. **Keys and Gestures** shows
 the bindings in use.
 

@@ -200,7 +200,7 @@ public final class InputBindingSource: KeyBindingSource, ObservableObject {
         "save-auto-color folder", "save-vibrance", "save-vibrance folder", "reset-color file", "reset-color folder",
         "cycle fullscreen", "set fullscreen no", "window-fit", "cycle ontop", "toggle-playlist", "show-progress",
         "script-binding stats/display-stats", "show-keys", "cycle-mouse-profile", "close-file", "quit",
-        "show-highlights", "living-contact-sheet", "toggle-activity-map", "previous-activity", "next-activity", "switch-camera",
+        "show-highlights", "living-contact-sheet", "camera-mosaic", "toggle-activity-map", "previous-activity", "next-activity", "switch-camera",
         "cycle mute", "toggle-scrub-audio", "toggle-scrub-audio-pitch",
     ]
 

@@ -99,11 +99,7 @@ public final class GridPreviewDecoder {
             source.imagePool?.set(image, pts: ready.pts, widthPixels: width)
             return [GridPreviewSample(image: image, pts: ready.pts, seconds: index.seconds(forPTS: ready.pts))]
         }
-        let settle = source.readCache.previewInterval(fallback: source.policy.previewSettle, foregroundBusy: source.shouldYield)
-        guard !obsolete, cancellation.wait(for: throttle.delay(at: ProcessInfo.processInfo.systemUptime, interval: settle)),
-              !obsolete else { throw CancellationError() }
-        throttle.started(at: ProcessInfo.processInfo.systemUptime)
-        let decoder = try openDecoder()
+        let decoder = try admittedDecoder()
         let start = max(cell.range.lowerBound, min(cell.target, cell.range.upperBound - duration))
         let end = duration > 0 ? min(cell.range.upperBound, start + duration) : cell.range.upperBound
         let target = index.frameNumber(forSeconds: start)
@@ -150,6 +146,66 @@ public final class GridPreviewDecoder {
         if obsolete { throw CancellationError() }
         if let code = decoder.source.byteReadError { throw FFmpegError(code, "read preview") }
         return results
+    }
+
+    /// Sample a short column at fixed, shared source times. One seek per angle, including
+    /// on VFR sources where a single frame can cover several consecutive sample instants.
+    func mosaicSamples(at times: [Double], duration: Double, width: Int,
+                       maximumBytes: Int, onPoster: (GridPreviewSample) -> Void) throws -> [GridPreviewSample?] {
+        let index = source.index
+        let targets = times.map { CameraMosaicLayout.picture(at: $0, duration: duration, index: index) }
+        var pictures = [GridPreviewSample?](repeating: nil, count: targets.count)
+        guard let first = targets.compactMap({ $0 }).first else { return pictures }
+        guard !obsolete else { throw CancellationError() }
+        if targets.count == 1 {
+            let pts = index.pts(forFrame: first)
+            let image = source.imagePool?.image(pts: pts, widthPixels: width) ??
+                source.frameCache?.frame(first).flatMap { frame in
+                    frame.pts == pts ? thumbnail(for: frame, width: width) : nil
+                }
+            if let image, image.bytesPerRow * image.height <= maximumBytes {
+                return [GridPreviewSample(image: image, pts: pts, seconds: index.seconds(forPTS: pts))]
+            }
+        }
+        let decoder = try admittedDecoder()
+        try decoder.seek(toFrame: first)
+        decoder.skipNonReference(before: first)
+        defer { decoder.skipNonReference(before: nil) }
+        var used = 0
+        var position = 0
+        while position < targets.count && targets[position] == nil { position += 1 }
+        while position < targets.count, let target = targets[position] {
+            try autoreleasepool {
+                guard !obsolete else { throw CancellationError() }
+                guard let frame = try decoder.nextFrame(keepingPrerollFrom: nil, isObsolete: { self.obsolete },
+                                                        onPreroll: { _ in }) else {
+                    throw DirectorMedia.Failure.pictureUnavailable
+                }
+                let pts = index.pts(forFrame: target)
+                if frame.pts < pts { return }
+                guard frame.pts == pts, let image = thumbnail(for: frame, width: width) else {
+                    throw DirectorMedia.Failure.pictureUnavailable
+                }
+                let picture = GridPreviewSample(image: image, pts: pts, seconds: index.seconds(forPTS: pts))
+                guard picture.bytes <= maximumBytes - used else { throw DirectorMedia.Failure.pictureUnavailable }
+                used += picture.bytes
+                if position == 0 { onPoster(picture) }
+                while position < targets.count, targets[position] == target {
+                    pictures[position] = picture
+                    position += 1
+                }
+            }
+        }
+        guard !obsolete else { throw CancellationError() }
+        return pictures
+    }
+
+    private func admittedDecoder() throws -> VideoDecoder {
+        let settle = source.readCache.previewInterval(fallback: source.policy.previewSettle, foregroundBusy: source.shouldYield)
+        guard !obsolete, cancellation.wait(for: throttle.delay(at: ProcessInfo.processInfo.systemUptime, interval: settle)),
+              !obsolete else { throw CancellationError() }
+        throttle.started(at: ProcessInfo.processInfo.systemUptime)
+        return try openDecoder()
     }
 
     private func openDecoder() throws -> VideoDecoder {

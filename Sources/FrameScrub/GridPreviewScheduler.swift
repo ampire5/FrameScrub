@@ -26,7 +26,6 @@ final class GridPreviewScheduler: @unchecked Sendable {
 
     enum Update: Sendable {
         case pictures(slot: Int, [GridPreviewSample], isDetail: Bool)
-        case motionReady
         case finished(deferred: Bool, failed: Bool, diagnostic: String?)
     }
 
@@ -90,7 +89,6 @@ final class GridPreviewScheduler: @unchecked Sendable {
         guard let batch else { return }
         defer { lock.withLock { active = nil } }
         let decoder = GridPreviewDecoder(source: batch.source, cancellation: batch.ticket.cancellation)
-        var motionReady = false
         var deferred = false
         var failed = false
         var diagnostic: String?
@@ -105,10 +103,6 @@ final class GridPreviewScheduler: @unchecked Sendable {
 
         for job in batch.jobs {
             guard !batch.ticket.cancellation.isCancelled else { return }
-            if !job.animated, !motionReady {
-                motionReady = true
-                send(.motionReady)
-            }
             guard !job.hasPoster || job.animated else { continue }
             do {
                 let images = try autoreleasepool {
@@ -136,7 +130,6 @@ final class GridPreviewScheduler: @unchecked Sendable {
                 if batch.source.policy.isNetwork { break }
             }
         }
-        if !motionReady { send(.motionReady) }
         send(.finished(deferred: deferred, failed: failed, diagnostic: diagnostic))
     }
 }

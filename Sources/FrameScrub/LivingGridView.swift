@@ -87,6 +87,7 @@ import QuartzCore
     private var hoverDelay: DispatchWorkItem?
     private var waveTimer: Timer?
     private var movingSlots: [Int] = []
+    private var batchBeganMoving = false
     private var waveStarted = 0.0
     private var lastTick = 0.0
     private var laggedTicks = 0
@@ -354,6 +355,7 @@ import QuartzCore
         generation.cancel()
         scheduler.cancel()
         deferredRequest = nil
+        batchBeganMoving = false
         waveRequest = WaveRequest(autoAnimate: autoAnimate, hoverDetail: hoverDetail,
                                   explicitlyAnimate: explicitlyAnimate)
         clearWave()
@@ -394,9 +396,19 @@ import QuartzCore
         case .pictures(let slot, let images, let isDetail):
             guard let first = images.first, cells.indices.contains(slot), let tile = tiles[safe: slot] else { return }
             if tile.poster == nil { tile.setPoster(first); pictureUpdates += 1 }
-            if images.count > 1, !isDetail || detail == slot { tile.sequence = images }
-        case .motionReady:
-            startWave()
+            // Start the focus immediately. Neighbors join the same clock, without
+            // extending a finite wave or restarting it on a slow volume.
+            guard images.count > 1, !isDetail || detail == slot else { return }
+            if batchBeganMoving {
+                guard waveTimer != nil, laggedTicks <= 1, !movingSlots.contains(slot) else { return }
+                tile.sequence = images
+                movingSlots.append(slot)
+                simultaneousMovingTiles = movingSlots.count
+            } else {
+                tile.sequence = images
+                batchBeganMoving = true
+                startWave()
+            }
         case .finished(let wasDeferred, let failed, let diagnostic):
             deferredRequest = wasDeferred ? waveRequest : nil
             if !wasDeferred, waveRequest?.autoAnimate == true { needsEntryWave = false }

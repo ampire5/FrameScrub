@@ -27,6 +27,10 @@ import FrameScrubCore
     isolated deinit { cancelPending() }
 
     var mode: CameraDecisionPolicy.Mode { policy.mode }
+    func knownVersion(of camera: Int) -> String? { versions[camera] }
+    func rememberMosaicVersion(_ version: String, camera: Int) {
+        if versions[camera] == nil { versions[camera] = version }
+    }
     var hasManualPreparation: Bool { manualCompletion != nil }
 
     func setMode(_ mode: CameraDecisionPolicy.Mode) {

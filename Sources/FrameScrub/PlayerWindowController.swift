@@ -287,6 +287,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     var lastFrame: DecodedFrame?
     var highlights: HighlightsSession?
     var livingGrid: LivingGridView?
+    var mosaicOverlay: CameraMosaicView?
+    var cameraMosaic: CameraMosaicView? {
+        guard let mosaicOverlay, !mosaicOverlay.isHidden else { return nil }
+        return mosaicOverlay
+    }
     var highlightsLanding: (frame: Int, plays: Bool)?
     var reviewLanding: (request: VirtualCutPlayback.Request, frame: Int)?
     var highlightsPopover: NSPopover?
@@ -3473,7 +3478,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func run(_ command: Command) {
         if Self.movesPosition(command) { cancelSequentialScrub() }
         switch command {
-        case .highlights, .livingGrid, .activityMap, .nextActivity, .previousActivity, .switchCamera:
+        case .highlights, .livingGrid, .cameraMosaic, .activityMap, .nextActivity, .previousActivity, .switchCamera:
             break // owned by runHighlightsCommand
         case .frameStep, .frameBackStep:
             if !navigationRibbon.isPresenting { navigationRibbon.clear() }
@@ -4813,7 +4818,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// for the wheel (`updatePrecisionWheel`, the SmartShift button).
     private var playerInFront: Bool {
         NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil && !showsHome
-            && failureView.isHidden && livingGrid?.isHidden != false
+            && failureView.isHidden && livingGrid?.isHidden != false && cameraMosaic == nil
     }
 
     private func isPointer(over view: NSView) -> Bool {
@@ -5043,7 +5048,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 (virtualCut == nil && seekBar.allowsReadyFilmstripRequests && !showsHome && !isTerminating)
         }
         loader.mayRead = { [weak self] in
-            guard let self, livingGrid?.isHidden != false else { return false }
+            guard let self, livingGrid?.isHidden != false && cameraMosaic == nil else { return false }
             guard permitsNavigationPictures || (seekBar.allowsVisibleFilmstripRequests && !showsHome && !isTerminating)
             else { return false }
             return core.allowsBackgroundPreview && virtualCut?.playback.pending == nil && virtualCut?.warm?.preview == nil
@@ -7018,6 +7023,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func windowDidResignKey(_ notification: Notification) {
         if !measuresHighlightsInVisibleWindow {
             livingGrid?.setWorkAllowed(false)
+            cameraMosaic?.setWorkAllowed(false)
             conveyorView?.setWorkAllowed(false)
         }
         stopViewingCursorHide()
@@ -7052,6 +7058,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             filmstripLoader?.resume()
         } else {
             if directorChecking { closeDirector() }
+            else if cameraMosaic != nil { cancelMosaicLanding() }
             else { director?.cancelPending(); directorReturning = false }
             if let review = highlights?.review {
                 review.playback.wantsPlayback = false

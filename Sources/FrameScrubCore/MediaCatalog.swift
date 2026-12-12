@@ -64,19 +64,21 @@ public final class MediaCatalog: @unchecked Sendable {
         }
     }
     public enum Failure: Error { case sqlite(Int32, String), stale, oversized, newerSchema }
-    private let url: URL
+    private let url: URL?
     private let limits: Limits
     private let lock = NSLock()
     private var db: OpaquePointer?
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    public init(url: URL = MediaCatalog.defaultURL, limits: Limits = .init()) { self.url = url; self.limits = limits }
+    /// Passing nil keeps this connection in memory for isolated test sessions.
+    public init(url: URL? = MediaCatalog.defaultURL, limits: Limits = .init()) { self.url = url; self.limits = limits }
     deinit { if let db { sqlite3_close(db) } }
 
     private func open() throws {
         guard db == nil else { return }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let url { try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) }
         do { try connect() } catch Failure.sqlite(let code, _) where code == SQLITE_NOTADB || code == SQLITE_CORRUPT {
             if let db { sqlite3_close(db); self.db = nil }
+            guard let url else { throw Failure.sqlite(code, "memory catalog") }
             // Move only this disposable cache's files. Do not touch user state or unrelated files.
             let suffix = ".corrupt-last" // retain at most one disposable recovery snapshot
             for tail in ["", "-wal", "-shm"] {
@@ -95,7 +97,7 @@ public final class MediaCatalog: @unchecked Sendable {
     }
     private func connect() throws {
         var connection: OpaquePointer?
-        let code = sqlite3_open_v2(url.path, &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
+        let code = sqlite3_open_v2(url?.path ?? ":memory:", &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
         db = connection
         guard code == SQLITE_OK else { throw failure(code) }
         sqlite3_busy_timeout(db, 200)
@@ -109,6 +111,8 @@ public final class MediaCatalog: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS images(path TEXT NOT NULL, identity TEXT NOT NULL, variant TEXT NOT NULL,
           payload BLOB NOT NULL, bytes INTEGER NOT NULL, used REAL NOT NULL, PRIMARY KEY(path, variant));
         CREATE INDEX IF NOT EXISTS images_used ON images(used);
+        CREATE TABLE IF NOT EXISTS activity_windows(path TEXT NOT NULL, identity TEXT NOT NULL, reader INTEGER NOT NULL,
+          start REAL NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(path, start));
         CREATE TABLE IF NOT EXISTS recursive_folder_listings(path TEXT PRIMARY KEY, scanned REAL NOT NULL,
           entries BLOB NOT NULL);
         CREATE INDEX IF NOT EXISTS recursive_folder_listings_scanned ON recursive_folder_listings(scanned);
@@ -252,6 +256,55 @@ public final class MediaCatalog: @unchecked Sendable {
             } catch { try? sql("ROLLBACK"); throw error }
         }
     }
+    /// One record per completed six-second window. Keep this additive table separate
+    /// from media facts so a later analysis never overwrites a metadata probe.
+    func activityWindows(for id: MediaFileIdentity, reader: Int, limit: Int) throws -> [Data] {
+        try lock.withLock {
+            try open()
+            let s = try statement("""
+                SELECT payload FROM activity_windows WHERE path=? AND identity=? AND reader=?
+                  AND length(payload)<=? ORDER BY rowid DESC LIMIT ?
+                """)
+            defer { sqlite3_finalize(s) }
+            bind(id.path, 1, s); bind(id.key, 2, s)
+            sqlite3_bind_int64(s, 3, Int64(reader))
+            sqlite3_bind_int64(s, 4, Int64(ActivityMapCache.windowBytes))
+            sqlite3_bind_int64(s, 5, Int64(limit))
+            var windows: [Data] = []
+            while true {
+                let code = sqlite3_step(s)
+                if code == SQLITE_DONE { return windows }
+                guard code == SQLITE_ROW else { throw failure(code) }
+                windows.append(data(s, 0))
+            }
+        }
+    }
+
+    func storeActivityWindow(_ bytes: Data, for id: MediaFileIdentity, reader: Int, start: Double) throws {
+        // Rowid increases on replacement as well as insertion. Removing older rowids
+        // keeps a strict worst-case payload cap without a table scan on every write.
+        let capacity = min(limits.metadataEntries, limits.metadataTotalBytes / ActivityMapCache.windowBytes)
+        guard capacity > 0, bytes.count <= min(limits.metadataBytes, ActivityMapCache.windowBytes) else {
+            throw Failure.oversized
+        }
+        guard id.isCurrent else { throw Failure.stale }
+        try lock.withLock {
+            try open()
+            try sql("BEGIN IMMEDIATE")
+            do {
+                let s = try statement("INSERT OR REPLACE INTO activity_windows VALUES(?,?,?,?,?)")
+                defer { sqlite3_finalize(s) }
+                bind(id.path, 1, s); bind(id.key, 2, s)
+                sqlite3_bind_int64(s, 3, Int64(reader))
+                sqlite3_bind_double(s, 4, start)
+                bind(bytes, 5, s)
+                try done(s)
+                try sql("DELETE FROM activity_windows WHERE rowid <= last_insert_rowid() - \(capacity)")
+                try sql("COMMIT")
+            } catch { try? sql("ROLLBACK"); throw error }
+        }
+    }
+
     public func image(_ id: MediaFileIdentity, variant: String) throws -> Data? {
         try lock.withLock {
             try open()
@@ -356,7 +409,8 @@ public final class MediaCatalog: @unchecked Sendable {
                     try scalar("SELECT bytes FROM totals WHERE kind='images'"))
         }
         let disk = ["", "-wal", "-shm"].reduce(Int64(0)) { total, tail in
-            total + ((try? FileManager.default.attributesOfItem(atPath: url.path + tail)[.size] as? NSNumber)?.int64Value ?? 0)
+            guard let url else { return total }
+            return total + ((try? FileManager.default.attributesOfItem(atPath: url.path + tail)[.size] as? NSNumber)?.int64Value ?? 0)
         }
         return Statistics(images: counts.0, metadata: counts.1, imageBytes: counts.2, diskBytes: disk)
     }
@@ -413,7 +467,7 @@ public final class MediaCatalog: @unchecked Sendable {
             if fstatat(AT_FDCWD, volume.path, &st, 0) == 0 { devices[Int64(st.st_dev)] = volume }
         }
         var removed = 0
-        for table in ["images", "metadata"] {
+        for table in ["images", "metadata", "activity_windows"] {
             let lastRow: Int64 = try lock.withLock { try open(); return Int64(try scalar("SELECT COALESCE(MAX(rowid),0) FROM \(table)")) }
             var cursor: Int64 = 0
             while true {
@@ -487,6 +541,6 @@ public final class MediaCatalog: @unchecked Sendable {
         }
     }
     public func clear() async throws {
-        try await clearTables(["images", "metadata"])
+        try await clearTables(["images", "metadata", "activity_windows"])
     }
 }

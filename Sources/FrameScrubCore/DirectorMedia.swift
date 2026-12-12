@@ -72,21 +72,8 @@ public enum DirectorMedia {
               requiredCoverageEnd.map({ $0 <= duration }) ?? true else {
             throw Failure.noCoverage
         }
-        let version = try VirtualCutMediaVersion.read(from: cache)
-        guard expectedVersion.map({ $0 == version }) ?? true else { throw Failure.changed }
-        guard !obsolete() else { throw CancellationError() }
-
-        // Keep only one exact angle index. Use header-only extraction and the existing 8 MiB cut-index limit.
-        let maxFrames = (8 << 20) / MemoryLayout<Int64>.stride
-        let indexCache = try PreviewByteSource.makeCache(sharing: cache, isCancelled: obsolete)
-        guard prepared.source.approximateIndex().frameCount <= maxFrames,
-              let index = try MediaSource.containerIndex(url: url, readCache: indexCache, isCancelled: obsolete),
-              index.isExact, index.frameCount > 0, index.frameCount <= maxFrames,
-              index.timeBase == prepared.source.timeBase, index.zeroPTS == prepared.source.startPTS else {
-            throw Failure.exactIndexUnavailable
-        }
-        guard !obsolete() else { throw CancellationError() }
-        let alternate = Source(identity: identity, index: index, cache: cache, rotation: prepared.source.rotationClockwise)
+        let (version, alternate) = try verifiedSource(prepared, identity: identity, cache: cache,
+                                                      expectedVersion: expectedVersion, obsolete: obsolete)
         let sampleEnd = automatic ? min(bounds?.upperBound ?? duration, seconds + 0.8) : nil
         if automatic, sampleEnd.map({ $0 - seconds < 0.6 }) ?? true { return nil }
         let result = try inspect(alternate, at: seconds, bounds: bounds, sampleEnd: sampleEnd, obsolete: obsolete)
@@ -101,7 +88,28 @@ public enum DirectorMedia {
         guard !obsolete() else { throw CancellationError() }
         keepPrepared = true
         return Destination(cameraIndex: camera, identity: identity, version: version, prepared: prepared,
-                           index: index, frame: result.frame)
+                           index: alternate.index, frame: result.frame)
+    }
+
+    /// The Mosaic preview and the final handoff must agree on media version and the PTS origin.
+    static func verifiedSource(_ prepared: PreparedOpen, identity: MediaFileIdentity, cache: ReadCache,
+                               expectedVersion: String?, obsolete: @escaping @Sendable () -> Bool) throws -> (String, Source) {
+        let version = try VirtualCutMediaVersion.read(from: cache)
+        guard expectedVersion.map({ $0 == version }) ?? true else { throw Failure.changed }
+        guard !obsolete() else { throw CancellationError() }
+
+        // Keep only one exact angle index. Use header-only extraction and the existing 8 MiB cut-index limit.
+        let maxFrames = (8 << 20) / MemoryLayout<Int64>.stride
+        let indexCache = try PreviewByteSource.makeCache(sharing: cache, isCancelled: obsolete)
+        guard prepared.source.approximateIndex().frameCount <= maxFrames,
+              let index = try MediaSource.containerIndex(url: prepared.url, readCache: indexCache, isCancelled: obsolete),
+              index.isExact, index.frameCount > 0, index.frameCount <= maxFrames,
+              index.timeBase == prepared.source.timeBase, index.zeroPTS == prepared.source.startPTS else {
+            throw Failure.exactIndexUnavailable
+        }
+        guard !obsolete() else { throw CancellationError() }
+        let alternate = Source(identity: identity, index: index, cache: cache, rotation: prepared.source.rotationClockwise)
+        return (version, alternate)
     }
 
     private struct Sample {

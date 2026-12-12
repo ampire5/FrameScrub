@@ -567,7 +567,8 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
 entry source identity, frame PTS, focus and transport. Browsing the contact sheet parks playback.
 `GridPreviewScheduler` owns one replaceable utility batch. `GridPreviewDecoder` reads through a cancellable
 cursor on the existing byte cache, reuses ready posters, and collects each moving tile in one sequential
-decode. The view switches prepared pictures on a finite timer. Layout changes, focus and visibility changes,
+decode. The first ready sequence starts one finite timer. Subsequent tiles join its elapsed time and
+cannot restart a completed wave. Layout changes, focus and visibility changes,
 and file replacement invalidate pending deliveries. Closing the view releases picture sequences and timers.
 
 `HighlightPlan` uses `VirtualCutTimeline` for source and program time. The review reuses the active
@@ -581,8 +582,11 @@ its two adjacent posters. A return to the source uses the exact paused seek path
 Core and the window suppress temporary resume positions, Recent posters and external viewing progress for
 the duration of the visit.
 
-`ActivityAnalysis` works only after enabling the activity track or requesting more samples. Each bounded
-window compares actual timestamps. A per-window utility slot and shared reader cancellation also cover source
+Opening Highlights restores previous activity measurements through `ActivityMapCache` on the utility worker.
+The disposable `MediaCatalog` table stores only completed windows keyed by media identity and analysis version.
+`ActivityAnalysis` decodes on track activation, explicit expansion or opt-in idle analysis. The latter waits for a
+visible paused player, selects one remaining gap at a time and stops on exhaustion, error or cancellation.
+Each bounded window compares actual timestamps. A per-window utility slot and shared reader cancellation also cover source
 changes on mounted media. `ActivityProjection` preserves visible peaks and measured coverage. Flow takes a
 snapshot of the map and returns a plan. Published excerpts stay fixed until the user applies a new draft.
 
@@ -595,6 +599,15 @@ fragment boundary. The destination uses the normal native open, exact index and 
 is one playback clock and audio output, and a manual choice invalidates the outstanding auto decision. The
 entry camera is reverified before restoring its visit. A source change, Home or window close discards pending
 work. The optional components allocate workers on demand.
+
+`PlayerWindowController+CameraMosaic` uses that same pair and visit for two rows of synchronized previews.
+`CameraMosaicView` keeps a reusable hidden overlay and releases its images, timer and observers on close.
+`CameraMosaicLayout` maps the common instant to a covering PTS on each exact index. The latest-only
+`CameraMosaicScheduler` owns the temporary alternate open and `CameraMosaicMedia` decoders per viewport.
+Moving the viewport cancels the previous batch. Foreground readiness resumes deferred work.
+On selection the director verifies the alternate version and pictured PTS before the controller installs it.
+Cancel restores the previous mode and source. See `CameraMosaicTests`, `ActivityMapCacheTests` and the
+[window checks](bench/2026-12-12-camera-mosaic.md).
 
 The UI, `AppDelegate`, app icon presentation, `PlayerCore` and its delegate are main-actor owned; isolated teardown closes the player on that actor.
 `FolderColors`, `FolderSorts` and `ColorMemory` enforce their existing main-thread contract with `@MainActor`.

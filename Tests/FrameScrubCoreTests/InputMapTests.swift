@@ -413,7 +413,9 @@ import Testing
         #expect(map.command(for: KeyChord(key: "h", modifiers: .shift)) == .cycleSubjectFocus)
         #expect(Command.parse("cycle-subject-focus") == .cycleSubjectFocus)
         #expect(map.command(for: KeyChord.parse("Alt+h")!) == .toggleSubjectFocusPanel)
-        #expect(map.bindings.count == 158)
+        #expect(map.bindings.count == 159)
+        #expect(map.command(for: KeyChord.parse("Ctrl+Shift+m")!) == .cameraMosaic)
+        #expect(Command.parse("camera-mosaic") == .cameraMosaic)
         #expect(map.command(for: KeyChord.parse("Ctrl+Shift+g")!) == .livingGrid)
         #expect(map.command(for: KeyChord.parse("Ctrl+Shift+h")!) == .activityMap)
         #expect(map.command(for: KeyChord.parse("Ctrl+Shift+c")!) == .switchCamera)
@@ -444,7 +446,7 @@ import Testing
             ("u", .toggleUpscaler), ("U", .cycleUpscaler), ("9", .addVolume(-2)), ("0", .addVolume(2)),
             ("m", .cycleMute), ("i", .stats), ("o", .showProgress), ("?", .showKeys),
             ("Meta+c", .copyFrame), ("Meta+O", .revealFrames), ("Meta+g", .goTo), ("Meta+BS", .deleteFile),
-            ("Ctrl+Shift+g", .livingGrid), ("Ctrl+Shift+h", .activityMap), ("Ctrl+Shift+c", .switchCamera),
+            ("Ctrl+Shift+g", .livingGrid), ("Ctrl+Shift+m", .cameraMosaic), ("Ctrl+Shift+h", .activityMap), ("Ctrl+Shift+c", .switchCamera),
             ("ESC", .setFullscreen(false)), ("MBTN_LEFT_DBL", .showInFolder), ("MBTN_MID", .cycleFullscreen),
             ("ENTER", .showInFolder), ("Meta+UP", .showInFolder),
             ("MBTN_RIGHT", .cyclePause),

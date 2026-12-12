@@ -11,6 +11,7 @@ final class HighlightsSession {
     weak var responder: NSResponder?
     var review: Review?
     var gridMotionPaused = false
+    var previousCameraMode: CameraDecisionPolicy.Mode?
 
     final class Review {
         let plan: HighlightPlan
