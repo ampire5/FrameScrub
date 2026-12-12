@@ -49,7 +49,7 @@ public struct SequentialScrub {
     }
 
     private var pending = 0
-    private var waitingForPresentation = false
+    public private(set) var waitingForPresentation = false
 
     public init() {}
 
@@ -82,6 +82,14 @@ public struct SequentialScrub {
     }
 
     public mutating func finishStep() { waitingForPresentation = false }
+
+    /// The in-flight step already moved the playhead. Only the unapplied distance remains.
+    public mutating func finishFailedStep() -> Int {
+        guard waitingForPresentation else { return 0 }
+        let remaining = pending
+        self = SequentialScrub()
+        return remaining
+    }
 }
 
 /// Turns horizontal scroll input into frame steps (positive = forward).

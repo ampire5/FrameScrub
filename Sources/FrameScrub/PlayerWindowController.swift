@@ -21,8 +21,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// the page that claimed it first. Dropped when the page goes away.
     private var pluginActions: [(page: Int, actions: [PluginAction])] = []
     private let gestures: GestureRouter
-    private var sequentialScrub = SequentialScrub()
-    private var sequentialScrubInput: (source: MouseHaptics.Source, ticks: Bool, fresh: Bool)?
+    private var sequentialScrub = SequentialScrubCoordinator()
 #if DEBUG
     private var onBenchSequentialScrubPresented: ((Int) -> Void)?
 #endif
@@ -179,6 +178,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var miniFilmstripPinned = UserDefaults.standard.bool(forKey: PlayerWindowController.miniPinKey)
     private let goToField = GoToField()
     private let seekBar = SeekBarView()
+    private struct TimelineMarks {
+        let revision: UInt64
+        let ranges: [ClosedRange<Int>]
+        let leadIns: [ClosedRange<Int>]
+        let openMark: Int?
+    }
+    private var timelineMarks: TimelineMarks?
     private var exportRangePrompt: ExportRangePrompt?
     private var exportRangePromptWidth: NSLayoutConstraint?
     private var virtualCut: VirtualCutSession?
@@ -205,7 +211,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var cutBenchEarlyPosters = Set<Int>()
     private var cutBenchLandingHits = 0
     private var isVirtualCutBench = false
-    private var onVRBenchCopy: ((Data, Int) -> Void)?
+    private var onBenchFrameCopy: ((Data, Int) -> Void)?
     private var cutBenchRequest = 0
     private var cutBenchPresented = 0
     private var cutBenchStarted = 0.0
@@ -1534,7 +1540,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if seekBar.keepsControlsForVoiceOver { revealSeekBar(linger: false) }
         else { refreshRestingPlaybackControls() }
         slots.isEnabled = true
-        artifactFilterPanel?.refreshEnabled()
+        artifactFilterPanel?.refreshSwitch()
         home.isParked = true
         homeSource?.stopImages()
         if let window, let outerFrame {
@@ -1963,6 +1969,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Leaves the file (its position is kept for the next open); framescrub.conf's colour applies again.
     private func closeCore() {
         cancelSequentialScrub()
+        setPendingTimelinePicture(nil)
+        timelineMarks = nil
         stopViewingCursorHide()
         dismissExportRangePrompt()
         closeExportSheet()
@@ -1998,7 +2006,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func colorFileChanged() {
         colorMemory.open(core.isWebStream ? nil : core.url, size: core.readCache?.fileSize)
         core.apply(effectiveConfig())
-        artifactFilterPanel?.refreshEnabled()
+        artifactFilterPanel?.refreshSwitch()
         SettingsPanel.refreshFolderOverrides()
     }
 
@@ -2744,6 +2752,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             self?.renderHoverPicture()
         }
         core.capturePresentedFrame = { [weak self] in self?.videoView.captureState ?? .ordinary }
+        videoView.onTimelinePresentation = { [weak self] frame, shown in
+            guard let self, seekBar.pendingPicture == frame else { return }
+            setPendingTimelinePicture(nil)
+            if !shown { showMessage("Frame \(frame) could not be displayed") }
+        }
         core.captureVRView = { [weak self] in self?.captureVRView(seconds: $0) }
         videoView.onOtherButton = { [weak self] button, keys, rightHeld, time in
             self?.buttons.appKitDown(button, keys: keys, rightHeld: rightHeld, at: time)
@@ -3451,7 +3464,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 return
             }
             refreshArtifactFilterSwitch()
-            showMessage("Filters: \(enabled ? "on" : "off") · file")
+            showMessage("Filters \(enabled ? "on" : "off") for this video")
         case .saveArtifactFilters:
             saveArtifactFilters()
         case .toggleArtifactFilterPanel:
@@ -3558,18 +3571,17 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         showMessage("Filter strength \(Int((value * 100).rounded()))%" + (bypassed ? " (bypassed)" : ""))
     }
 
-    var artifactFiltersEnabled: Bool? {
-        guard core.url != nil, !showsHome else { return nil }
-        return core.config.artifactFilters.enabled
+    var artifactFilterSwitch: ArtifactFilterSwitch? {
+        showsHome ? nil : core.artifactFilterSwitch
     }
 
     private func refreshArtifactFilterSwitch() {
         videoView.artifactSettings = core.config.artifactFilters
-        artifactFilterPanel?.refreshEnabled()
+        artifactFilterPanel?.refreshSwitch()
     }
 
     private func saveArtifactFilters() {
-        guard artifactFiltersEnabled != nil else {
+        guard artifactFilterSwitch != nil else {
             haptics.play(.error)
             showMessage("No video open")
             return
@@ -3577,7 +3589,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         Task { [weak self, core, preferences] in
             do {
                 guard let enabled = try await core.saveArtifactFiltersAsDefault(in: preferences) else { return }
-                self?.showMessage("Filters: \(enabled ? "on" : "off") saved as default")
+                self?.refreshArtifactFilterSwitch()
+                self?.showMessage("Default filters set to \(enabled ? "on" : "off")")
             } catch {
                 self?.showMessage("Cannot save filter default: \(error)", duration: 4)
             }
@@ -4111,14 +4124,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             // Keep at most 50 ms of nominal display slots beyond the picture already in flight.
             let refreshRate = window?.screen?.maximumFramesPerSecond ?? 60
             let slots = max(1, refreshRate / 20)
-            let freshInput = fresh || sequentialScrubInput?.fresh == true
-            if let jump = sequentialScrub.offer(frames, limit: slots) {
-                cancelSequentialScrub()
-                applyDeviceScrub(jump, ticks: ticks, from: source, fresh: freshInput)
-                return
-            }
-            sequentialScrubInput = (source, ticks, freshInput)
-            advanceSequentialScrub()
+            let input = SequentialScrubCoordinator.Input(source: source, ticks: ticks, fresh: fresh)
+            applySequentialScrub(sequentialScrub.offer(frames, limit: slots, input: input, ready: adjacentScrubFrameReady))
         } else {
             cancelSequentialScrub()
             applyDeviceScrub(frames, ticks: ticks, from: source, fresh: fresh)
@@ -4135,45 +4142,41 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         recordNavigation(from: origin)
     }
 
-    private func advanceSequentialScrub() {
-        guard videoView.awaitingScrubFrame == nil, let input = sequentialScrubInput else { return }
-        let position = core.position
-        let cache = core.cache
-        guard let step = sequentialScrub.beginStep(nextFrameReady: { cache.hasReadyFrame(position + $0) }) else {
-            sequentialScrubInput = nil
+    private func adjacentScrubFrameReady(_ offset: Int) -> Bool {
+        core.cache.hasReadyFrame(core.position + offset)
+    }
+
+    private func applySequentialScrub(_ move: SequentialScrubCoordinator.Move?) {
+        switch move {
+        case nil:
             return
-        }
-        let direction: Int
-        switch step {
-        case let .jump(frames):
-            cancelSequentialScrub()
+        case let .jump(frames, input):
+            videoView.cancelScrubPresentation()
             applyDeviceScrub(frames, ticks: input.ticks, from: input.source, fresh: input.fresh)
-            return
-        case let .present(stepDirection): direction = stepDirection
-        }
-        sequentialScrubInput?.fresh = false
-        let expected = position + direction
-        applyDeviceScrub(direction, ticks: input.ticks, from: input.source, fresh: input.fresh, exactPictureOnly: true)
-        guard core.position == expected, !core.cache.isUndecodable(expected) else {
-            cancelSequentialScrub()
-            return
-        }
-        videoView.waitForScrubPresentation(of: expected) { [weak self] presented in
-            guard let self else { return }
-            guard presented, core.isPaused, core.position == expected else { cancelSequentialScrub(); return }
+        case let .present(direction, input):
+            let expected = core.position + direction
+            applyDeviceScrub(direction, ticks: input.ticks, from: input.source, fresh: input.fresh, exactPictureOnly: true)
+            guard core.position == expected, !core.cache.isUndecodable(expected) else {
+                cancelSequentialScrub()
+                return
+            }
+            videoView.waitForScrubPresentation(of: expected) { [weak self] result in
+                guard let self else { return }
+                guard core.isPaused, core.position == expected, !showsHome,
+                      window?.occlusionState.contains(.visible) == true else {
+                    cancelSequentialScrub()
+                    return
+                }
 #if DEBUG
-            onBenchSequentialScrubPresented?(expected)
+                if case .presented = result { onBenchSequentialScrubPresented?(expected) }
 #endif
-            sequentialScrub.finishStep()
-            advanceSequentialScrub()
+                applySequentialScrub(sequentialScrub.complete(result, ready: adjacentScrubFrameReady))
+            }
         }
     }
 
     private func cancelSequentialScrub() {
-        guard sequentialScrubInput != nil else { return }
-        sequentialScrub = SequentialScrub()
-        sequentialScrubInput = nil
-        videoView.cancelScrubPresentation()
+        if sequentialScrub.cancel() { videoView.cancelScrubPresentation() }
     }
 
     /// A `scrub-edge` wheel step (mouse spec §5.4): drags the mark edge while `heldButton` is down; its release
@@ -5508,7 +5511,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private func updateSeekBar() {
+#if DEBUG
+        let measured = seekBar.timelineWorkBench
+        let started = measured.map { _ in StartupTrace.threadCPU() } ?? 0
+        defer { measured?.updateCPU.append(StartupTrace.threadCPU() - started) }
+#endif
         if let session = virtualCut {
+            setPendingTimelinePicture(nil)
             let state = session.playback
             let span = state.pending?.location.spanIndex ?? state.failure?.location.spanIndex ?? state.activeSpan ?? 0
             seekBar.updateVirtualCut(time: state.position, span: span, paused: core.isPaused,
@@ -5516,22 +5525,67 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             updateTransport()
             return
         }
+        let position = core.position
+        if core.isPaused, core.index != nil, let delivered = core.displayedFrame,
+           delivered != position || seekBar.pendingPicture == position,
+           !core.cache.isUndecodable(position), !showsHome {
+            setPendingTimelinePicture(position)
+        } else {
+            setPendingTimelinePicture(nil)
+        }
         seekBar.showSourceSegments(core.segments?.ranges ?? [], locked: core.segmentsLocked)
-        let marks = core.marks
-        // What each clip gets before its mark from the keyframe it starts on (exact index only).
-        let leadIns = core.index.map { index in
-            index.isExact ? marks.segments.compactMap { segment -> ClosedRange<Int>? in
-                let keyframe = index.keyframe(atOrBefore: segment.start)
-                return keyframe < segment.start ? keyframe...(segment.start - 1) : nil
-            } : []
-        } ?? []
+#if DEBUG
+        let mappingStarted = measured.map { _ in StartupTrace.threadCPU() } ?? 0
+#endif
+        let marks = markProjection()
+#if DEBUG
+        measured?.markMapping.append(StartupTrace.threadCPU() - mappingStarted)
+#endif
         seekBar.updateTimeline(index: core.index, duration: core.durationSeconds, paused: core.isPaused,
                                uprightSize: previewPictureSize, geometry: previewDisplayGeometry,
                                previewSettle: core.previewSettle)
-        seekBar.update(frameCount: core.frameCount, position: core.position, cached: core.cache.cachedRanges(),
-                       loopA: core.loopA, loopB: core.loopB, marks: marks.segments.map { $0.start...$0.end },
-                       leadIns: leadIns, openMark: marks.open, text: "\(core.progressText)   frame \(core.position)")
+#if DEBUG
+        let cached: [ClosedRange<Int>]
+        if let measured {
+            let result = core.cache.measureCachedRanges()
+            cached = result.ranges
+            measured.recordCache(wait: result.wait, work: result.work, rebuilt: result.rebuilt,
+                                 residentFrames: result.residentFrames)
+        } else {
+            cached = core.cache.cachedRanges()
+        }
+#else
+        let cached = core.cache.cachedRanges()
+#endif
+        seekBar.update(frameCount: core.frameCount, position: core.position, cached: cached,
+                       loopA: core.loopA, loopB: core.loopB, marks: marks.ranges,
+                       leadIns: marks.leadIns, openMark: marks.openMark, text: "\(core.progressText)   frame \(core.position)")
         updateTransport()
+    }
+
+    private func markProjection() -> TimelineMarks {
+        let revision = core.timelineMarkRevision
+        if let timelineMarks, timelineMarks.revision == revision { return timelineMarks }
+
+        let marks = core.marks
+        // What each clip gets before its mark from the keyframe it starts on (exact index only).
+        var leadIns: [ClosedRange<Int>] = []
+        if let index = core.index, index.isExact {
+            leadIns = marks.segments.compactMap { segment in
+                let keyframe = index.keyframe(atOrBefore: segment.start)
+                return keyframe < segment.start ? keyframe...(segment.start - 1) : nil
+            }
+        }
+        let projection = TimelineMarks(revision: revision, ranges: marks.segments.map { $0.start...$0.end },
+                                       leadIns: leadIns, openMark: marks.open)
+        timelineMarks = projection
+        return projection
+    }
+
+    private func setPendingTimelinePicture(_ frame: Int?) {
+        guard seekBar.pendingPicture != frame else { return }
+        videoView.timelinePresentationTarget = frame
+        seekBar.setPendingPicture(frame)
     }
 
     /// Refresh only the controls whose values changed; file navigation belongs to the playlist slot.
@@ -5633,8 +5687,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         slots = SlotsController(container: container, above: failureView, config: globalConfig, playlistView: playlistPanel)
         slots.makeArtifactFilterPanel = { [weak self] in
             let panel = ArtifactFilterPanelView()
-            panel.settings = { [weak self] in self?.core.config.artifactFilters ?? .init() }
-            panel.canToggle = { [weak self] in self?.artifactFiltersEnabled != nil }
+            panel.settings = { [weak self] in self?.globalConfig.artifactFilters ?? .init() }
+            panel.currentSwitch = { [weak self] in self?.artifactFilterSwitch }
             panel.toggleEnabled = { [weak self] in self?.runCommand(.toggleArtifactFilters) }
             panel.update = { [weak self] keys, edit in
                 guard let self else { return }
@@ -6715,7 +6769,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     func player(_ player: PlayerCore, copyImage data: Data, frame: Int, note: String?) {
-        if let onVRBenchCopy { onVRBenchCopy(data, frame); return }
+        if let onBenchFrameCopy { onBenchFrameCopy(data, frame); return }
         let board = NSPasteboard.general
         board.clearContents()
         guard board.setData(data, forType: .png) else { showMessage("Copy failed"); return }
@@ -6820,6 +6874,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             filmstripLoader?.resume()
         } else {
             cancelSequentialScrub()
+            setPendingTimelinePicture(nil)
             showCursorAfterScrub()
             stopViewingCursorHide()
             navigationRibbon.clear()
@@ -8024,10 +8079,10 @@ extension PlayerWindowController {
         let naming = FrameNaming(directoryTemplate: core.config.frameDirectory, fileTemplate: core.config.frameTemplate)
         let rotation = core.info?.rotationClockwise ?? 0
         var copies: [(data: Data, frame: Int)] = []
-        onVRBenchCopy = { copies.append(($0, $1)) }
+        onBenchFrameCopy = { copies.append(($0, $1)) }
         defer {
             videoView.benchHoldVRPresentation = false
-            onVRBenchCopy = nil
+            onBenchFrameCopy = nil
         }
         core.seek(toFrame: 8)
         guard await wait({
@@ -8248,6 +8303,14 @@ extension PlayerWindowController {
                     precondition(!controller.navigationRibbon.isPresenting, "Navigation should respect disabled auto-show")
                     precondition(press([.command]) && controller.filmstripShown && !preferences.config.navigationFilmstrip,
                                  "Command-L should open the full strip independently of auto-show")
+                    controller.window?.layoutIfNeeded()
+                    let visible = controller.visibleArea
+                    let frame = visible.frame
+                    let bottom = visible.owningView!.convert(NSPoint(x: frame.midX, y: frame.minY), to: nil)
+                    let localBottom = controller.seekBar.convert(bottom, from: nil)
+                    precondition(localBottom.y == -8 && controller.seekBar.isInRevealZone(bottom),
+                                 "The real window's bottom inset must be inside the timeline reveal zone")
+                    print("window timeline edge: bottom local y=\(localBottom.y), reveal zone=true")
                     precondition(press([.option, .command]) && preferences.config.navigationFilmstrip &&
                                  controller.filmstripShown && !controller.navigationRibbon.isPresenting,
                                  "Turning auto-show on should leave the full strip open")
@@ -8852,8 +8915,10 @@ extension PlayerWindowController {
                 await benchHomeFolderReturn(bench.urls[0], checkInfoPanel: checkInfoPanel)
             case .open, .close: await benchOpenRequests(bench)
             case .hover: await benchHover(bench)
-            case .sequentialScrub: await benchSequentialScrub(bench.urls[0])
+            case .sequentialScrub: await benchSequentialScrub(bench.urls[0], replacement: bench.urls.dropFirst().first)
             case .precisionScroll: await benchPrecisionScroll(bench.urls[0])
+            case .frameCapture: await benchFrameCapture(bench.urls[0])
+            case .timelineUpdates: await benchTimelineUpdates(bench.urls[0], replacement: bench.urls.dropFirst().first)
             case .cursor:
                 if let failure = await benchViewingCursor(bench.urls[0]) { WindowLifecycleBench.fail(failure) }
             }
@@ -8871,6 +8936,131 @@ extension PlayerWindowController {
         return false
     }
 
+    private func benchTimelineUpdates(_ clip: URL, replacement: URL?) async {
+        let environment = ProcessInfo.processInfo.environment
+        let coldPlayback = environment["FRAMESCRUB_TIMELINE_BENCH_COLD_PLAYBACK"] == "1"
+        guard let raw = environment["FRAMESCRUB_TIMELINE_BENCH_MARKS"],
+              let markCount = Int(raw), [0, 100, 1000].contains(markCount) else {
+            WindowLifecycleBench.fail("set FRAMESCRUB_TIMELINE_BENCH_MARKS to 0, 100, or 1000")
+        }
+        let fileBytes = await Task.detached(priority: .utility) {
+            try? clip.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
+        }.value
+        guard let fileBytes else { WindowLifecycleBench.fail("cannot stat timeline test clip") }
+        let marks = (0..<markCount).map { offset in
+            [Double(4 * offset + 1) / 24, Double(4 * offset + 2) / 24]
+        }
+        resumeStore.save(.init(position: 15, marks: marks), for: clip, size: fileBytes)
+        await benchOpenPicture(clip)
+        guard await benchWait({ core.index?.isExact == true &&
+            core.displayedFrame == core.position && window?.occlusionState.contains(.visible) == true }),
+              core.frameCount >= 4000, core.marks.segments.count == markCount else {
+            WindowLifecycleBench.fail("timeline fixture must be indexed, visible, 24 fps and 4000+ frames; got \(core.marks.segments.count) marks")
+        }
+        print("timeline-updates: pid=\(getpid()) marks=\(markCount) size=\(seekBar.bounds.size) frames=\(core.frameCount)")
+        for visible in [true, false] {
+            setAlwaysShowPlaybackControls(visible)
+            if seekBar.filmPinned != visible { seekBar.toggleFilmPin() }
+            for phase in ["paused", "scrub", "playback"] {
+                core.pause()
+                let origin = 360 + (visible ? 0 : 1400)
+                core.seek(toFrame: origin)
+                guard await benchWait({ core.displayedFrame == origin }) else {
+                    WindowLifecycleBench.fail("timeline phase did not reach starting frame")
+                }
+                hideSeekBarWork?.cancel()
+                hideSeekBarWork = nil
+                seekBar.keepsControlsWhenPaused = visible
+                seekBar.setFilmRevealed(visible, force: true)
+                seekBar.setPlaybackControlsVisible(visible)
+                seekBar.alphaValue = visible ? 1 : 0
+                seekBar.refreshVisibility()
+                try? await Task.sleep(for: .milliseconds(700))
+                let clearsCache = coldPlayback && phase == "playback"
+                if clearsCache { core.cache.removeAll() }
+                let measured = TimelineWorkBench(startFrame: core.position)
+                seekBar.timelineWorkBench = measured
+                switch phase {
+                case "scrub":
+                    for turn in 0..<72 {
+                        perform([.scrubFrames(turn < 36 ? 10 : -10, ticks: false)], from: .menu, fresh: turn == 0)
+                        try? await Task.sleep(for: .milliseconds(16))
+                    }
+                case "playback":
+                    core.play()
+                    try? await Task.sleep(for: .seconds(3))
+                default:
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                seekBar.timelineWorkBench = nil
+                guard (seekBar.alphaValue > 0.01) == visible, seekBar.showsFilmstrip == visible else {
+                    WindowLifecycleBench.fail("timeline visibility changed during \(phase)")
+                }
+                if clearsCache, core.position <= measured.startFrame || (visible && measured.cacheRebuilds.count < 2) {
+                    WindowLifecycleBench.fail("cold playback must advance while the cache changes")
+                }
+                measured.lines(marks: markCount, phase: clearsCache ? "playback-cold" : phase,
+                               visible: visible, endFrame: core.position)
+                    .forEach { print($0) }
+            }
+        }
+        if markCount == 1000 { await verifyTimelineMarkGeometry(replacement: replacement) }
+    }
+
+    private func verifyTimelineMarkGeometry(replacement: URL?) async {
+        core.pause()
+        setAlwaysShowPlaybackControls(true)
+        if !seekBar.filmPinned { seekBar.toggleFilmPin() }
+        updateSeekBar()
+
+        func check(_ step: String) {
+            let actual = seekBar.benchMarkGeometry
+            let expected = core.marks.segments.map { $0.start...$0.end }
+            let expectedLeadIns: [ClosedRange<Int>]
+            if let index = core.index, index.isExact {
+                expectedLeadIns = expected.compactMap { mark in
+                    let key = index.keyframe(atOrBefore: mark.lowerBound)
+                    return key < mark.lowerBound ? key...(mark.lowerBound - 1) : nil
+                }
+            } else {
+                expectedLeadIns = []
+            }
+            guard actual.marks == expected, actual.leadIns == expectedLeadIns, actual.open == core.marks.open else {
+                WindowLifecycleBench.fail("stale mark ranges or keyframe lead-ins after \(step)")
+            }
+        }
+
+        check("opening with an exact index")
+        guard let first = core.marks.segments.first, first.start > 0 else {
+            WindowLifecycleBench.fail("first mark is unavailable for projection regression")
+        }
+        let handle = MarkEdgeHandle.segment(frame: first.start, edge: .start)
+        guard core.beginMarkEdgeDrag(handle) else { WindowLifecycleBench.fail("could not begin first mark drag") }
+        core.moveMarkEdge(toFrame: 0)
+        guard core.marks.segments.first?.start == 0 else { WindowLifecycleBench.fail("the mark did not move") }
+        check("drag")
+        core.cancelEdgeDrag()
+        guard core.marks.segments.first == first else { WindowLifecycleBench.fail("cancel did not restore mark") }
+        check("cancel")
+        guard core.beginMarkEdgeDrag(handle) else { WindowLifecycleBench.fail("could not begin second mark drag") }
+        core.moveMarkEdge(toFrame: 0)
+        core.endEdgeDrag()
+        check("commit")
+        core.undoMarks()
+        guard core.marks.segments.first == first else { WindowLifecycleBench.fail("undo did not restore mark") }
+        check("undo")
+        core.redoMarks()
+        guard core.marks.segments.first?.start == 0 else { WindowLifecycleBench.fail("redo did not move mark") }
+        check("redo")
+
+        if let replacement {
+            await benchOpenPicture(replacement)
+            guard core.marks.isEmpty else { WindowLifecycleBench.fail("replacement retained old marks") }
+            check("replacing the file")
+        }
+        print("timeline-updates: mark geometry passed for exact index, drag, cancel, commit, undo, redo\(replacement != nil ? ", and file replacement" : "")")
+    }
+
     private func benchPressClose() {
         guard let window, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                 timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "w",
@@ -8886,7 +9076,120 @@ extension PlayerWindowController {
         }
     }
 
-    private func benchSequentialScrub(_ url: URL) async {
+    private func benchFrameCapture(_ url: URL) async {
+        await benchOpenPicture(url)
+        guard await benchWait({ core.index?.isExact == true && core.frameCount > 921 }) else {
+            WindowLifecycleBench.fail("frame capture requires a numbered, indexed fixture")
+        }
+        var shown: Int?
+        var copied: [(Data, Int)] = []
+        videoView.onBenchFramePresented = { shown = $0 }
+        onBenchFrameCopy = { copied.append(($0, $1)) }
+        defer { videoView.onBenchFramePresented = nil; onBenchFrameCopy = nil }
+        setAlwaysShowPlaybackControls(true)
+        func select(_ frame: Int, cold: Bool = false) {
+            positionWillMove()
+            if cold { core.cache.removeAll() }
+            core.seek(toFrame: frame)
+        }
+        func prepareColdSeek() async {
+            select(100)
+            guard await benchWait({ shown == 100 }) else { WindowLifecycleBench.fail("frame 100 never appeared") }
+            select(900, cold: true)
+            guard core.position == 900, shown == 100, !core.cache.hasReadyFrame(900) else {
+                WindowLifecycleBench.fail("seek did not leave frame 900 pending")
+            }
+        }
+        func imageNumber(_ data: Data) -> Int? {
+            guard let image = NSBitmapImageRep(data: data), image.pixelsWide == 320, image.pixelsHigh == 180 else { return nil }
+            return (0..<10).reduce(0) { number, bit in
+                let white = image.colorAt(x: 40 + bit * 26, y: 133)?.usingColorSpace(.deviceRGB)?.redComponent ?? 0
+                return number + (white > 0.5 ? 1 << bit : 0)
+            }
+        }
+
+        await prepareColdSeek()
+        let label = NSAccessibility.unignoredChildren(from: [seekBar]).compactMap { $0 as? NSView }
+            .first { $0.accessibilityRole() == .slider }?.accessibilityValueDescription()
+        guard seekBar.pendingPicture == 900, label?.contains("Waiting for picture") == true else {
+            WindowLifecycleBench.fail("the timeline did not distinguish the pending frame from the displayed frame")
+        }
+        print("frame capture pending: shown=\(shown ?? -1), selected=\(core.position), AX=\(label ?? "nil")")
+        if let directory = ProcessInfo.processInfo.environment["FRAMESCRUB_FRAME_CAPTURE_SHOTS"] {
+            func capture(_ name: String) {
+                window?.layoutIfNeeded()
+                seekBar.layoutSubtreeIfNeeded()
+                seekBar.displayIfNeeded()
+                guard let image = seekBar.bitmapImageRepForCachingDisplay(in: seekBar.bounds) else {
+                    WindowLifecycleBench.fail("could not capture the timeline")
+                }
+                seekBar.cacheDisplay(in: seekBar.bounds, to: image)
+                guard let png = image.representation(using: .png, properties: [:]) else {
+                    WindowLifecycleBench.fail("could not encode the timeline")
+                }
+                let path = URL(filePath: directory, directoryHint: .isDirectory).appending(path: name + ".png")
+                do { try png.write(to: path) }
+                catch { WindowLifecycleBench.fail("could not write the timeline capture: \(error)") }
+            }
+            for (name, revealed) in [("folded", false), ("filmstrip", true)] {
+                seekBar.setFilmRevealed(revealed)
+                seekBar.setPendingPicture(nil)
+                capture("\(name)-before")
+                seekBar.setPendingPicture(900)
+                capture("\(name)-pending")
+            }
+        }
+        runInput(.copyFrame, from: .menu)
+        guard await benchWait({ copied.count == 1 && shown == 900 && seekBar.pendingPicture == nil }),
+              copied[0].1 == 900, imageNumber(copied[0].0) == 900 else {
+            WindowLifecycleBench.fail("copy did not produce the numbered target, got \(copied.map { ($0.1, imageNumber($0.0)) })")
+        }
+        await prepareColdSeek()
+        runInput(.screenshot, from: .menu)
+        guard await benchWait({ core.lastSavedURL != nil && shown == 900 }), let saved = core.lastSavedURL,
+              saved.lastPathComponent.contains("f000900"), let data = try? Data(contentsOf: saved), imageNumber(data) == 900 else {
+            WindowLifecycleBench.fail("save did not produce the numbered target")
+        }
+        print("frame capture paused: copy=900 save=\(saved.lastPathComponent)")
+
+        await prepareColdSeek()
+        runInput(.copyFrame, from: .menu)
+        runInput(.screenshot, from: .menu)
+        select(400)
+        guard await benchWait({ shown == 400 }), copied.count == 1, core.lastSavedURL == saved else {
+            WindowLifecycleBench.fail("superseded capture was delivered or sought to the wrong frame")
+        }
+        await prepareColdSeek()
+        runInput(.markIn, from: .menu)
+        guard core.marks.open == 900 else { WindowLifecycleBench.fail("mark used a frame other than 900") }
+        await prepareColdSeek()
+        runInput(.abLoop, from: .menu)
+        select(920)
+        runInput(.abLoop, from: .menu)
+        guard core.loopA == 900, core.loopB == 920 else { WindowLifecycleBench.fail("A–B used frames other than 900–920") }
+        print("frame capture paused: replacement=400 mark=900 A–B=900–920")
+
+        runInput(.abLoop, from: .menu)
+        select(100)
+        guard await benchWait({ shown == 100 }) else { WindowLifecycleBench.fail("could not reset the playback sample") }
+        var consecutive = 0
+        videoView.onBenchFramePresented = { frame in
+            if let previous = shown, previous == frame { return }
+            consecutive = shown.map { (1...3).contains(frame - $0) } == true ? consecutive + 1 : 0
+            shown = frame
+        }
+        core.play()
+        guard await benchWait({ consecutive >= 4 && !core.isPaused }),
+              let delivered = core.displayedFrame else { WindowLifecycleBench.fail("playback did not present a picture") }
+        let shownAtCommand = shown
+        runInput(.copyFrame, from: .menu)
+        guard await benchWait({ copied.count == 2 }), copied[1].1 == delivered,
+              imageNumber(copied[1].0) == delivered else { WindowLifecycleBench.fail("playing capture did not match the delivered frame") }
+        core.pause()
+        print("frame capture playing: shown=\(shownAtCommand ?? -1), delivered=\(delivered), copied=\(copied[1].1)")
+    }
+
+    private func benchSequentialScrub(_ url: URL, replacement: URL?) async {
         await benchOpenPicture(url)
         guard await benchWait({ core.index?.isExact == true && window?.occlusionState.contains(.visible) == true }) else {
             WindowLifecycleBench.fail("sequential scrub needs a visible window and an indexed fixture")
@@ -8903,6 +9206,7 @@ extension PlayerWindowController {
 
         var frames: [Int] = []
         onBenchSequentialScrubPresented = { frames.append($0) }
+        if slots >= 3 { await benchFailedSequentialScrub() }
         let started = CACurrentMediaTime()
         perform([.scrubFrames(slots, ticks: false)], from: .menu, fresh: true)
         guard await benchWait({ videoView.awaitingScrubFrame == nil }), frames == Array(21...(20 + slots)) else {
@@ -8931,6 +9235,97 @@ extension PlayerWindowController {
         print(String(format: "sequential-scrub: %d consecutive presentations in %.1f ms. Reversal %d → %d. Cold jump %d → %d.",
                      slots, elapsed, origin + 1, origin, coldOrigin, core.position))
         onBenchSequentialScrubPresented = nil
+        if slots >= 3 { await benchCancelledSequentialScrub(replacement: replacement) }
+    }
+
+    private func benchPendingSequentialScrub(beforeInput: () -> Void = {}) async -> (Bool) -> Void {
+        core.seek(toFrame: 20)
+        guard await benchWait({ core.displayedFrame == 20 && core.cache.hasReadyFrame(21) }) else {
+            WindowLifecycleBench.fail("sequential scrub could not warm frame 21")
+        }
+        var reply: ((Bool) -> Void)?
+        videoView.interceptBenchScrubPresentation = { reply = $0 }
+        defer { videoView.interceptBenchScrubPresentation = nil }
+        beforeInput()
+        perform([.scrubFrames(3, ticks: false)], from: .menu, fresh: true)
+        guard core.position == 21, videoView.awaitingScrubFrame == 21, let reply else {
+            WindowLifecycleBench.fail("frame 21 was not awaiting presentation")
+        }
+        return reply
+    }
+
+    private func benchFailedSequentialScrub() async {
+        var presented: [Int] = []
+        let reply = await benchPendingSequentialScrub {
+            videoView.onBenchFramePresented = { presented.append($0) }
+        }
+        defer { videoView.onBenchFramePresented = nil }
+        reply(false)
+        guard core.position == 23, videoView.awaitingScrubFrame == nil else {
+            WindowLifecycleBench.fail("failed presentation of 21 landed on \(core.position), expected 23")
+        }
+        guard await benchWait({ presented.contains(23) }), !presented.contains(21), !presented.contains(22) else {
+            WindowLifecycleBench.fail("failed presentation drew \(presented), expected only the target")
+        }
+        print("sequential-scrub failed presentation: applied 21, landed \(core.position), drawn \(presented)")
+        core.seek(toFrame: 20)
+        guard await benchWait({ core.displayedFrame == 20 }) else { WindowLifecycleBench.fail("could not reset origin") }
+    }
+
+    private func benchCancelledSequentialScrub(replacement: URL?) async {
+        let lostFocus = await benchPendingSequentialScrub()
+        windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: window))
+        lostFocus(false)
+        guard core.position == 21, videoView.awaitingScrubFrame == nil else {
+            WindowLifecycleBench.fail("late response moved the playhead after loss of focus")
+        }
+        let newer = await benchPendingSequentialScrub()
+        lostFocus(false)
+        guard core.position == 21, videoView.awaitingScrubFrame == 21 else {
+            WindowLifecycleBench.fail("an old reply disturbed a newer request for the same frame")
+        }
+        newer(false)
+        guard core.position == 23, videoView.awaitingScrubFrame == nil else {
+            WindowLifecycleBench.fail("the newer request did not retain its remaining distance")
+        }
+
+        let showedHome = await benchPendingSequentialScrub()
+        showHome()
+        showedHome(false)
+        guard core.position == 21, videoView.awaitingScrubFrame == nil else {
+            WindowLifecycleBench.fail("late response moved the playhead in Home")
+        }
+        hideHome()
+
+        let sought = await benchPendingSequentialScrub()
+        runInput(.seek(3, .exact), from: .menu)
+        let target = core.position
+        sought(false)
+        guard target != 21, core.position == target, videoView.awaitingScrubFrame == nil else {
+            WindowLifecycleBench.fail("late response moved the playhead after another seek")
+        }
+
+        let reversed = await benchPendingSequentialScrub()
+        perform([.scrubFrames(-1, ticks: false)], from: .menu, fresh: false)
+        reversed(false)
+        guard core.position == 20, videoView.awaitingScrubFrame == nil else {
+            WindowLifecycleBench.fail("failure after reversal kept the previous forward distance")
+        }
+        print("sequential-scrub cancellation: focus, Home, seek and reversal passed")
+
+        if let replacement {
+            let changedFile = await benchPendingSequentialScrub()
+            let previous = core.url
+            let previousTime = core.currentSeconds
+            await benchOpenPicture(replacement)
+            let landing = core.position
+            changedFile(false)
+            guard let previous, let remembered = resumeStore.entry(for: previous)?.position,
+                  abs(remembered - previousTime) < 0.000_001, core.position == landing, videoView.awaitingScrubFrame == nil else {
+                WindowLifecycleBench.fail("stale response changed the position of the previous or new file")
+            }
+            print("sequential-scrub cancellation: replacement file passed")
+        }
     }
 
     private func benchPrecisionScroll(_ url: URL) async {

@@ -14,13 +14,22 @@ For editors, reviewers, animators, photographers pulling stills from video — a
 ![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-green)
 ![Stash](https://img.shields.io/badge/works%20with-Stash-8a2be2)
 
-<img src="docs/images/seek.webp" alt="FrameScrub playing CHARGE with the seek-bar preview and keyframe lens">
+<img src="docs/images/seek.webp" alt="FrameScrub showing a synthetic landscape, playback controls and the expanded filmstrip">
 
-<sub><i>CHARGE</i> (Blender Studio, CC BY 4.0) in 4K AV1. Hover the seek bar: a preview of that exact frame and a lens of the keyframes around it.</sub>
+<sub>The expanded filmstrip shows nearby frames around the playhead. The progress bar below it covers the whole video.</sub>
 
 </div>
 
 ---
+
+## Find and save a frame
+
+1. Press `⌘O` to open a video. If it’s playing, press `Space` to pause.
+2. Press `⌘G`, enter a time such as `0:10` or a frame number such as `f240`, and press Return. Use `,` and `.` to step backward or forward one frame.
+3. Press `⇧⌫` to return to where the jump began. Press it again to return to the frame you just left.
+4. Press `s` to save the current frame. Click the save confirmation to reveal it in Finder.
+
+These are the default Classic shortcuts. Press `?` and search **Keys and Gestures** for your active bindings.
 
 ## Why FrameScrub
 
@@ -44,6 +53,7 @@ FrameScrub is built for folders of hundreds of videos on a NAS.
 - **Shares are first-class.** One read cache per file for every decoder keeps seeks fast over SMB; a share that is asleep or gone gets a clear message, and Return tries again.
 - **Black bars are found and cropped** across the whole file; the window keeps its size, so switching videos never resizes it.
 - **Your Stash library** in Home's sidebar, with progress reported back (see [Stash](#stash)).
+- **Everything search** in Home’s sidebar after you save a connection in Network Everything. Open videos from results or browse matching folders in File View. [Everything setup](docs/reference.md#everything-search)
 
 ## Numbers
 
@@ -87,7 +97,7 @@ MacBook Pro, M4 Max, macOS 27. Reproduce with `scripts/measure-startup.sh` and `
 - Frame stepping both ways, horizontal-scroll scrubbing, Precision Scroll on Logitech mice, scrub audio that plays backward like tape (`⌥M`).
 - Shuttle at 1/2/4/8× forward and backward; reverse playback is silent and loops A-B backward too.
 - **Keyframe lens** on the seek bar: hover for the keyframes ±20 s around that point and how far the nearest ones are; scroll over the bar to walk the preview from keyframe to keyframe, click to go there.
-- **Viewing timeline:** a full-width filmstrip with a time lens (seconds near the playhead, larger intervals towards the ends) and a linear overview for direct seeking. A compact playback capsule appears on hover. The mini filmstrip shows nearby thumbnails and playback position during navigation. Use `⌥⌘L` to show it and `⌥⇧⌘L` to remember it across launches. The playlist slot and `<` / `>` switch files.
+- **Viewing timeline:** a full-width filmstrip with a time lens (seconds near the playhead, larger intervals towards the ends) and a linear overview for direct seeking. Press `⌘L` to show or fold the filmstrip. The mini filmstrip shows nearby thumbnails and playback position during navigation. Use `⌥⌘L` to toggle automatic reveals and `⌥⇧⌘L` to pin it across launches. The playlist slot and `<` / `>` switch files.
 - Scene detection: jump to the next scene or back to the start of this one.
 - `⌘G` goes to a time or frame number; `Shift+Backspace` goes back to before the last seek; a frame step shows the frame type (`K`, `I`, `P`, `B`); hold `/` for 2×.
 - A-B loop, cut marks with drag-to-adjust edges and `⌘Z` undo, play only the marked parts.
@@ -98,7 +108,7 @@ MacBook Pro, M4 Max, macOS 27. Reproduce with `scripts/measure-startup.sh` and `
 **Picture**
 - MetalFX upscaling and HDR tone mapping; optional Apple low-latency super resolution and frame interpolation for supported SDR sources.
 - **Temporal Noise Filter** in Display reduces noise at native resolution on supported sources, including 4K and 10-bit HDR. By default it runs once the frame settles after a pause or scrub. If a result is unavailable, the original frame stays visible. While enabled, this filter takes precedence over frame interpolation.
-- **Display cleanup and grain:** debanding, luma-guided chroma cleanup, edge cleanup, and optional SDR grain. Debanding and chroma cleanup run before scaling, and grain runs after scaling and sharpening. Each effect starts off. Press `N` to bypass or restore the filter chain and `⌥N` to open its controls. Split and changed-pixel views show what the filters affect.
+- **Display cleanup and grain:** debanding, luma-guided chroma cleanup, edge cleanup, and optional SDR grain. Debanding and chroma cleanup run before scaling, and grain runs after scaling and sharpening. Each effect starts off. Press `n` to bypass or restore the filter chain and `⌥n` to open its controls. Split and changed-pixel views show what the filters affect.
 - **Subject Focus** uses person detection to soften, darken or desaturate the background. Press `h` to toggle, `H` to cycle the looks and `⌥H` to open the panel and tune a custom look.
 - Per-scene auto colour and vibrance, remembered per file and per folder.
 - Aspect overrides (16:9, 4:3, 2.35:1, square pixels, …).

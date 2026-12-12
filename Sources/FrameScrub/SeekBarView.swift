@@ -59,6 +59,12 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     }
 
     private let timelineSlider = TimelineSlider()
+#if DEBUG
+    var timelineWorkBench: TimelineWorkBench?
+    var benchMarkGeometry: (marks: [ClosedRange<Int>], leadIns: [ClosedRange<Int>], open: Int?) {
+        (marks, leadIns, openMark)
+    }
+#endif
     private let filmGlass = TimelineGlass(radius: 8)
     private let filmPictures = TimelineInk()
     private let ink = TimelineInk()
@@ -161,6 +167,8 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     private var duration = 0.0
     private var paused = true
     private var frameCount = 0
+    private var frameDescription = ""
+    private(set) var pendingPicture: Int?
     private var position = 0
     private var cached: [ClosedRange<Int>] = []
     private var loopA: Int?
@@ -826,9 +834,22 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         self.frameCount = frameCount; self.position = position; self.cached = cached
         if let transitionFrame, position != transitionFrame { stopFilmTransition() }
         self.loopA = loopA; self.loopB = loopB; self.marks = marks; self.leadIns = leadIns; self.openMark = openMark
-        timelineSlider.setAccessibilityValueDescription(text)
+        frameDescription = text
+        updateTimelineAccessibilityDescription()
         updateDesiredImages()
         if playbackVisible || wantsFilm { needsDisplay = true }
+    }
+
+    func setPendingPicture(_ frame: Int?) {
+        guard pendingPicture != frame else { return }
+        pendingPicture = frame
+        updateTimelineAccessibilityDescription()
+        if playbackVisible || wantsFilm { needsDisplay = true }
+    }
+
+    private func updateTimelineAccessibilityDescription() {
+        let description = pendingPicture == nil ? frameDescription : "\(frameDescription) · Waiting for picture"
+        timelineSlider.setAccessibilityValueDescription(description)
     }
     private func seekFromAccessibility(to seconds: Double) -> Bool {
         guard seconds.isFinite, let onFilmSeek else { return false }
@@ -1089,6 +1110,11 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     }
     private func drawSurface() {
         guard wantsFilm || playbackVisible else { return }
+#if DEBUG
+        let measured = timelineWorkBench
+        let started = measured.map { _ in StartupTrace.threadCPU() } ?? 0
+        defer { measured?.surfacePaint.append(StartupTrace.threadCPU() - started) }
+#endif
         if !wantsFilm {
             NSColor(white: 0, alpha: 0.58).setFill()
             let plate = NSRect(x: 0, y: 0, width: bounds.width, height: timeline.maxY)
@@ -1104,7 +1130,9 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         }
         guard playbackVisible else { return }
         drawPositionRanges(in: track)
-        let text = if cutTimeline != nil, let timelineStatus {
+        let text = if let pendingPicture {
+            "→ \(pendingPicture.formatted())"
+        } else if cutTimeline != nil, let timelineStatus {
             "\(timelineStatus) · \(TimelinePositionText.position(currentSeconds, duration: duration))"
         } else { timelineStatus ?? compactTime(currentSeconds) }
         let time = text as NSString
@@ -1170,6 +1198,11 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     }
     private func drawFilmPictures() {
         guard duration > 0, wantsFilm || collapsingFilm != nil else { return }
+#if DEBUG
+        let measured = timelineWorkBench
+        let started = measured.map { _ in StartupTrace.threadCPU() } ?? 0
+        defer { measured?.picturePaint.append(StartupTrace.threadCPU() - started) }
+#endif
         let layout = collapsingFilm?.layout ?? cutEdgeGesture?.layout ?? filmLayout
         let rect = collapsingFilm?.rect ?? film
         NSGraphicsContext.saveGraphicsState()
@@ -1209,7 +1242,8 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     private func drawFilmReadouts(in layout: TimelineFilmLayout, head: CGFloat) {
         let y = cutEdges == nil ? film.minY + 3 : film.minY + 13
         let row = NSRect(x: film.minX, y: y, width: film.width, height: film.maxY - y)
-        guard let readout = FilmstripReadout(time: currentSeconds, duration: duration, anchor: head, in: row),
+        guard let readout = FilmstripReadout(time: currentSeconds, duration: duration, anchor: head, in: row,
+                                           pendingFrame: pendingPicture),
               readout.timeRect.height + 1 <= row.height else { return }
         let target: (text: String, x: CGFloat)?
         if let fraction = overviewHoverFraction {
@@ -1241,7 +1275,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             }
         }
         var frames: [String] = []
-        if cutTimeline == nil, frameCount > 0 {
+        if pendingPicture == nil, cutTimeline == nil, frameCount > 0 {
             let current = position.formatted()
             let last = (frameCount - 1).formatted()
             frames = ["Frame \(current) / \(index?.isExact == true ? "" : "≈")\(last)", "Fr \(current)"]

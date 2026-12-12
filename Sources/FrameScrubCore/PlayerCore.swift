@@ -112,7 +112,9 @@ public final class PlayerCore {
     public private(set) var vrExportTracksForeground = false
     private var exportKeyframeLanding: Int?
     private var lastExportProgress = 0
-    public private(set) var index: FrameIndex?
+    public private(set) var index: FrameIndex? {
+        didSet { timelineMarkRevision &+= 1 }
+    }
     public private(set) var position = 0
     public private(set) var isPaused = true
     public private(set) var speed = 1.0
@@ -143,7 +145,11 @@ public final class PlayerCore {
     /// The last `(currentSegment, segmentsLocked)` passed to `onSegmentChange`.
     private var announcedSegment: (current: Int?, locked: Bool) = (nil, false)
     /// Cut marks of the open file (cut marks spec §2) and their ⌘Z history.
-    public private(set) var marks = CutMarks()
+    /// Marks and their keyframe lead-ins change only when the marks or the source index changes.
+    public private(set) var timelineMarkRevision: UInt64 = 0
+    public private(set) var marks = CutMarks() {
+        didSet { timelineMarkRevision &+= 1 }
+    }
     private var marksHistory = CutHistory()
     public var canUndoMarks: Bool { marksHistory.canUndo }
     public var canRedoMarks: Bool { marksHistory.canRedo }
@@ -610,6 +616,12 @@ public final class PlayerCore {
         config.artifactFilters.enabled = artifactFiltersOverride ?? artifactFiltersDefaultEnabled
     }
 
+    public var artifactFilterSwitch: ArtifactFilterSwitch? {
+        guard url != nil else { return nil }
+        guard let enabled = artifactFiltersOverride else { return .inherited(artifactFiltersDefaultEnabled) }
+        return resumeStore != nil && artifactFilterResumeKey != nil ? .videoOverride(enabled) : .currentOpen(enabled)
+    }
+
     public func toggleArtifactFilters() -> Bool? {
         guard url != nil else { return nil }
         let enabled = !config.artifactFilters.enabled
@@ -617,7 +629,8 @@ public final class PlayerCore {
         return enabled
     }
 
-    /// Promote the current switch without altering the picture. A later toggle or open owns any newer state.
+    /// Promote the current switch without altering the picture. A later toggle or open owns any newer file state.
+    /// Returns nil when a newer preference supersedes the default.
     @discardableResult
     public func saveArtifactFiltersAsDefault(in preferences: PreferencesStore) async throws -> Bool? {
         guard url != nil else { return nil }
@@ -625,7 +638,8 @@ public final class PlayerCore {
         let openedSession = session
         let revision = artifactFiltersRevision
         try await preferences.updatePersisted(["artifact-enabled"]) { $0.artifactFilters.enabled = enabled }
-        if session == openedSession, artifactFiltersRevision == revision, preferences.config.artifactFilters.enabled == enabled {
+        guard preferences.config.artifactFilters.enabled == enabled else { return nil }
+        if session == openedSession, artifactFiltersRevision == revision {
             artifactFiltersDefaultEnabled = enabled
             setArtifactFiltersOverride(nil)
         }

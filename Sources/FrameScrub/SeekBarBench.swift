@@ -5,6 +5,22 @@ import QuartzCore
 
 /// A bench of the actual app view, not a duplicate UI in the bench target.
 @MainActor enum SeekBarBench {
+    private static func checkFoldedRevealZone(_ bar: SeekBarView) {
+        precondition(!bar.playbackVisible, "The boundary check needs hidden playback controls")
+        for (y, expectedInZone) in [(-8.0, true), (15.0, true), (16.0, false), (17.0, false)] {
+            let point = bar.convert(NSPoint(x: bar.bounds.midX, y: y), to: nil)
+            bar.updateFilmPointer(point)
+            let local = bar.convert(point, from: nil)
+            let inZone = bar.isInRevealZone(point)
+            print("folded-film-edge: window y=\(point.y), local y=\(local.y), " +
+                  "reveal zone=\(inZone), controls=\(bar.playbackVisible), film=\(bar.showsFilmstrip)")
+            precondition(inZone == expectedInZone, "The folded timeline reveal band is −8 ≤ y < 16")
+            precondition(!bar.showsFilmstrip, "The pointer must leave the future film area before it can reveal the strip")
+        }
+        let belowInset = bar.convert(NSPoint(x: bar.bounds.midX, y: -9), to: nil)
+        precondition(!bar.isInRevealZone(belowInset), "The reveal zone must stop at the window's bottom inset")
+    }
+
     private static func checkAccessibleTimeline() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 120),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -53,6 +69,7 @@ import QuartzCore
     }
 
     static func run() -> Never {
+        setbuf(stdout, nil)
         if CommandLine.arguments.contains("--bench-keyframe-cost") { runKeyframeCost() }
         if CommandLine.arguments.contains("--bench-film-prewarm") { runPrewarm() }
         if CommandLine.arguments.contains("--bench-navigation-ribbon") { PlayerWindowController.runNavigationRibbonBench() }
@@ -154,13 +171,19 @@ import QuartzCore
             exit(EXIT_SUCCESS)
         }
         if CommandLine.arguments.contains("--verify-film-fold-hover") {
-            geometryBar.updateFilmPointer(filmPoint)
+            geometryBar.keepsControlsForVoiceOver = false
+            // Match the player window's bottom inset and send all hover points in window coordinates.
+            geometryBar.setFrameOrigin(NSPoint(x: 0, y: 8))
+            let hoverPoint = geometryBar.convert(filmPoint, to: nil)
+            geometryBar.setPlaybackControlsVisible(false)
+            geometryBar.updateFilmPointer(hoverPoint)
             precondition(geometryBar.showsFilmstrip)
             geometryBar.toggleFilmVisibility()
-            geometryBar.updateFilmPointer(filmPoint)
-            precondition(!geometryBar.showsFilmstrip, "Folding should suppress the current hover")
+            geometryBar.updateFilmPointer(hoverPoint)
+            precondition(!geometryBar.showsFilmstrip, "Folding should suppress a stationary pointer")
+            checkFoldedRevealZone(geometryBar)
             geometryBar.updateFilmPointer(nil)
-            geometryBar.updateFilmPointer(filmPoint)
+            geometryBar.updateFilmPointer(hoverPoint)
             precondition(geometryBar.showsFilmstrip, "A fresh hover should reveal the folded strip again")
             geometryBar.updateFilmPointer(nil)
             geometryBar.toggleFilmVisibility()
@@ -168,7 +191,7 @@ import QuartzCore
             geometryBar.updateFilmPointer(nil)
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
             precondition(geometryBar.showsFilmstrip, "A keyboard reveal must wait for the pointer to reach the strip")
-            geometryBar.updateFilmPointer(filmPoint)
+            geometryBar.updateFilmPointer(hoverPoint)
             geometryBar.updateFilmPointer(nil)
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
             precondition(!geometryBar.showsFilmstrip, "Leaving after entering should fold the keyboard-revealed strip")
@@ -279,8 +302,8 @@ import QuartzCore
                      "Hiding playback controls must leave the film in place")
         geometryBar.toggleFilmVisibility()
         geometryBar.updateFilmPointer(filmPoint)
-        precondition(geometryBar.isInRevealZone(filmPoint) && !geometryBar.showsFilmstrip,
-                     "The edge must reveal only the timeline after the strip was explicitly folded")
+        precondition(!geometryBar.showsFilmstrip, "Folding must suppress the current hover after playback resumes")
+        checkFoldedRevealZone(geometryBar)
         geometryBar.setPlaybackControlsVisible(true)
         let foldedMargin = NSPoint(x: 450, y: 26)
         sendPointer(.mouseMoved, at: foldedMargin)
@@ -720,7 +743,11 @@ import QuartzCore
             print("hidden-film-check\tpassed: late image cached without redraw, playback quiet, no requests or motion")
         }
         if let bar = finalBar, !CommandLine.arguments.contains("--offscreen") {
+            window.level = .floating
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            window.center()
             window.makeKeyAndOrderFront(nil); app.activate()
+            window.orderFrontRegardless()
             let visibleDeadline = Date().addingTimeInterval(3)
             while !window.occlusionState.contains(.visible), Date() < visibleDeadline { spin(0.05) }
             precondition(window.occlusionState.contains(.visible), "Interaction checks need an unobscured window")
@@ -739,24 +766,36 @@ import QuartzCore
             spin(0.35)
             precondition(requests.allSatisfy(\.isEmpty), "Hidden film must cancel queued thumbnail requests")
             height(36)
+            // Keep the film visible while testing the independent transport hide and popover hold.
+            bar.toggleFilmPin()
+            defer { bar.toggleFilmPin() }
             func buttons(_ view: NSView) -> [NSButton] {
                 view.subviews.flatMap { ($0 as? NSButton).map { [$0] } ?? buttons($0) }
             }
             let volume = buttons(bar.transport).first { $0.toolTip == "Volume" }!
-            volume.performClick(nil)
+            NSApp.sendAction(volume.action!, to: volume.target, from: volume)
+            precondition(bar.transport.holding, "The volume popover must open before checking its hold")
             bar.mouseExited(with: event)
             requests = []
             spin(0.7)
+            precondition(bar.transport.holding, "The volume popover must stay open throughout the hold check")
             precondition(requests.allSatisfy(\.isEmpty), "A held popover must suppress background requests")
-            volume.performClick(nil)
-            // AppKit closes its popover asynchronously; the bar's delay starts after didClose, then fades.
+            NSApp.sendAction(volume.action!, to: volume.target, from: volume)
+            // Dismissal, thumbnail dwell and the control fade settle on separate deadlines.
+            func resumedRequests() -> Bool { requests.contains { !$0.isEmpty } }
             let hideDeadline = Date().addingTimeInterval(3)
-            while bar.transport.alphaValue >= 0.01, Date() < hideDeadline { spin(0.05) }
-            precondition(requests.contains { !$0.isEmpty }, "Closing the popover must resume missing thumbnails")
-            if bar.transport.alphaValue >= 0.01 {
-                let point = bar.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-                FileHandle.standardError.write(Data("hide diagnostic: alpha=\(bar.transport.alphaValue) holding=\(bar.transport.holding) interacting=\(bar.isInteracting) pointer=\(point) bounds=\(bar.bounds)\n".utf8))
+            while bar.transport.holding || !resumedRequests() || bar.transport.alphaValue >= 0.01 {
+                if Date() >= hideDeadline { break }
+                spin(0.05)
             }
+            if bar.transport.holding || !resumedRequests() || bar.transport.alphaValue >= 0.01 {
+                let point = bar.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                print("popover diagnostic: requests=\(resumedRequests()), film=\(bar.showsFilmstrip), " +
+                      "visible=\(window.occlusionState.contains(.visible)), alpha=\(bar.transport.alphaValue), " +
+                      "holding=\(bar.transport.holding), interacting=\(bar.isInteracting), pointer=\(point), bounds=\(bar.bounds)")
+            }
+            precondition(!bar.transport.holding, "The volume popover must finish closing")
+            precondition(resumedRequests(), "Closing the popover must resume missing thumbnails")
             precondition(bar.transport.alphaValue < 0.01, "Closing a popover outside the bar must restart hiding")
             print("interaction-checks\tpassed: hide-cancels, hold-defers, close-resumes, close-hides")
             // Optional integration smoke test with scripts/make-fixtures.sh's 600-frame H.264 fixture.

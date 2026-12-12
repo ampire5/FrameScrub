@@ -12,6 +12,10 @@ Open **Help → Keys and Gestures** or press the current `show-keys` binding (by
 your active bindings, menu shortcuts and built-in gestures. Type to search by key or action, use Page Up or
 Page Down to scroll and press Esc to close.
 
+![Keys and Gestures with the search field filtering for seek commands](images/cheatsheet.webp)
+
+To open a video, find a frame, return after a seek and save a still, follow [Find and save a frame](../README.md#find-and-save-a-frame).
+
 ### Mouse and trackpad
 
 | Input | Action |
@@ -390,10 +394,12 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   capsule dismisses the hover and keeps the film revealed, without leaving and re-entering the timeline.
   Narrow cells omit timestamps when they would overlap; hover retains the full timestamp.
 - Moving the pointer shows the progress bar and a compact playback capsule with Play/Pause, ±10 seconds, mute,
-  volume, explicit playback rates and full screen. Controls stay visible while paused in a window. During playback
-  and in full screen they follow the pointer and hide away from their active controls. Tab focuses the controls and
-  keeps them visible until focus returns to the video. An enabled filmstrip opens on entering its lower reveal zone, folds 0.15 s after leaving
-  (including releasing a drag outside), and stays when pinned. Its empty space collapses with it.
+  volume, explicit playback rates and full screen. When space is tight, Play/Pause and the ±10-second buttons
+  stay full size. The **More Playback Controls** menu holds the other actions. Controls stay visible while paused
+  in a window. During playback and in full screen they follow the pointer and hide away from their active controls.
+  Tab focuses the controls and keeps them visible until focus returns to the video. An enabled filmstrip opens
+  on entering its lower reveal zone, folds 0.15 s after leaving (including releasing a drag outside), and stays
+  when pinned. Its empty space collapses with it.
   View › Show/Fold Filmstrip (⌘L) opens or folds it. When opened with the pointer outside, it stays open until
   the pointer enters and leaves the reveal zone or you fold it by command. View › Pin Filmstrip (⇧⌘L) remembers the full strip.
   View › Auto-Show Mini Filmstrip (⌥⌘L) toggles the saved setting for brief navigation reveals.
@@ -475,6 +481,9 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   path. The pictures are JPEGs of up to 1280 pixels in the SQLite media cache
   (`~/Library/Caches/FrameScrub/media.sqlite`, the newest 200 last frames), saved when you leave a file; a file without one gets the keyframe at the place it was left, read in
   the background while Recent is up.
+
+  ![The Home sidebar with Recent selected, Favorites and collapsed Places beside four synthetic clips](images/home.webp)
+
 - **Favorites** keeps folders above Places. Use a folder card or sidebar row's context menu to add or remove it.
   Drag favorites to reorder them or use **Move Up** and **Move Down** in the context menu. Unavailable folders
   stay in the list and can be removed or reordered.
@@ -766,8 +775,9 @@ the camera-relative view. **Auto** uses the selected track's projection and pano
 files whose 180° coverage is recorded as a crop. Without supported metadata,
 it also recognizes filenames with explicit coverage and packing, such as `clip_VR180_8K_SBS.mp4`
 and `clip_360_TB.mp4`. Choose **180°** or **360°** and set **Stereo Layout** for other equirectangular
-sources. **Ordinary View (2D)** shows the packed picture. The **VR** button in the playback controls
-opens the same menu. In VR, a wide transport also shows direct **180°** and **360°** buttons, Reset View and
+sources. **Ordinary View (2D)** shows the packed picture. The **VR** button in the playback controls opens the
+same menu. When the transport uses **More Playback Controls**, choose **VR Viewing Options** there.
+In VR, a wide transport also shows direct **180°** and **360°** buttons, Reset View and
 Switch Eye for stereo. In narrower windows the menu keeps those actions reachable.
 
 Drag the picture to look around. Hold ⇧ and drag up or down to raise or lower the viewer while keeping the same
@@ -918,6 +928,15 @@ Seeking stays quick on high-bitrate files from network volumes (SMB/NFS/AFP):
 - `i` adds three lines: `Seek:` (last seek and the median of the last ten), `Read:` (MB read from the file,
   share of reads served from the cache, current rate) and `Index:` (`container`, `scanning N%`, `scan` or
   `approximate`).
+
+### Everything search
+
+Release builds include Everything search in Home. Enable the Everything HTTP server on the Windows computer
+holding the index, then save its address and any credentials in Network Everything for macOS. Add path mappings
+there so FrameScrub can open the same files and folders from your Mac. [Network Everything setup](https://github.com/ampire5/EverythingMac#connect-to-a-server)
+
+Select **Everything** in Home’s sidebar and enter a search. Open a video result to play it, or open a folder
+result to browse it in File View.
 
 ### Stash
 
@@ -1071,9 +1090,8 @@ records stay readable and do not invent viewing times from their update dates.
 View → Experimental Filters contains independent anti-ringing (luma/edges, after MetalFX),
 four-sample/two-pass deband, and chroma bilateral3×3/bilateral5×5/median3×3. All modes
 default off. Strength controls and optional fixed output dither are in Settings → Display.
-The Enable Filters / A–B menu item bypasses all new filters while retaining their choices;
-split comparison keeps the
-original scaled image on the left and the processed image on the right. Presets include
+Enable Filters for This Video controls processing for the open video and keeps the shared filter parameters.
+Split view keeps the original scaled image on the left and the processed image on the right. Presets include
 Smooth Gradients and Combined Mild. Colour noise filtering is off by default
 and in all presets; enable it manually when needed.
 MetalFX anti-ringing is off in all presets and can be enabled manually.
@@ -1097,13 +1115,18 @@ iterations (0.765 RGB8 codes, 16 pixels, one iteration), strength 1, with grain 
 
 ### Compact filter controls
 
-N and the Forward side button in the Viewing mouse profile toggle experimental filters and remember the
-state for the current file. Shift-N and Shift-Forward save the current on/off state as the default for
-files without their own setting. Shift-click the panel checkbox to save the same default.
+N and the Forward side button in the Viewing mouse profile toggle experimental filters for the open video.
+The panel and View menu show when it uses the default or has its own setting. Streams without a saved
+identity keep their setting while open. Use **Use On as Filter Default** or **Use Off as Filter Default**
+in the View menu to save the open video's switch as the default. Shift-N, Shift-Forward and Shift-clicking
+the panel checkbox do the same. A successful save returns the open video to the default if its setting
+is still current.
 Hold Forward and turn the vertical wheel to change Overall effect by 5 percentage points per notch
 (`add artifact-strength ±0.05`). Option-N opens the Filters tab in the shared side slot. The commands
 are remappable (`toggle-artifact-filters`, `save-artifact-filters`, `toggle-artifact-filter-panel`).
-The panel and Settings share the filter parameters. Sliders commit on release.
+The panel, View menu and Settings share comparison and filter parameters across videos. Use **Show Processed**
+beside Compare to end a comparison, including Bypass filters. Both cleanup presets also turn filters on by
+default. Sliders commit on release.
 
 Start with Adaptive Window, strength 0.5, threshold 9, radius 24, texture protection 1.
 It shrinks its neighbourhood near colour changes and protects local alternating detail.
@@ -1112,18 +1135,20 @@ leave more banding. Four Samples omits that guard; Two Passes repeats smoothing 
 remove more weak detail. libplacebo Logic is a separate thresholded-sampling alternative,
 without the explicit texture guard, and is not bit-exact mpv. Its starting threshold is
 0.765, radius 16, strength 1, one iteration. Threshold numbers are not interchangeable
-measures of effect strength across algorithms. The panel's starting-settings button
-changes only debanding parameters; switching algorithms alone preserves your values.
+measures of effect strength across algorithms. The starting-settings button resets the controls used by
+the selected debanding method. Switching methods preserves your values.
 No mode is universally best. Earlier controlled/real-clip comparisons favour mild Window
 as the starting point, not as a proven best filter for every scene.
 
 `preview=no` disables the floating hover picture only. Filmstrip thumbnails remain
 available and are loaded under their existing visibility/foreground-work gates.
 
-The Filters slot panel now exposes all artifact controls in expanded groups: Comparison,
-Deband, Colour Noise, Edges/Halos, Grain. Numeric fields accept exact values; invalid,
-non-finite and out-of-range input restores the saved value. Units and algorithm-specific
-parameters are labelled. No separate advanced-settings screen is required for these controls.
+The Filters slot panel groups the controls for Compare, Deband, Colour Noise, Edge Cleanup and Grain.
+Controls for inactive methods are dimmed. Their help names the methods that use them. Colour Noise
+and Edge Cleanup strengths remain available from Off because a positive strength enables the filter.
+Raising Edge Cleanup strength from Off selects Coherent edges, which requires MetalFX upscaling.
+Directional cleanup works with any scaler. Numeric fields accept exact values. Invalid input restores
+the last accepted value.
 Mild/Strong Cleanup buttons preserve grain and dither, enable processing, and select processed
 comparison. Both disable MetalFX anti-ringing. Strong uses Window strength .95, threshold12,
 radius32 and texture protection1. Mild uses Window .5/9/24. Both disable colour noise filtering. These are stronger settings of existing shaders, not a new restoration model.

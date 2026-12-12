@@ -1,27 +1,31 @@
 import AppKit
 import FrameScrubCore
+import FrameScrubSettings
 import HomeChrome
 
 /// Compact controls for the existing shared slot host. Built once; no renderer or settings ownership.
 @MainActor final class ArtifactFilterPanelView: NSView, NSTextFieldDelegate {
     var settings: () -> ArtifactFilterSettings = { .init() }
     var update: ([String], (inout ArtifactFilterSettings) -> Void) -> Void = { _, _ in }
-    var canToggle: () -> Bool = { false }
+    var currentSwitch: () -> ArtifactFilterSwitch? = { nil }
     var toggleEnabled: () -> Void = {}
-    private let enabled = NSButton(checkboxWithTitle: "Enable filters (N)", target: nil, action: nil)
+    private let enabled = NSButton(checkboxWithTitle: "Enable filters for this video", target: nil, action: nil)
+    private let switchScope = NSTextField(labelWithString: "")
+    private let comparison = NSPopUpButton()
+    private let showProcessed = NSButton(title: "Show Processed", target: nil, action: nil)
     private let deband = NSPopUpButton()
+    private let debandDefaults = NSButton(title: "Use starting settings for this algorithm", target: nil, action: nil)
     private let grain = NSPopUpButton()
     private let note = NSTextField(wrappingLabelWithString: "")
-    private var sliders: [(NSSlider, NSTextField, (ArtifactFilterSettings) -> Double)] = []
+    private var sliders: [SliderRow] = []
     private var built = false
-    private static let modes = ["Off", "Four samples", "Two passes", "Adaptive samples", "libplacebo logic", "Adaptive window — recommended"]
     private static let notes = [
-        "Debanding is off. Edge, colour and grain settings remain independent.",
-        "Four distant samples, accepted only when colours are close. Simple comparison mode; no explicit texture protection.",
-        "Two successive four-sample passes. Stronger smoothing, with more risk of losing weak texture.",
-        "Four samples with a local colour/luminance texture guard. Conservative alternative for fine detail.",
-        "Adaptation of libplacebo's thresholded sampling, not identical mpv output. Its starting threshold is 0.765, radius 16; use the button below. No explicit texture guard.",
-        "Recommended starting point. Shrinks the sampling window near colour changes and protects local texture. Smoother broad gradients; weak real texture can still be lost. Start at strength 0.5, threshold 9, radius 24."
+        "Choose a debanding method to adjust its settings.",
+        "Strength sets the threshold and radius of four distant samples.",
+        "Strength sets the threshold and radius of two passes. Stronger smoothing can remove weak texture.",
+        "Four samples with a local texture guard. Start here to preserve fine detail.",
+        "libplacebo’s thresholded sampling uses iterations. Its starting threshold is 0.765 and radius is 16.",
+        "Recommended for broad gradients. The window shrinks near colour changes. Start at strength 0.5, threshold 9 and radius 24."
     ]
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: 340, height: 620))
@@ -51,55 +55,88 @@ import HomeChrome
         // The shared slot capsule overlays the top of its page. Keep the first control below it.
         stack.edgeInsets = NSEdgeInsets(top: 56, left: 16, bottom: 16, right: 16)
         enabled.target = self; enabled.action = #selector(toggle)
-        enabled.toolTip = "Toggle filters for this file. Shift-click saves the current state as default."
+        enabled.toolTip = "Shift-click to use this video's on or off setting as the filter default."
         stack.addArrangedSubview(enabled)
+        switchScope.textColor = Chrome.Palette.overMedia.text
+        switchScope.font = .systemFont(ofSize: 11)
+        stack.addArrangedSubview(switchScope)
+        stack.setCustomSpacing(2, after: enabled)
+        addSection("Parameters for all videos", to: stack)
         let presets = NSStackView(views: [
             NSButton(title: "Mild cleanup", target: self, action: #selector(mildCleanup)),
             NSButton(title: "Strong cleanup", target: self, action: #selector(strongCleanup))
         ])
         presets.distribution = .fillEqually
+        for button in presets.arrangedSubviews {
+            button.toolTip = "Sets shared cleanup parameters and enables filters by default."
+        }
         stack.addArrangedSubview(presets)
-        addChoice("Compare", ["Processed", "Bypass", "Original left / processed right", "Changed pixels"], "artifact-compare",
-                  { ArtifactFilterSettings.Comparison.allCases.firstIndex(of: $0.comparison)! },
-                  { $0.comparison = ArtifactFilterSettings.Comparison.allCases[$1] }, stack)
+        comparison.addItems(withTitles: ArtifactFilterSettings.Comparison.allCases.map(\.title))
+        comparison.target = self; comparison.action = #selector(pickComparison)
+        comparison.setAccessibilityLabel("Compare")
+        comparison.setAccessibilityHelp("Shared by all videos. Split view shows the original on the left and the processed image on the right.")
+        comparison.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        showProcessed.target = self; showProcessed.action = #selector(resetComparison)
+        showProcessed.toolTip = "Return to the processed image for all videos."
+        showProcessed.setAccessibilityHelp(showProcessed.toolTip)
+        stack.addArrangedSubview(label("Compare"))
+        stack.addArrangedSubview(NSStackView(views: [comparison, showProcessed]))
         addSlider("Overall effect", "artifact-strength", 1, { $0.strength }, { $0.strength = $1 }, stack)
         addSection("Debanding before upscaling", to: stack)
-        deband.addItems(withTitles: Self.modes); deband.target = self; deband.action = #selector(pickDeband)
+        deband.addItems(withTitles: ArtifactFilterSettings.Deband.allCases.map(\.title))
+        deband.target = self; deband.action = #selector(pickDeband)
+        deband.setAccessibilityLabel("Deband")
         stack.addArrangedSubview(deband)
         note.textColor = .secondaryLabelColor; note.font = .systemFont(ofSize: 11)
         stack.addArrangedSubview(note)
-        let defaults = NSButton(title: "Use starting settings for this algorithm", target: self, action: #selector(startingSettings))
-        defaults.bezelStyle = .rounded; defaults.font = .systemFont(ofSize: 11)
-        stack.addArrangedSubview(defaults)
-        addSlider("Deband strength", "artifact-deband-strength", 1, { $0.debandStrength }, { $0.debandStrength = $1 }, stack)
-        addSlider("Threshold · adaptive / window / libplacebo", "artifact-deband-threshold", 32, { $0.debandThreshold }, { $0.debandThreshold = $1 }, stack, minimum: 0.1)
-        addSlider("Radius · input pixels", "artifact-deband-radius", 64, { $0.debandRadius }, { $0.debandRadius = $1 }, stack, minimum: 1)
-        addSlider("Iterations · libplacebo only", "artifact-deband-iterations", 4, { Double($0.debandIterations) }, { $0.debandIterations = Int($1.rounded()) }, stack, minimum: 1)
-        addSlider("Texture protection · adaptive / window", "artifact-texture-protection", 1, { $0.textureProtection }, { $0.textureProtection = $1 }, stack)
+        debandDefaults.target = self; debandDefaults.action = #selector(startingSettings)
+        debandDefaults.bezelStyle = .rounded; debandDefaults.font = .systemFont(ofSize: 11)
+        stack.addArrangedSubview(debandDefaults)
+        addSlider("Deband strength", "artifact-deband-strength", 1, { $0.debandStrength }, { $0.debandStrength = $1 }, stack,
+                  disabledReason: { $0.deband == .off ? "Choose a debanding method." : nil })
+        let samplingReason: (ArtifactFilterSettings) -> String? = {
+            $0.deband.usesThresholdAndRadius ? nil : "Available with Adaptive samples, Adaptive window and libplacebo logic."
+        }
+        addSlider("Deband threshold", "artifact-deband-threshold", 32, { $0.debandThreshold }, { $0.debandThreshold = $1 }, stack,
+                  minimum: 0.1, disabledReason: samplingReason)
+        addSlider("Deband radius · input pixels", "artifact-deband-radius", 64, { $0.debandRadius }, { $0.debandRadius = $1 }, stack,
+                  minimum: 1, disabledReason: samplingReason)
+        addSlider("Iterations", "artifact-deband-iterations", 4, { Double($0.debandIterations) }, { $0.debandIterations = Int($1.rounded()) }, stack,
+                  minimum: 1, disabledReason: { $0.deband == .reference ? nil : "Available with libplacebo logic." })
+        addSlider("Texture protection", "artifact-texture-protection", 1, { $0.textureProtection }, { $0.textureProtection = $1 }, stack,
+                  disabledReason: { $0.deband.usesTextureProtection ? nil : "Available with Adaptive samples and Adaptive window." })
         addSection("Colour noise before upscaling", to: stack)
-        addChoice("Colour filter", ["Off", "Bilateral 3×3", "Bilateral 5×5 · stronger", "Median 3×3"], "artifact-chroma",
+        addChoice("Colour filter", ArtifactFilterSettings.Chroma.allCases.map(\.title), "artifact-chroma",
                   { ArtifactFilterSettings.Chroma.allCases.firstIndex(of: $0.chroma)! },
                   { $0.chroma = ArtifactFilterSettings.Chroma.allCases[$1] }, stack)
-        addSlider("Colour noise", "artifact-chroma-strength", 1, { $0.chroma == .off ? 0 : $0.chromaStrength }, {
+        addSlider("Colour noise strength", "artifact-chroma-strength", 1, { $0.chroma == .off ? 0 : $0.chromaStrength }, {
             $0.chroma = $1 == 0 ? .off : ($0.chroma == .off ? .bilateral : $0.chroma); $0.chromaStrength = $1
         }, stack, extraKeys: ["artifact-chroma"])
         addSection("Edges and halos after upscaling", to: stack)
-        addChoice("Edge filter", ["Off", "MetalFX luma limit", "MetalFX coherent edges", "Directional cleanup"], "artifact-antiring",
+        addChoice("Edge cleanup", ArtifactFilterSettings.Antiring.allCases.map(\.title), "artifact-antiring",
                   { ArtifactFilterSettings.Antiring.allCases.firstIndex(of: $0.antiring)! },
                   { $0.antiring = ArtifactFilterSettings.Antiring.allCases[$1] }, stack)
-        addSlider("MetalFX edge cleanup", "artifact-antiring-strength", 1, { $0.antiring == .off ? 0 : $0.antiringStrength }, {
+        addSlider("Edge cleanup strength", "artifact-antiring-strength", 1, { $0.antiring == .off ? 0 : $0.antiringStrength }, {
             $0.antiring = $1 == 0 ? .off : ($0.antiring == .off ? .edge : $0.antiring); $0.antiringStrength = $1
         }, stack, extraKeys: ["artifact-antiring"])
+        let edgeHelp = label("Raising strength from Off chooses Coherent edges. \(ArtifactFilterSettings.Antiring.scalerHelp)")
+        edgeHelp.textColor = .secondaryLabelColor; edgeHelp.font = .systemFont(ofSize: 11)
+        stack.addArrangedSubview(edgeHelp)
         addSection("Grain after sharpening", to: stack)
-        grain.addItems(withTitles: ["Grain off", "White / comparison", "Fine", "Soft", "AV1-style", "Particles"])
+        grain.addItems(withTitles: ArtifactFilterSettings.Grain.allCases.map(\.title))
         grain.target = self; grain.action = #selector(pickGrain)
+        grain.setAccessibilityLabel("Grain style")
         stack.addArrangedSubview(grain)
-        addSlider("Grain amount", "artifact-grain-amount", 12, { $0.grainAmount }, { $0.grainAmount = $1 }, stack)
-        addSlider("Grain size · output pixels", "artifact-grain-size", 4, { $0.grainSize }, { $0.grainSize = $1 }, stack, minimum: 0.5)
-        addSlider("Grain in initially smooth areas", "artifact-grain-base", 1, { $0.grainBase }, { $0.grainBase = $1 }, stack)
-        addSlider("Grain structure protection", "artifact-grain-adaptation", 1, { $0.grainAdaptation }, { $0.grainAdaptation = $1 }, stack)
+        let grainReason: (ArtifactFilterSettings) -> String? = { $0.grain == .off ? "Choose a grain style." : nil }
+        addSlider("Grain amount", "artifact-grain-amount", 12, { $0.grainAmount }, { $0.grainAmount = $1 }, stack, disabledReason: grainReason)
+        addSlider("Grain size · output pixels", "artifact-grain-size", 4, { $0.grainSize }, { $0.grainSize = $1 }, stack,
+                  minimum: 0.5, disabledReason: grainReason)
+        addSlider("Grain in smooth areas", "artifact-grain-base", 1, { $0.grainBase }, { $0.grainBase = $1 }, stack,
+                  disabledReason: { grainReason($0) ?? ($0.grainAdaptation == 0 ? "Increase grain structure protection to use this value." : nil) })
+        addSlider("Grain structure protection", "artifact-grain-adaptation", 1, { $0.grainAdaptation }, { $0.grainAdaptation = $1 }, stack,
+                  disabledReason: grainReason)
         addSlider("Output dither", "artifact-dither", 1, { $0.dither }, { $0.dither = $1 }, stack)
-        stack.addArrangedSubview(label("These filters also apply while scrubbing. HDR bypasses them. Filter parameters are shared across files."))
+        stack.addArrangedSubview(label("These filters also apply while scrubbing. HDR bypasses them."))
         let doc = FlippedView(); doc.translatesAutoresizingMaskIntoConstraints = false
         stack.translatesAutoresizingMaskIntoConstraints = false; doc.addSubview(stack)
         let scroll = NSScrollView(); scroll.drawsBackground = false; scroll.hasVerticalScroller = true
@@ -121,11 +158,43 @@ import HomeChrome
         stack.addArrangedSubview(heading)
     }
     private final class FlippedView: NSView { override var isFlipped: Bool { true } }
-    private var edits: [(String, [String], (inout ArtifactFilterSettings, Double) -> Void)] = []
+
+    @MainActor private struct SliderRow {
+        let slider: NSSlider
+        let field: NSTextField
+        let label: NSTextField
+        let keys: [String]
+        let read: (ArtifactFilterSettings) -> Double
+        let edit: (inout ArtifactFilterSettings, Double) -> Void
+        let disabledReason: ((ArtifactFilterSettings) -> String?)?
+
+        func showValue(_ settings: ArtifactFilterSettings) {
+            let value = read(settings)
+            slider.doubleValue = value
+            field.stringValue = String(format: "%.4g", value)
+        }
+
+        func refresh(_ settings: ArtifactFilterSettings) {
+            showValue(settings)
+            guard let disabledReason else { return }
+            let reason = disabledReason(settings)
+            slider.isEnabled = reason == nil
+            field.isEnabled = reason == nil
+            guard label.toolTip != reason else { return }
+            label.textColor = reason == nil ? Chrome.Palette.overMedia.text : .secondaryLabelColor
+            label.toolTip = reason
+            slider.toolTip = reason
+            field.toolTip = reason
+            slider.setAccessibilityHelp(reason)
+            field.setAccessibilityHelp(reason)
+        }
+    }
+
     private func addSlider(_ title: String, _ key: String, _ maximum: Double,
                            _ read: @escaping (ArtifactFilterSettings) -> Double,
                            _ edit: @escaping (inout ArtifactFilterSettings, Double) -> Void,
-                           _ stack: NSStackView, extraKeys: [String] = [], minimum: Double = 0) {
+                           _ stack: NSStackView, extraKeys: [String] = [], minimum: Double = 0,
+                           disabledReason: ((ArtifactFilterSettings) -> String?)? = nil) {
         let value = NSTextField(string: "")
         value.delegate = self; value.tag = sliders.count
         value.alignment = .right
@@ -134,34 +203,41 @@ import HomeChrome
         value.widthAnchor.constraint(equalToConstant: 64).isActive = true
         let slider = NSSlider(value: minimum, minValue: minimum, maxValue: maximum, target: self, action: #selector(change(_:)))
         slider.isContinuous = false; slider.tag = sliders.count; slider.setAccessibilityLabel(title)
-        edits.append((key, extraKeys, edit)); sliders.append((slider, value, read))
-        let line = NSStackView(views: [label(title), value]); line.distribution = .fill
+        let titleField = label(title)
+        sliders.append(SliderRow(slider: slider, field: value, label: titleField, keys: [key] + extraKeys,
+                                 read: read, edit: edit, disabledReason: disabledReason))
+        let line = NSStackView(views: [titleField, value]); line.distribution = .fill
         stack.addArrangedSubview(line); stack.addArrangedSubview(slider)
     }
     func refresh() {
         guard built else { return }
+        let timing = StartupTrace.enabled ? (StartupTrace.threadCPU(), Date()) : nil
+        defer { if let (cpu, wall) = timing { StartupTrace.cost("filter panel refresh", cpu: cpu, wall: wall) } }
         let s = settings()
-        refreshEnabled()
+        refreshSwitch()
+        comparison.selectItem(at: ArtifactFilterSettings.Comparison.allCases.firstIndex(of: s.comparison)!)
+        showProcessed.isEnabled = s.comparison != .processed
         deband.selectItem(at: ArtifactFilterSettings.Deband.allCases.firstIndex(of: s.deband)!)
+        debandDefaults.isEnabled = s.deband != .off
         grain.selectItem(at: ArtifactFilterSettings.Grain.allCases.firstIndex(of: s.grain)!)
         note.stringValue = Self.notes[deband.indexOfSelectedItem]
         for (popup, read, _) in choices { popup.selectItem(at: read(s)) }
-        for (control, value, read) in sliders {
-            control.doubleValue = read(s); value.stringValue = String(format: "%.4g", read(s))
-        }
+        for row in sliders { row.refresh(s) }
     }
 
-    func refreshEnabled() {
+    func refreshSwitch() {
         guard built else { return }
-        enabled.isEnabled = canToggle()
-        enabled.state = settings().enabled ? .on : .off
+        let current = currentSwitch()
+        enabled.isEnabled = current != nil
+        enabled.state = current?.isEnabled == true ? .on : .off
+        switchScope.stringValue = current?.scopeDescription ?? "Open a video to set its filters"
+        enabled.setAccessibilityHelp([switchScope.stringValue, enabled.toolTip ?? ""].joined(separator: ". "))
     }
 
     func refreshStrength(_ strength: Double) {
-        guard built, let index = edits.firstIndex(where: { $0.0 == "artifact-strength" }) else { return }
-        let (slider, value, _) = sliders[index]
-        slider.doubleValue = strength
-        value.stringValue = String(format: "%.4g", strength)
+        guard built, let row = sliders.first(where: { $0.keys.first == "artifact-strength" }) else { return }
+        row.slider.doubleValue = strength
+        row.field.stringValue = String(format: "%.4g", strength)
     }
 
     private var choices: [(NSPopUpButton, (ArtifactFilterSettings) -> Int, (inout ArtifactFilterSettings, Int) -> Void)] = []
@@ -175,32 +251,62 @@ import HomeChrome
         stack.addArrangedSubview(label(title)); stack.addArrangedSubview(popup)
     }
     @objc private func pickChoice(_ sender: NSPopUpButton) {
-        update([choiceKeys[sender.tag]]) { choices[sender.tag].2(&$0, sender.indexOfSelectedItem) }; refresh()
+        update([choiceKeys[sender.tag]]) { choices[sender.tag].2(&$0, sender.indexOfSelectedItem) }
     }
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField, sliders.indices.contains(field.tag) else { return }
-        let slider = sliders[field.tag].0
-        guard let value = Double(field.stringValue.replacingOccurrences(of: ",", with: ".")), value.isFinite,
-              value >= slider.minValue, value <= slider.maxValue else { refresh(); return }
-        slider.doubleValue = value; change(slider)
+        let row = sliders[field.tag]
+        guard field.isEnabled, let value = Double(field.stringValue.replacingOccurrences(of: ",", with: ".")), value.isFinite,
+              (row.slider.minValue...row.slider.maxValue).contains(value) else {
+            row.showValue(settings())
+            return
+        }
+        row.slider.doubleValue = value
+        change(row.slider)
     }
     @objc private func mildCleanup() { cleanup(strong: false) }
     @objc private func strongCleanup() { cleanup(strong: true) }
     private func cleanup(strong: Bool) {
-        update(ArtifactFilterSettings.cleanupKeys) { $0.applyCleanup(strong: strong) }; refresh()
+        update(ArtifactFilterSettings.cleanupKeys) { $0.applyCleanup(strong: strong) }
     }
-    @objc private func toggle() { toggleEnabled(); refreshEnabled() }
-    @objc private func pickDeband() { update(["artifact-deband"]) { $0.deband = ArtifactFilterSettings.Deband.allCases[deband.indexOfSelectedItem] }; refresh() }
-    @objc private func pickGrain() { update(["artifact-grain"]) { $0.grain = ArtifactFilterSettings.Grain.allCases[grain.indexOfSelectedItem] }; refresh() }
+    @objc private func toggle() { toggleEnabled(); refreshSwitch() }
+    @objc private func pickComparison() {
+        update(["artifact-compare"]) { $0.comparison = ArtifactFilterSettings.Comparison.allCases[comparison.indexOfSelectedItem] }
+    }
+    @objc private func resetComparison() {
+        if window?.firstResponder === showProcessed { window?.makeFirstResponder(comparison) }
+        update(["artifact-compare"]) { $0.comparison = .processed }
+    }
+    @objc private func pickDeband() {
+        update(["artifact-deband"]) { $0.deband = ArtifactFilterSettings.Deband.allCases[deband.indexOfSelectedItem] }
+    }
+    @objc private func pickGrain() {
+        update(["artifact-grain"]) { $0.grain = ArtifactFilterSettings.Grain.allCases[grain.indexOfSelectedItem] }
+    }
     @objc private func startingSettings() {
-        update(["artifact-deband-strength", "artifact-deband-threshold", "artifact-deband-radius", "artifact-deband-iterations", "artifact-texture-protection"]) {
-            let reference = $0.deband == .reference
-            $0.debandStrength = reference ? 1 : 0.5; $0.debandThreshold = reference ? 0.765 : 9
-            $0.debandRadius = reference ? 16 : 24; $0.debandIterations = 1; $0.textureProtection = 1
-        }; refresh()
+        let mode = settings().deband
+        guard mode != .off else { return }
+        let reference = mode == .reference
+        var keys = ["artifact-deband-strength"]
+        if mode.usesThresholdAndRadius { keys += ["artifact-deband-threshold", "artifact-deband-radius"] }
+        if reference { keys.append("artifact-deband-iterations") }
+        if mode.usesTextureProtection { keys.append("artifact-texture-protection") }
+        update(keys) {
+            $0.debandStrength = reference ? 1 : 0.5
+            if mode.usesThresholdAndRadius {
+                $0.debandThreshold = reference ? 0.765 : 9
+                $0.debandRadius = reference ? 16 : 24
+            }
+            if reference { $0.debandIterations = 1 }
+            if mode.usesTextureProtection { $0.textureProtection = 1 }
+        }
     }
     @objc private func change(_ sender: NSSlider) {
-        let (key, extra, edit) = edits[sender.tag]
-        update([key] + extra) { edit(&$0, sender.doubleValue) }; refresh()
+        let timing = StartupTrace.enabled ? (StartupTrace.threadCPU(), Date()) : nil
+        defer { if let (cpu, wall) = timing { StartupTrace.cost("filter panel slider", cpu: cpu, wall: wall) } }
+        let row = sliders[sender.tag]
+        guard sender.isEnabled else { return }
+        update(row.keys) { row.edit(&$0, sender.doubleValue) }
+        row.showValue(settings())
     }
 }

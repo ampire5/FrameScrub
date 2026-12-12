@@ -7,7 +7,7 @@ Five rounds, 50 position updates / narrow boundary layouts / returns / control r
 
 ```sh
 scripts/test.sh --filter 'TimelineLensTests|PreviewTests'
-.build/debug/FrameScrub --bench-timeline --shots /tmp/timeline-shots \
+scripts/bench/timeline.sh .build/debug/FrameScrub --shots /tmp/timeline-shots \
   --fixture "$PWD/Tests/Fixtures/h264_cfr_gop250.mp4"
 ```
 
@@ -294,3 +294,164 @@ remains. It also passes hide/hold/popover-resume checks. Five rounds show no acc
 update p50/p99 0.916/1.123 ms on the same M4 Max). Focused core tests: 20 passed. A read-only review checked the
 production guards and caught a test helper that consumed invalidation before asserting; the regression now calls
 update directly. This is native cached-display/event verification, not hardware input or Intel measurement.
+
+## Film fold regression, 2026-12-12
+
+On arm64 macOS 27.2.1, a fresh Release build of `5c46c28` trapped in the full bench after hiding the
+playback controls and folding the strip. Its pointer was exactly at local y = 16 pt, the excluded upper
+edge of the suppressed reveal band. The bench now asserts that −8 and 15 pt remain in the timeline
+reveal zone, that 16 and 17 pt are outside, and that the film stays folded at all four points. The
+focused check uses an 8 pt inset and converts its points to window coordinates before sending them.
+It also checks folding under a stationary pointer and leaving and re-entering the strip area.
+
+The visible interaction section separately stopped at its AppKit occlusion check. The bench now
+raises its centered window. A repeat also intermittently stopped after closing the volume popover.
+That check now pins the filmstrip while testing the independent transport hide and waits for
+popover dismissal, thumbnail requests and transport fade.
+
+The optional `--offscreen` branch reached a separate assertion in its saved full-strip pin check,
+which expects a 76 pt folded height. That branch is outside the four-command verification below.
+
+```sh
+bench=scripts/bench/timeline.sh
+bin=.build/release/FrameScrub
+for profile in "" --seeded; do
+  for round in 1 2 3; do
+    "$bench" "$bin" ${profile:+"$profile"} --verify-timeline-accessibility || exit
+    "$bench" "$bin" ${profile:+"$profile"} --verify-playback-controls || exit
+    "$bench" "$bin" ${profile:+"$profile"} --verify-film-fold-hover || exit
+    "$bench" "$bin" ${profile:+"$profile"} || exit
+  done
+done
+"$bench" "$bin" --bench-navigation-ribbon --verify-mini-keys \
+  --fixture "$PWD/Tests/Fixtures/h264_cfr_gop250.mp4"
+```
+
+The launcher creates a temporary app bundle with a unique preference domain for each run. The
+seeded profile sets non-default film height, pin, mode, always-visible controls and lens settings.
+All four commands passed three consecutive times with each profile. The production, preview and
+standalone executable preference domains matched before and after the matrix. The real-window
+shortcut check also passed and measured local y = −8 pt at the bottom of the visible player area.
+It verified that folding the full strip with ⌘L restored the pinned mini strip at the current position.
+
+## Selected frame during a cold seek, 2026-12-12
+
+The real player held frame 100 on screen after a cold exact seek to 900. On both synthetic CFR
+and VFR H.264, the accessibility description immediately named frame 900. The PNG copy and JPEG
+save both contained 900, verified by the number encoded in the fixture's pixels. The saved
+filename used frame 900 and the source time, 30 s on CFR and 35 s on VFR. A subsequent seek to
+400 cancelled the outstanding copy and save. Mark In selected 900 and the A–B loop selected
+900–920 when its boundaries were placed while the targets were cold.
+
+The timeline now shows the target with an arrow while the requested paused picture is pending.
+VoiceOver adds “Waiting for picture” to the timeline value. The readout returns to its usual form
+when the drawable confirms the selected picture. Capture and mark selection keep their existing
+paused semantics. The playing capture continues to use the delivered frame. The numbered fixture
+has ten black and white cells encoding the frame index in addition to the printed number.
+The paired AppKit captures use the same cold seek and playhead position, with the waiting
+readout enabled and disabled in the benchmark. A drawable failure gets one retry while paused.
+During steady playback both clips showed and copied frame 104. A separate synthetic VR360
+top-bottom run verified recovery after a dropped presentation and checked Save/Copy against
+the confirmed frames 8 and 9, their viewpoints and the rendered pixels.
+
+```sh
+bench_dir=$(mktemp -d)
+python3 scripts/bench/numbered-frames.py | ffmpeg -f rawvideo -pix_fmt rgb24 -s 320x180 \
+  -r 30 -i - -c:v libx264 -threads 2 -g 240 -pix_fmt yuv420p "$bench_dir/numbered-cfr.mp4"
+python3 scripts/bench/numbered-frames.py | ffmpeg -f rawvideo -pix_fmt rgb24 -s 320x180 \
+  -r 60 -i - -vf 'setpts=2*N+floor(N/3)' -fps_mode vfr \
+  -c:v libx264 -threads 2 -g 240 -pix_fmt yuv420p "$bench_dir/numbered-vfr.mp4"
+for cadence in cfr vfr; do
+  mkdir "$bench_dir/$cadence"
+  FRAMESCRUB_CONFIG_DIR="$bench_dir/$cadence" scripts/bench/timeline.sh .build/debug/FrameScrub -- \
+    --bench-window-lifecycle frame-capture "$bench_dir/$cadence" "$bench_dir/numbered-$cadence.mp4"
+done
+```
+
+## Timeline work with many cut marks, 2026-12-12
+
+The real-window `timeline-updates` benchmark measures mark projection, cache-range lookup and AppKit
+painting separately. The test used Debug builds on a 14-core M4 Max MacBook Pro with 36 GB of RAM and
+macOS 27.2.1, a 928 pt timeline and a 256 MiB frame-cache budget. The local synthetic H.264 clip was
+1280 × 720, 24 fps and 4,800 frames, with one keyframe per second. Each process loaded its marks from
+an isolated ResumeStore. Marked ranges were two frames long and separated by a two-frame gap.
+For each mark count, the real player ran a one-second paused wait, 72 device-scrub inputs in both
+directions, and three seconds of playback with the full filmstrip visible and with the timeline hidden.
+The playback interval followed the scrub at the same origin, so the first run mostly reused ready ranges
+during playback. The scrub crossed a moving cache boundary.
+
+To repeat, use a Debug build in a temporary app bundle with a unique preference domain. Set
+`FRAMESCRUB_TIMELINE_BENCH_MARKS` to `0`, `100` or `1000`, and launch
+`FrameScrub --bench-window-lifecycle timeline-updates STATE_DIRECTORY FIXTURE [UNMARKED_REPLACEMENT]`.
+Use an indexed 24 fps local file with at least 4,000 frames. Keep the window unobscured. The report
+includes main-thread CPU time, wall time waiting for the cache lock and building ranges, and peak RSS.
+For the 1,000-mark run, `sample PID 12 1 -file PROFILE.txt` showed that `drawMarkHandles`
+dominated the main thread’s `drawSurface` stack. Painting the timeline surface was the largest measured cost.
+
+The hidden timeline made zero update, cache-range or paint calls in all six movement runs and all three
+paused runs. While visibly paused, the timeline made zero update or cache calls. At 1,000 marks, eight
+paints occurred while the filmstrip settled during the timed window. The other paused runs drew nothing.
+
+The window now retains its projected mark ranges and lead-ins until PlayerCore changes the marks or
+index. The two builds ran the same matrix. Times are p95/p99 per call in milliseconds.
+
+| Visible phase | Marks | Mark projection CPU, before | Mark projection CPU, retained | Surface paint CPU, before → retained |
+|---|---:|---:|---:|---:|
+| Scrub | 0 | 0.0035 / 0.0058 | 0.0006 / 0.0007 | 0.344 / 0.400 → 0.323 / 0.353 |
+| Scrub | 100 | 0.0412 / 0.0439 | 0.0007 / 0.0010 | 0.964 / 1.093 → 0.917 / 0.991 |
+| Scrub | 1,000 | 0.3710 / 0.4238 | 0.0007 / 0.0008 | 6.466 / 6.474 → 6.078 / 6.375 |
+| Playback | 0 | 0.0033 / 0.0035 | 0.0014 / 0.0023 | 0.395 / 0.435 → 1.319 / 1.451 |
+| Playback | 100 | 0.0793 / 0.1733 | 0.0014 / 0.0017 | 2.231 / 3.497 → 2.685 / 4.201 |
+| Playback | 1,000 | 0.3411 / 0.3551 | 0.0008 / 0.0009 | 6.302 / 6.478 → 5.964 / 6.324 |
+
+At 1,000 marks, visible scrub update CPU fell from 0.923 / 1.043 to 0.588 / 0.760 ms. On playback it
+fell from 0.475 / 0.994 to 0.125 / 0.698 ms. Picture painting cost about 2 ms p95 in both phases
+and surface painting remained the largest cost. The 1,000-mark screenful peaked at 747 and 746 MiB
+RSS. The processes with 0 and 100 marks varied from 723 to 811 MiB peak RSS across the two runs.
+
+During the 1,000-mark scrub, the frame-range cache rebuilt on 103 of 112 lookups before and on 95 of
+112 afterward. Rebuild wall time was 1.713 / 2.297 and 1.716 / 2.312 ms. Cache-hit work was about
+0.0004 ms p95 in both runs. Lock wait varied from 1.878 / 2.797 to 0.007 / 0.055 ms with the same
+range algorithm, so this run provides no evidence of a lock-wait improvement. During playback,
+only one lookup rebuilt in each run. Hidden movement still made zero timeline calls. The visible
+1,000-mark pause drew seven times while settling and made zero update or cache calls.
+
+The real-window regression matched the painted input ranges and lead-ins to the exact source index
+after drag, cancellation, commit, undo, redo and opening an unmarked replacement. The 72-input
+scrubs landed back on their starting frames in both builds. These were Debug measurements on one
+Apple Silicon Mac. The Intel action budgets remain unmeasured.
+
+### Cache-range snapshot trial
+
+A separate Debug experiment copied ready frame numbers under the cache lock, sorted them off-lock,
+and checked their revision before publishing. If membership changed during the sort, it discarded the
+snapshot and rebuilt under the lock. The 1,000-mark ABBA comparison used the same clip and window as
+above and ran without the profiler. The table shows medians of the two runs in milliseconds per call.
+
+| Visible scrub metric | Original lock p95 / p99 | Snapshot p95 / p99 |
+|---|---:|---:|
+| Whole timeline update CPU | 0.559 / 0.608 | 0.965 / 1.122 |
+| Cache lock wait, wall | 0.010 / 0.057 | 1.094 / 1.806 |
+| Total range rebuild work, wall | 0.459 / 0.533 | 0.846 / 1.020 |
+| Range rebuild work under the lock, wall | 0.459 / 0.533 | 0.421 / 0.490 |
+| Range rebuild work outside the lock, wall | — | 0.490 / 0.548 |
+
+Whole-update p99 ranged from 0.603 to 0.613 ms with the original lock and from 1.086 to 1.158 ms
+with the snapshot. The snapshot discarded 24 and 19 of 100 rebuilds and fell back under the lock
+each time. Cache hits took about 0.0006 ms p95 with either build. Playback had one rebuild per run,
+and update CPU stayed close to 0.12 ms p95. Peak RSS ranged from 706 to 766 MiB with the original
+lock and from 727 to 731 MiB with the snapshot. Geometry checks passed in all runs. The original
+range lookup was retained.
+
+### Playback while the cache fills
+
+Set `FRAMESCRUB_TIMELINE_BENCH_COLD_PLAYBACK=1` to clear the frame cache once immediately before
+the playback phase. The benchmark labels this phase `playback-cold`. The usual warm-playback run
+keeps its existing setup.
+
+With 1,000 marks and the filmstrip visible, playback advanced from frame 360 to 435 while rebuilding
+56 of 76 cache lookups. Cache rebuild wall time was 0.117 / 0.161 ms p95/p99 and lock wait was
+0.0001 / 0.0003 ms. Timeline update CPU was 0.223 / 0.382 ms and its mark projection used
+0.0007 / 0.0008 ms. The timeline surface and picture layers took 6.033 / 7.129 and 2.024 / 2.152 ms
+of CPU. With the timeline hidden, playback advanced from frame 1,760 to 1,833 with zero timeline
+updates, cache-range lookups or paints. The geometry check passed again.

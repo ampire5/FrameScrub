@@ -50,6 +50,23 @@ struct SequentialScrubTests {
         #expect(scrub.beginStep(nextFrameReady: ready) == nil)
     }
 
+    @Test func failedPresentationConsumesOnlyUnappliedTravelOnce() {
+        var scrub = SequentialScrub()
+        #expect(scrub.offer(3, limit: 3) == nil)
+        #expect(scrub.beginStep(nextFrameReady: ready) == .present(1))
+        #expect(scrub.finishFailedStep() == 2)
+        #expect(scrub.finishFailedStep() == 0)
+        #expect(scrub.beginStep(nextFrameReady: ready) == nil)
+    }
+
+    @Test func failedPresentationUsesTheReversedTravel() {
+        var scrub = SequentialScrub()
+        #expect(scrub.offer(3, limit: 3) == nil)
+        #expect(scrub.beginStep(nextFrameReady: ready) == .present(1))
+        #expect(scrub.offer(-1, limit: 3) == nil)
+        #expect(scrub.finishFailedStep() == -1)
+    }
+
     @Test func veryLargeInputJumpsWithoutOverflowing() {
         var scrub = SequentialScrub()
         #expect(scrub.offer(1, limit: 2) == nil)

@@ -34,6 +34,10 @@ final class VideoView: NSView {
     var onNextPicture: (() -> Void)?
     var onBenchPresented: (@MainActor @Sendable (Double) -> Void)?
     var onBenchVRPresentation: ((Int64) -> Void)?
+    var onTimelinePresentation: ((Int, Bool) -> Void)?
+    var timelinePresentationTarget: Int? {
+        didSet { timelinePresentationAfter = submittedPicture }
+    }
     var onDisplayRatioChange: (() -> Void)?
     var vrSnapshot: ((DecodedFrame, CGSize) -> VRViewSnapshot?)?
     var onVRLook: ((CGPoint, CGFloat) -> Void)?
@@ -64,15 +68,22 @@ final class VideoView: NSView {
     private var pictureEpoch = 0
     private var submittedPicture = 0
     private var confirmedPicture = 0
+    private var timelinePresentationAfter = 0
+    enum ScrubPresentationResult { case presented, failed, cancelled }
+
     private struct ScrubPresentation {
         let id: Int
         let frame: Int
-        let completed: (Bool) -> Void
+        let completed: (ScrubPresentationResult) -> Void
         var submitted = false
     }
     private var scrubPresentationID = 0
     private var scrubPresentation: ScrubPresentation?
     var awaitingScrubFrame: Int? { scrubPresentation?.frame }
+#if DEBUG
+    var interceptBenchScrubPresentation: ((@escaping (Bool) -> Void) -> Void)?
+    var onBenchFramePresented: (@MainActor @Sendable (Int) -> Void)?
+#endif
     private var mayRetryVRDraw = true
     private var vrTransportPlaying = false
     private static let traceVRPresentation = ProcessInfo.processInfo.environment["FRAMESCRUB_TRACE_VR_PRESENTATION"] == "1"
@@ -379,7 +390,7 @@ final class VideoView: NSView {
     /// Drops the displayed frame (used when a new file is opened). The old picture stays on screen until the next
     /// one is drawn, unless `blank` paints the view black now (nothing will follow: an error, no file left).
     func clear(blank: Bool = false, keepingPicture: Bool = false) {
-        if let request = scrubPresentation { finishScrubPresentation(request.id, presented: false) }
+        if let request = scrubPresentation { finishScrubPresentation(request.id, result: .cancelled) }
         cancelFilmSeekPreview()
         filmSeekRenderSample = nil
         filmSeekRenderCost = 0
@@ -394,6 +405,7 @@ final class VideoView: NSView {
         pictureEpoch &+= 1
         submittedPicture = 0
         confirmedPicture = 0
+        timelinePresentationTarget = nil
         tracksCaptureAfterVR = false
         retainingOldDrawable = keepingPicture && !blank && (retainingOldDrawable || vrActive)
         presentedCapture = nil
@@ -408,9 +420,19 @@ final class VideoView: NSView {
         needsRender = blank
     }
 
-    func waitForScrubPresentation(of frame: Int, completed: @escaping (Bool) -> Void) {
+    func waitForScrubPresentation(of frame: Int, completed: @escaping (ScrubPresentationResult) -> Void) {
         scrubPresentationID &+= 1
         scrubPresentation = ScrubPresentation(id: scrubPresentationID, frame: frame, completed: completed)
+#if DEBUG
+        if let interceptBenchScrubPresentation {
+            scrubPresentation?.submitted = true
+            let id = scrubPresentationID
+            interceptBenchScrubPresentation { [weak self] in
+                self?.finishScrubPresentation(id, result: $0 ? .presented : .failed)
+            }
+            return
+        }
+#endif
         if currentFrame?.number == frame {
             needsRender = true
             schedulePausedRender()
@@ -419,15 +441,15 @@ final class VideoView: NSView {
 
     func cancelScrubPresentation() { scrubPresentation = nil }
 
-    private func finishScrubPresentation(_ id: Int, presented: Bool) {
+    private func finishScrubPresentation(_ id: Int, result: ScrubPresentationResult) {
         guard let request = scrubPresentation, request.id == id else { return }
         scrubPresentation = nil
-        request.completed(presented)
+        request.completed(result)
     }
 
     private func failUnsubmittedScrubPresentation() {
         guard let request = scrubPresentation, !request.submitted, currentFrame?.number == request.frame else { return }
-        finishScrubPresentation(request.id, presented: false)
+        finishScrubPresentation(request.id, result: .failed)
     }
 
     private func trackScrubPresentation(_ frame: Int, drawable: CAMetalDrawable, buffer: MTLCommandBuffer) {
@@ -435,7 +457,9 @@ final class VideoView: NSView {
         scrubPresentation?.submitted = true
         let id = request.id
         let finished: @Sendable (Bool) -> Void = { [weak self] presented in
-            DispatchQueue.main.async { [weak self] in self?.finishScrubPresentation(id, presented: presented) }
+            DispatchQueue.main.async { [weak self] in
+                self?.finishScrubPresentation(id, result: presented ? .presented : .failed)
+            }
         }
         drawable.addPresentedHandler { finished($0.presentedTime > 0) }
         buffer.addCompletedHandler { if $0.status == .error { finished(false) } }
@@ -734,13 +758,19 @@ final class VideoView: NSView {
         print("VR display \(stage): \(detail())")
     }
 
-    private func retryPausedVRDraw() {
-        guard vrActive || tracksCaptureAfterVR, !vrTransportPlaying else { return }
+    private func retryPausedDraw(allowsTimelineRetry: Bool = true) {
+        let target = allowsTimelineRetry && !framePlaying ? timelinePresentationTarget : nil
+        let failedTarget = target.flatMap { $0 == currentFrame?.number ? $0 : nil }
+        guard vrActive || tracksCaptureAfterVR || failedTarget != nil, !vrTransportPlaying else { return }
         // Give a paused picture one more display interval. New input or visibility
         // can start a fresh draw if the drawable remains unavailable.
         let retry = mayRetryVRDraw
         needsRender = retry
         mayRetryVRDraw = false
+        if !retry, let failedTarget {
+            timelinePresentationTarget = nil
+            onTimelinePresentation?(failedTarget, false)
+        }
     }
 
     private func finishPicture(_ frame: DecodedFrame, view: VRViewSnapshot?, epoch: Int, sequence: Int,
@@ -755,8 +785,12 @@ final class VideoView: NSView {
                 tracksCaptureAfterVR = false
             }
             if view != nil { onBenchVRPresentation?(frame.pts) }
+            if timelinePresentationTarget == frame.number, sequence > timelinePresentationAfter {
+                timelinePresentationTarget = nil
+                onTimelinePresentation?(frame.number, true)
+            }
         } else if sequence == submittedPicture, !needsRender {
-            retryPausedVRDraw()
+            retryPausedDraw(allowsTimelineRetry: sequence > timelinePresentationAfter)
         }
     }
 
@@ -879,7 +913,7 @@ final class VideoView: NSView {
                 trace.record(.renderFailed(render: render, stage: "drawable"))
             }
             traceVR("drawable unavailable", "size=\(requestedSize)")
-            retryPausedVRDraw()
+            retryPausedDraw()
             failUnsubmittedScrubPresentation()
             return
         }
@@ -946,7 +980,7 @@ final class VideoView: NSView {
         }
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             if let traceRender { trace?.record(.renderFailed(render: traceRender, stage: "commandBuffer")) }
-            retryPausedVRDraw()
+            retryPausedDraw()
             if !isPreview { failUnsubmittedScrubPresentation() }
             return
         }
@@ -1048,7 +1082,7 @@ final class VideoView: NSView {
         } catch {
             if let traceRender { trace?.record(.renderFailed(render: traceRender, stage: "encode")) }
             traceVR("CI error", String(describing: error))
-            retryPausedVRDraw()
+            retryPausedDraw(allowsTimelineRetry: !isPreview)
             if !isPreview { failUnsubmittedScrubPresentation() }
             return
         }
@@ -1064,7 +1098,8 @@ final class VideoView: NSView {
         }
         let dropPresentation = !isPreview && projectedView != nil && benchDropNextVRPresentation
         if dropPresentation { benchDropNextVRPresentation = false }
-        if !isPreview, vrActive || tracksCaptureAfterVR, let frame = currentFrame {
+        if !isPreview, let frame = currentFrame,
+           vrActive || tracksCaptureAfterVR || timelinePresentationTarget == frame.number {
             submittedPicture &+= 1
             let sequence = submittedPicture, epoch = pictureEpoch, view = projectedView, vrDraw = vrActive
             let finished: @Sendable (Double) -> Void = { [weak self] time in
@@ -1165,6 +1200,13 @@ final class VideoView: NSView {
                 if time > 0 { DispatchQueue.main.async { callback(time) } }
             }
         }
+#if DEBUG
+        if let callback = onBenchFramePresented, let frame = currentFrame?.number, !isPreview, !dropPresentation {
+            drawable.addPresentedHandler { drawable in
+                if drawable.presentedTime > 0 { DispatchQueue.main.async { callback(frame) } }
+            }
+        }
+#endif
         if let trace, let traceRender {
             commandBuffer.addCompletedHandler { buffer in
                 trace.record(.gpu(render: traceRender, start: buffer.gpuStartTime, end: buffer.gpuEndTime,

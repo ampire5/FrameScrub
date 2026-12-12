@@ -28,9 +28,10 @@ import AppKit
     let currentRect: NSRect
     let timeRect: NSRect
 
-    init?(time seconds: Double, duration: Double, anchor: CGFloat, in row: NSRect) {
+    init?(time seconds: Double, duration: Double, anchor: CGFloat, in row: NSRect, pendingFrame: Int? = nil) {
         let inner = row.insetBy(dx: Self.padding, dy: 0)
-        let current = NSAttributedString(string: TimelinePositionText.clock(seconds), attributes: Self.currentStyle)
+        let label = pendingFrame.map { "→ \($0.formatted())" } ?? TimelinePositionText.clock(seconds)
+        let current = NSAttributedString(string: label, attributes: Self.currentStyle)
         let size = current.size()
         guard size.width <= inner.width else { return nil }
         let x = min(inner.maxX - size.width, max(inner.minX, anchor - size.width / 2))
@@ -39,7 +40,7 @@ import AppKit
         let total = NSAttributedString(string: "/ \(TimelinePositionText.clock(duration, tenths: duration < 1))",
                                        attributes: Self.durationStyle)
         let suffix = NSRect(origin: NSPoint(x: currentRect.maxX + 4, y: row.minY + 1), size: total.size())
-        self.duration = suffix.maxX <= inner.maxX ? total : nil
+        self.duration = pendingFrame == nil && suffix.maxX <= inner.maxX ? total : nil
         durationRect = suffix
         timeRect = self.duration == nil ? currentRect : currentRect.union(suffix)
     }

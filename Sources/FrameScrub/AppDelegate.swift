@@ -990,15 +990,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if let box = item.representedObject as? CommandBox, box.command == .playMarks {
             item.state = controller?.playMarksOnly == true ? .on : .off
         }
+        if let box = item.representedObject as? CommandBox,
+           box.command == .toggleArtifactFilters || box.command == .saveArtifactFilters {
+            let current = controller?.artifactFilterSwitch
+            let title: String
+            if box.command == .toggleArtifactFilters {
+                item.state = current?.isEnabled == true ? .on : .off
+                title = current?.menuTitle ?? box.title
+            } else {
+                title = current?.defaultActionTitle ?? box.title
+            }
+            item.title = title
+            showKeyHint(on: item, box: box, title: title)
+            return current != nil
+        }
         if let box = item.representedObject as? CommandBox, item.keyEquivalent.isEmpty {
             let title = box.command == .stats ? (controller?.statsVisible == true ? "Hide Stats" : "Show Stats") : box.title
             showKeyHint(on: item, box: box, title: title)
-        }
-        if let box = item.representedObject as? CommandBox,
-           box.command == .toggleArtifactFilters || box.command == .saveArtifactFilters {
-            let enabled = controller?.artifactFiltersEnabled
-            if box.command == .toggleArtifactFilters { item.state = enabled == true ? .on : .off }
-            return enabled != nil
         }
         if item.action == #selector(setPreviewSize(_:)), let config = preferences?.config {
             let current = config.preview ? Int(config.previewWidth) : 0
@@ -1149,12 +1157,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         viewMenu.addItem(.separator())
         viewMenu.addItem(makePreviewSizeMenu())
         viewMenu.addItem(makeLowLatencyMenu())
-        viewMenu.addItem(commandItem("Filters On / Off", .toggleArtifactFilters, key: "", modifiers: []))
-        viewMenu.addItem(commandItem("Save Filters On / Off as Default", .saveArtifactFilters, key: "", modifiers: []))
+        viewMenu.addItem(commandItem("Enable Filters for This Video", .toggleArtifactFilters, key: "", modifiers: []))
+        viewMenu.addItem(commandItem("Use Filter Switch as Default", .saveArtifactFilters, key: "", modifiers: []))
         viewMenu.addItem(commandItem("Filter Panel", .toggleArtifactFilterPanel, key: "", modifiers: []))
         viewMenu.addItem(ArtifactFilterMenu.make(
             preferences: { [weak self] in self?.preferences },
-            currentEnabled: { [weak self] in self?.controller?.artifactFiltersEnabled },
+            currentSwitch: { [weak self] in self?.controller?.artifactFilterSwitch },
             toggleCurrent: { [weak self] in self?.controller?.runCommand(.toggleArtifactFilters) },
             onError: { [weak self] message in self?.controller?.showMessage(message, duration: 4) }))
         viewMenu.addItem(commandItem("Toggle Apple LL Super Resolution", .toggleUpscaler, key: "", modifiers: []))   // U stays an input.conf binding

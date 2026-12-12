@@ -123,6 +123,15 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
 - The seek bar exposes the timeline as a separate accessibility slider alongside its transport controls.
   Slider adjustments use the existing time-based seek path for source files and virtual cuts. The window
   observes VoiceOver state changes to keep playback controls available even while paused.
+  The transport exposes its visible buttons as an accessibility group. When the full row cannot fit, Play/Pause
+  and ±10 seconds keep their targets and the More menu reuses the secondary actions. Focus follows controls into
+  the menu button and back to the original action when it fits again.
+  When a paused source seek waits for its picture, the timeline labels the target until `VideoView` confirms
+  the target's Metal presentation. Only the readout awaits that callback. Paused capture and mark commands use the
+  player's selected position, and ordinary playback keeps its usual readout.
+- The window retains one projection of the current video's cut marks for the seek bar. PlayerCore advances
+  its mark revision when the marks or frame index change. The window rebuilds frame ranges and keyframe
+  lead-ins on the next timeline update and discards the projection when closing the source.
 - `PlayerWindowController.configurePreview` creates one `PreviewImagePool` per open-file preview configuration,
   shared by hover `PreviewProvider` and `FilmstripPreviewLoader`'s provider. `preview=no` disables only
   the hover provider; filmstrip visibility independently gates its utility loader. It bounds small SDR images by entries
@@ -275,12 +284,16 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   `ArtifactFilterPanelView` exposes full grouped controls as a lazy transient tab in the shared Slots host.
   It uses the same PreferencesStore as Settings/menu, refreshes through existing config application,
   and commits sliders on release / numeric fields on editing end. Shared slot typing detection
-  keeps it visible during numeric editing. Cleanup profiles preserve grain and introduce no new passes.
+  keeps it visible during numeric editing. The panel disables controls outside the selected method and
+  preserves their settings. The preferences notification refreshes the panel once on a slider change.
+  Cleanup profiles preserve grain and introduce no new passes.
   PlayerCore overlays the open video's filter switch on the shared settings. ResumeStore persists the switch
   by file path and size or resolved web item key, independently of position, marks, colour, and VR.
-  Streams without a resume key keep the switch for the current open. N and Viewing profile Forward toggle
-  the switch. With Shift they save the current switch as the default in PreferencesStore and drop the
-  open video's override after a successful write, provided the same video and switch edit are still current.
+  Streams without a resume key keep the switch for the current open. The panel and View menu read the
+  switch and its origin from PlayerCore. N and Viewing profile Forward toggle it. With Shift, or through
+  the View menu's default action, they save only the switch as the default in PreferencesStore and drop
+  the open video's override after a successful write, provided the same video and switch edit are still current.
+  Comparison, strength and method parameters remain shared across videos.
   Option-N opens the panel. Forward + wheel adjusts the shared Overall effect. Default saves and wheel
   updates both use the existing utility preferences writer.
   No auto-activation policy is installed.
@@ -424,9 +437,13 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   ordinary scrub jump for the remaining distance. The window retains only a signed distance of up to
   50 ms worth of nominal display slots beyond its one in-flight frame. Input beyond that capacity jumps
   by the full outstanding distance and clears the old presentation request. `VideoView` acknowledges
-  an adjacent step after actual Metal presentation. Reversal replaces pending distance. Seeking, changing
-  files or index, hiding the window, and decode or presentation failure clear the burst. Virtual cuts and
-  timeline navigation use their existing paths.
+  an adjacent step after actual Metal presentation. If that presentation fails with the selected frame
+  still current, the window makes one ordinary scrub jump for the unapplied distance. Reversal replaces
+  pending distance. Seeking, changing files or index, hiding the window, and decode failure clear the burst.
+  Clearing the view reports cancellation before dropping its picture. Virtual cuts and timeline navigation
+  use their existing paths.
+  The window's main-actor `SequentialScrubCoordinator` owns pending input and the next move. The window applies
+  each move through the existing scrub command and asks `VideoView` for acknowledgement of adjacent frames.
 - Paused audio uses a separate `ScrubAudio` decoder and a bounded PCM window. The picture on screen
   primes that window when audio attaches and when playback pauses. The worker wakes on transport or picture
   changes, continues a contiguous decode without seeking again and fills tape extensions in batches for
@@ -649,10 +666,12 @@ and shutdown restore held speed, cancel deadlines and cancel unfinished edge edi
 The bridge rejects extra clients and stops on disable/shutdown; it never polls or claims the USB device. The
 separate event preset is generated from a locally supplied vendor Lite template; the keyboard preset remains intact.
 
-The optional Everything Home source uses the `EverythingSearchUI` package and HomeScreenKit's page source.
+The FrameScrub executable links `EverythingSearchUI` in standard and release builds. The Everything Home
+source uses HomeScreenKit's page source. The sidebar lists it when Network Everything has saved connection
+settings.
 The app opens resolved file URLs through its normal window controller. Folder results go to File View.
 The page owns its search session and suspends requests off-screen. The shared package saves the latest search
-and library in the host app’s preferences. The source appears when Network Everything has saved connection settings.
+and library in the host app’s preferences.
 
 ## Change entry points and verification
 

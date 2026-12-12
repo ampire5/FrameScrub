@@ -38,9 +38,10 @@ final class CacheScrubBench: PlayerCoreDelegate {
     private var seekPreviewPool: PreviewImagePool?
     private var showCachedSeekPreview = false
 
-    private init(compressed: Bool, paced: Bool, remote: Bool, jumps: Bool, measuresDelivery: Bool, scrubSound: Bool) {
+    private init(compressed: Bool, paced: Bool, remote: Bool, jumps: Bool, measuresDelivery: Bool, scrubSound: Bool,
+                 cacheSizeMiB: Int) {
         var config = Config()
-        config.cacheSizeMiB = remote && !jumps ? 16 : 256
+        config.cacheSizeMiB = cacheSizeMiB
         config.autoplay = false
         config.networkMode = jumps ? .auto : .no
         if remote || jumps { config.volume = 0 }
@@ -71,12 +72,14 @@ final class CacheScrubBench: PlayerCoreDelegate {
         let args = CommandLine.arguments
         let modes = ["burst", "burst-dense", "burst-headless", "burst-audio", "burst-audio-headless", "ack",
                      "forward-headless", "fast-forward-headless", "reverse-headless", "reverse-film-headless", "reverse-preview-headless", "reverse-preview-ungated-headless", "reverse-mask-headless", "idle-headless",
+                     "matched-forward-screen", "matched-reverse-screen", "matched-forward-headless", "matched-reverse-headless",
                      "jump", "jump-headless", "jump-burst", "local-seek", "local-seek-screen", "local-seek-cached-screen", "local-seek-same-gop-headless", "local-seek-revisit-headless", "scrub-audio"]
         guard let index = args.firstIndex(of: "--bench-cache-scrub"), args.count == index + 4,
               ["plain", "compressed"].contains(args[index + 2]), modes.contains(args[index + 3]) else {
             fail("Usage: FrameScrub --bench-cache-scrub VIDEO_PATH_OR_URL plain|compressed \(modes.joined(separator: "|"))")
         }
         let mode = args[index + 3]
+        let matched = mode.hasPrefix("matched-")
         let jumps = mode.hasPrefix("jump")
         let scrubSound = mode.hasPrefix("burst-audio")
         let location = args[index + 1]
@@ -100,14 +103,16 @@ final class CacheScrubBench: PlayerCoreDelegate {
                 } catch { fail(String(describing: error)) }
             }
             let sustainedStep = switch mode {
-            case "forward-headless": 1
+            case "forward-headless", "matched-forward-headless", "matched-forward-screen": 1
             case "fast-forward-headless": 4
-            case "reverse-headless", "reverse-film-headless", "reverse-preview-headless", "reverse-preview-ungated-headless", "reverse-mask-headless": -1
+            case "reverse-headless", "reverse-film-headless", "reverse-preview-headless", "reverse-preview-ungated-headless",
+                 "reverse-mask-headless", "matched-reverse-headless", "matched-reverse-screen": -1
             default: 0
             }
             let measuresDelivery = (mode.hasSuffix("-headless") && !jumps) || mode == "local-seek"
             let bench = CacheScrubBench(compressed: args[index + 2] == "compressed", paced: mode.hasPrefix("burst") || sustainedStep != 0,
-                                        remote: remote != nil, jumps: jumps, measuresDelivery: measuresDelivery, scrubSound: scrubSound)
+                                        remote: remote != nil, jumps: jumps, measuresDelivery: measuresDelivery, scrubSound: scrubSound,
+                                        cacheSizeMiB: remote != nil && !jumps && !matched ? 16 : 256)
             do {
                 if mode == "local-seek-same-gop-headless" { try await bench.runSameGOPSeeks(url) }
                 else if mode == "local-seek-revisit-headless" { try await bench.runRevisitedSeeks(url) }
@@ -439,7 +444,8 @@ final class CacheScrubBench: PlayerCoreDelegate {
             print("hls_playback=advanced audio=attached")
         }
         let sustainedSteps = 288
-        let origin = sustainedStep < 0 ? min(core.frameCount - 1, sustainedSteps + 35) : 20
+        let lowerOrigin = load.hasPrefix("matched-") ? 35 : 20
+        let origin = sustainedStep < 0 ? min(core.frameCount - 1, sustainedSteps + 35) : lowerOrigin
         if sustainedStep > 0, core.frameCount <= origin + sustainedSteps * sustainedStep {
             throw Failure(message: "Sustained forward scrub needs at least \(origin + sustainedSteps * sustainedStep + 1) frames")
         }
