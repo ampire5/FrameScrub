@@ -225,7 +225,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     private(set) var alwaysControls = UserDefaults.standard.bool(forKey: SeekBarView.alwaysControlsKey)
     var hasKeyboardFocus: Bool { containsKeyboardFocus(window?.firstResponder) }
     var retainsPlaybackControls: Bool {
-        alwaysControls || keepsControlsForVoiceOver || keepsControlsWhenPaused || hasKeyboardFocus
+        alwaysControls || keepsControlsForVoiceOver || keepsControlsWhenPaused || hasKeyboardFocus || activityRail != nil
     }
     var filmstripEnabled: Bool { stripHeight > 0 }
     var showsFilmstrip: Bool { filmstripEnabled && (filmRevealed || filmPinned) }
@@ -247,7 +247,18 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     var isAnimatingFilm: Bool { filmTransition != nil }
     private var isAnimatingFilmClick: Bool { isAnimatingFilm && transitionFrame == nil }
     var previewFrame: Int? { didSet { if oldValue != previewFrame { needsDisplay = true } } }
-    private var timelineBottom: CGFloat { visibleFilmHeight }
+    private var activityRail: ActivityRailView?
+    private var timelineBottom: CGFloat { visibleFilmHeight + (activityRail == nil ? 0 : 15) }
+
+    func setActivityRail(_ rail: ActivityRailView?) {
+        guard activityRail !== rail else { return }
+        activityRail?.removeFromSuperview()
+        activityRail = rail
+        if let rail { addSubview(rail) }
+        onHeightChange?(preferredHeight)
+        needsLayout = true
+        needsDisplay = true
+    }
     private var timeline: NSRect { NSRect(x: 0, y: timelineBottom, width: bounds.width, height: 28) }
     private var showsExpandedModeControl: Bool {
         bounds.width >= transport.preferredWidth + (TimelineModeControl.expandedWidth + 20) * 2
@@ -469,6 +480,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             filmPictures.isHidden = !showsFilmstrip
         }
         let width = transport.fittingWidth(max(0, bounds.width - 24))
+        activityRail?.frame = NSRect(x: track.minX, y: visibleFilmHeight, width: track.width, height: 15)
         transport.frame = NSRect(x: ((bounds.width - width) / 2).rounded(), y: transportBottom,
                                  width: width, height: transportHeight)
         if !showsFilmstrip, let focus = window?.firstResponder as? NSView, focus.isDescendant(of: modeControl) {
@@ -791,6 +803,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     func nextKeyboardControl(after responder: NSResponder?, reverse: Bool) -> NSView? {
         var controls: [NSView] = transport.keyboardButtons
         if timelineSlider.acceptsFirstResponder { controls.insert(timelineSlider, at: 1) }
+        if let activityRail, activityRail.acceptsFirstResponder { controls.append(activityRail) }
         if showsFilmstrip { controls.append(contentsOf: modeControl.keyboardControls) }
         if let index = controls.firstIndex(where: { $0 === responder }) {
             let next = index + (reverse ? -1 : 1)
@@ -800,6 +813,10 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     }
 
     func handleKeyboardControl(_ event: NSEvent, responder: NSView) -> Bool {
+        if let activityRail, responder === activityRail {
+            if event.keyCode == 123 { _ = activityRail.accessibilityPerformDecrement(); return true }
+            if event.keyCode == 124 { _ = activityRail.accessibilityPerformIncrement(); return true }
+        }
         if responder === timelineSlider {
             if event.keyCode == 123 { _ = timelineSlider.accessibilityPerformDecrement(); return true }
             if event.keyCode == 124 { _ = timelineSlider.accessibilityPerformIncrement(); return true }

@@ -43,6 +43,8 @@ public final class AudioOutput: @unchecked Sendable {
         /// Engine rebuilds after a raise, for giving up when they keep failing.
         var rebuilds: [Double] = []
         var broken = false
+        var reviewBuffers = 0
+        var reviewFeedEnded = false
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
     /// Engine queue only: samples the player's time while it plays.
@@ -148,6 +150,7 @@ public final class AudioOutput: @unchecked Sendable {
     /// not reached it. False once the sound is heard, and when the feed gave up (no sound there, a failure) or
     /// playback was paused.
     public var isStarting: Bool { state.withLock { $0.starting } }
+    var reviewAudioDrained: Bool { state.withLock { $0.reviewFeedEnded && $0.reviewBuffers == 0 } }
 
     /// Tests: how often playback sound was (re)started.
     private(set) var playCalls = 0
@@ -155,7 +158,7 @@ public final class AudioOutput: @unchecked Sendable {
     private var recentPlays: [Double] = []
 
     /// Main thread; returns at once.
-    public func play(fromSeconds seconds: Double, until end: Double? = nil) {
+    public func play(fromSeconds seconds: Double, until end: Double? = nil, reportsDrain: Bool = false) {
         playCalls += 1
         noteStart()
         let g = state.withLock { s -> Int? in
@@ -165,6 +168,8 @@ public final class AudioOutput: @unchecked Sendable {
             s.starting = true
             s.startSeconds = seconds
             s.heardSeconds = nil
+            s.reviewBuffers = 0
+            s.reviewFeedEnded = false
             return s.generation
         }
         guard let g else { return }
@@ -173,7 +178,9 @@ public final class AudioOutput: @unchecked Sendable {
             _ = restartEngine()   // a device change whose restart failed: try again when asked to play
             stopPlayer()
         }
-        feedQueue.async { [self] in feed(from: seconds, until: end, generation: g, requestedAt: requestedAt) }
+        feedQueue.async { [self] in
+            feed(from: seconds, until: end, generation: g, requestedAt: requestedAt, reportsDrain: reportsDrain)
+        }
     }
 
     /// Main thread; returns at once.
@@ -280,6 +287,7 @@ public final class AudioOutput: @unchecked Sendable {
     /// Schedules a decoded piece of generation `g` and starts the player with the first one; false when it was not
     /// scheduled.
     private func schedule(_ buffer: AVAudioPCMBuffer, startSeconds: Double, generation g: Int, requestedAt: Double?,
+                          reportsDrain: Bool,
                           played: @escaping @Sendable () -> Void) -> Bool {
         guard state.withLock({ $0.generation == g }) else { return false }
         let first = playingGeneration != g
@@ -291,7 +299,13 @@ public final class AudioOutput: @unchecked Sendable {
                 return false
             }
         }
-        guard engineCall("scheduleBuffer", { player.scheduleBuffer(buffer, completionHandler: played) }) else { return false }
+        guard engineCall("scheduleBuffer", {
+            if reportsDrain {
+                player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in played() }
+            } else {
+                player.scheduleBuffer(buffer, completionHandler: played)
+            }
+        }) else { return false }
         guard first else { return true }
         guard engineCall("play", { player.play() }) else { return true }   // scheduled: the rebuild's stop frees it
         playingGeneration = g
@@ -344,7 +358,7 @@ public final class AudioOutput: @unchecked Sendable {
 
     private func isCurrent(_ g: Int) -> Bool { state.withLock { $0.generation == g } }
 
-    private func feed(from seconds: Double, until end: Double?, generation g: Int, requestedAt: Double?) {
+    private func feed(from seconds: Double, until end: Double?, generation g: Int, requestedAt: Double?, reportsDrain: Bool) {
         let current = state.withLock { s in
             guard s.generation == g else { return false }
             decoder.hlsRead?.begin()
@@ -353,7 +367,16 @@ public final class AudioOutput: @unchecked Sendable {
         guard current else { return }
         var queued = false
         // A feed that ends before anything was queued leaves nothing to start: no longer starting.
-        defer { if !queued { state.withLock { if $0.generation == g { $0.starting = false } } } }
+        defer {
+            if !queued || reportsDrain {
+                let wasQueued = queued
+                state.withLock {
+                    guard $0.generation == g else { return }
+                    if !wasQueued { $0.starting = false }
+                    if reportsDrain { $0.reviewFeedEnded = true }
+                }
+            }
+        }
         do {
             try decoder.seek(toSeconds: seconds)
         } catch {
@@ -389,10 +412,19 @@ public final class AudioOutput: @unchecked Sendable {
                 PlaybackDiagnostics.shared.record("start_to_first_buffer_ms", (PlaybackDiagnostics.now() - requestedAt) * 1000,
                                                   group: "playback.audio")
             }
+            if reportsDrain {
+                state.withLock { if $0.generation == g { $0.reviewBuffers += 1 } }
+            }
+            let finished: @Sendable () -> Void = { [state] in
+                if reportsDrain {
+                    state.withLock { if $0.generation == g { $0.reviewBuffers -= 1 } }
+                }
+                slots.signal()
+            }
             engineQueue.async { [self] in
                 if !schedule(buffer.value, startSeconds: start, generation: g, requestedAt: requestedAt,
-                             played: { slots.signal() }) {
-                    slots.signal()   // not scheduled: its slot is free again
+                             reportsDrain: reportsDrain, played: finished) {
+                    finished()   // not scheduled: its slot is free again
                 }
             }
             queued = true

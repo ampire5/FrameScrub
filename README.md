@@ -98,6 +98,7 @@ MacBook Pro, M4 Max, macOS 27. Reproduce with `scripts/measure-startup.sh` and `
 - Shuttle at 1/2/4/8× forward and backward; reverse playback is silent and loops A-B backward too.
 - **Keyframe lens** on the seek bar: hover for the keyframes ±20 s around that point and how far the nearest ones are; scroll over the bar to walk the preview from keyframe to keyframe, click to go there.
 - **Viewing timeline:** a full-width filmstrip with a time lens (seconds near the playhead, larger intervals towards the ends) and a linear overview for direct seeking. Press `⌘L` to show or fold the filmstrip. The mini filmstrip shows nearby thumbnails and playback position during navigation. Use `⌥⌘L` to toggle automatic reveals and `⌥⇧⌘L` to pin it across launches. The playlist slot and `<` / `>` switch files.
+- **Highlights:** use the moving contact sheet to browse several times at once, or play short excerpts with Pulse. Heatmap marks measured changes and Flow uses them to propose excerpts. Conveyor keeps the previous and next excerpt beside the playing video. Smart Director is an opt-in experiment for synchronous camera pairs. [Highlights controls](docs/reference.md#highlights)
 - Scene detection: jump to the next scene or back to the start of this one.
 - `⌘G` goes to a time or frame number; `Shift+Backspace` goes back to before the last seek; a frame step shows the frame type (`K`, `I`, `P`, `B`); hold `/` for 2×.
 - A-B loop, cut marks with drag-to-adjust edges and `⌘Z` undo, play only the marked parts.

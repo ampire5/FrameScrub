@@ -20,6 +20,11 @@ public enum ShortcutHelpContent {
             bindings([.window]) + [
                 Section(title: "Menu Shortcuts", rows: menuRows.map { ($0.input, $0.title) }),
                 Section(title: "Mouse & Trackpad", rows: fixedGestures),
+                Section(title: "Highlights", rows: [
+                    ("Option-scroll or pinch", "Zoom the contact sheet"),
+                    ("Return", "Open the grid picture or watch from the review"),
+                    ("Esc", "Return to the entry frame"),
+                ]),
             ],
         ])
     }

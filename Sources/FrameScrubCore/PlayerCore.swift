@@ -125,6 +125,39 @@ public final class PlayerCore {
     public private(set) var direction = 1
     /// The speed came from the shuttle (2, 4, 8×): Space after a pause plays on at 1×, a speed set with [ ] stays.
     private var shuttleSpeed = false
+    public struct ReviewTransport {
+        let paused: Bool
+        let speed: Double
+        let direction: Int
+        let shuttle: Bool
+        let volume: Double
+        let muted: Bool
+        public var wasPaused: Bool { paused }
+    }
+
+    /// Also covers the entry/exit seeks, when no fragment owns the playback bounds.
+    public var isHighlightReview = false
+
+    public var reviewTransport: ReviewTransport {
+        ReviewTransport(paused: isPaused, speed: speed, direction: direction, shuttle: shuttleSpeed,
+                        volume: volume, muted: isMuted)
+    }
+
+    public func setReviewTransport(_ state: ReviewTransport?, forwardAtNormalSpeed: Bool = false) {
+        if let state {
+            volume = state.volume
+            isMuted = state.muted
+            applyVolume()
+        }
+        direction = forwardAtNormalSpeed ? 1 : state?.direction ?? direction
+        shuttleSpeed = forwardAtNormalSpeed ? false : state?.shuttle ?? shuttleSpeed
+        applySpeed(forwardAtNormalSpeed ? 1 : state?.speed ?? speed)
+    }
+
+    public func seekReviewFrame(_ frame: Int) {
+        seekTimer.finish(at: now())
+        seek(toFrame: frame, direction: 0, hold: .nearest, exactPictureOnly: true)
+    }
     /// When frames reached the screen during playback, for "shown N fps" in the stats.
     private var shownTimes: [Double] = []
     public private(set) var volume: Double
@@ -300,6 +333,13 @@ public final class PlayerCore {
     public var frameCount: Int { index?.frameCount ?? 0 }
     /// A cut segment owns these bounds while its underlying file is playing.
     public var virtualPlaybackBounds: Range<Double>? { didSet { syncCacheRegions() } }
+    private var nextReviewBounds: Range<Double>?
+
+    /// The existing filler may warm the next range after the active range has enough ready frames.
+    public func setReviewBounds(_ current: Range<Double>?, next: Range<Double>? = nil) {
+        nextReviewBounds = next
+        virtualPlaybackBounds = current
+    }
     private var virtualFrameBounds: ClosedRange<Int>?
     public var onVirtualPictureUnavailable: (() -> Void)?
     /// Delivered on the main actor while the transport still reflects the user's playback intent.
@@ -521,6 +561,8 @@ public final class PlayerCore {
         cancelEdgeDrag()   // before the marks are remembered: the drag never reached them
         // Persist only an observed display date: Home may have hidden this paused video for hours.
         rememberPosition()
+        nextReviewBounds = nil
+        isHighlightReview = false
         virtualPlaybackBounds = nil
         exportFlag?.cancel()
         exportFlag = nil
@@ -827,7 +869,12 @@ public final class PlayerCore {
             let first = index.frameNumber(forSeconds: bounds.lowerBound)
             let range = first...max(first, index.frameNumber(before: bounds.upperBound))
             virtualFrameBounds = range
-            filler?.setRegions([range], advance: .repeating)
+            let nextRange = nextReviewBounds.map {
+                let first = index.frameNumber(forSeconds: $0.lowerBound)
+                return first...max(first, index.frameNumber(before: $0.upperBound))
+            }
+            filler?.setRegions(nextRange.map { [range, $0] } ?? [range],
+                               advance: nextRange == nil ? .repeating : .next)
         } else if let a = loopA, let b = loopB {
             virtualFrameBounds = nil
             filler?.setRegions([min(a, b)...max(a, b)], advance: .repeating)
@@ -885,12 +932,21 @@ public final class PlayerCore {
     // MARK: Transport
 
     public func play() {
+        play(keepsExactPosition: false)
+    }
+
+    /// Resumes the frame and transport selected by a review landing without end-of-file wrapping.
+    public func playAfterReviewLanding() {
+        play(keepsExactPosition: true)
+    }
+
+    private func play(keepsExactPosition: Bool) {
         guard let index else { return }
         pendingHandoffTime = nil
         waitsForExactPicture = false
-        if shuttleSpeed { applySpeed(1) }   // Space after the shuttle: 1× (spec §2)
+        if shuttleSpeed, !keepsExactPosition { applySpeed(1) }   // Space after the shuttle: 1× (spec §2)
         let loop = playbackLoop
-        if virtualPlaybackBounds != nil {
+        if keepsExactPosition || virtualPlaybackBounds != nil {
             // The cut coordinator already chose the starting frame, including the final frame of a source.
         } else if playMarksOnly, lockedSegments == nil,
            let start = PlaybackEdges.markStart(position: position, direction: direction, marks: marks.segments) {
@@ -1038,7 +1094,14 @@ public final class PlayerCore {
             return
         }
         let clockAt = traceRefresh == nil ? 0 : CACurrentMediaTime()
+        // A bounded audio render can stop a fraction before the video boundary, or the source
+        // can have a silent tail. Continue from the last audio clock sample on the host clock.
+        if isHighlightReview, virtualPlaybackBounds != nil, clock.followsAudio, audio?.reviewAudioDrained == true {
+            clock.followsAudio = false
+            resetDisplayPlayback()
+        }
         let matchDisplay = config.videoSync == .displayResample && speed == 1 && direction > 0
+            && (!isHighlightReview || clock.followsAudio)
         let audioTime = matchDisplay ? audio?.currentSeconds : nil
         let mediaTime = audioTime ?? clock.seconds
         let clockFrame = index.frameNumber(forSeconds: max(mediaTime, 0))
@@ -1247,6 +1310,7 @@ public final class PlayerCore {
              .zoom, .zoomReset, .vrAuto, .vr180, .vr360, .vrOrdinary, .vrNextEye, .vrStabilization, .vrLevelView, .vrTiltLeft, .vrTiltRight, .vrRaiseViewer, .vrLowerViewer,
              .playlistPrev, .playlistNext, .togglePlaylist, .cyclePlaylistSort, .playlistFilter, .deleteFile, .closeFile, .showInFolder, .cycleABLoopMode, .toggleArtifactFilters, .saveArtifactFilters, .toggleArtifactFilterPanel, .toggleUpscaler, .cycleUpscaler, .cycleMouseProfile, .toggleVibrance, .toggleAutoColor, .saveAutoColor, .saveVibrance, .resetColor, .toggleScrubAudio, .toggleScrubAudioPitch, .toggleSubjectFocus, .cycleSubjectFocus, .toggleSubjectFocusPanel, .cycleAspect, .windowScale, .windowFit,
              .revealFrames, .goTo, .holdSpeed, .showKeys, .sceneStep, .sceneBackStep,
+             .highlights, .livingGrid, .activityMap, .nextActivity, .previousActivity,
              .addAutoColorStrength, .addVibranceStrength, .addArtifactStrength, .scrubEdge, .pluginAction: break
         case .shuttleBack: shuttle(.back)
         case .shuttleStop: shuttle(.stop)
@@ -1409,7 +1473,10 @@ public final class PlayerCore {
         applyClockRates()
         let start = max(currentSeconds, virtualPlaybackBounds?.lowerBound ?? currentSeconds)
         clock.start(at: start)
-        if direction > 0 { audio?.play(fromSeconds: start, until: virtualPlaybackBounds?.upperBound) } else { audio?.pause() }
+        if direction > 0 {
+            audio?.play(fromSeconds: start, until: virtualPlaybackBounds?.upperBound,
+                        reportsDrain: isHighlightReview && virtualPlaybackBounds != nil)
+        } else { audio?.pause() }
     }
 
     /// Reverse the current direction without the shuttle's speed reset or implicit play from pause.
@@ -1545,7 +1612,7 @@ public final class PlayerCore {
         if viewingVisible { recordActualView() }
         delegate?.player(self, display: frame)
         if clockWaitsForPicture, !isPaused { restartClock() }
-        if withScrubAudio, isPaused, let seconds = index?.seconds(forFrame: frame.number) {
+        if withScrubAudio, isPaused, !isHighlightReview, let seconds = index?.seconds(forFrame: frame.number) {
             scrubAudio?.frameShown(seconds: seconds)
         }
     }
@@ -1559,7 +1626,7 @@ public final class PlayerCore {
     }
 
     private func recordActualView(persistImmediately: Bool = false) {
-        guard !isWebStream, virtualPlaybackBounds == nil else { return }
+        guard !isWebStream, virtualPlaybackBounds == nil, !isHighlightReview else { return }
         let firstView = lastViewedAt == nil
         lastViewedAt = Date()
         if firstView || persistImmediately, let url, let size = readCache?.fileSize, let lastViewedAt {
@@ -2492,7 +2559,7 @@ public final class PlayerCore {
 
     /// Saves where the file is (and its A–B range, marks, length) now, as leaving it does: Home shows it over the video.
     public func rememberPosition() {
-        guard virtualPlaybackBounds == nil else { return }
+        guard virtualPlaybackBounds == nil, !isHighlightReview else { return }
         if !isWebStream, let lastViewedAt, let url, let size = readCache?.fileSize {
             resumeStore?.recordView(for: url, size: size, at: lastViewedAt)
         }

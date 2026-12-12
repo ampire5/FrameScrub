@@ -18,6 +18,9 @@ if CommandLine.arguments.contains("--verify-playlist-search") { MainActor.assume
 if CommandLine.arguments.contains("--bench-timeline") { MainActor.assumeIsolated { SeekBarBench.run() } }
 if CommandLine.arguments.contains("--bench-transport-layout") { MainActor.assumeIsolated { TransportLayoutBench.run() } }
 if CommandLine.arguments.contains("--bench-home-updates") { MainActor.assumeIsolated { HomeUpdatesBench.run() } }
+if CommandLine.arguments.contains("--bench-highlights") {
+    MainActor.assumeIsolated { PlayerWindowController.runHighlightsBench() }
+}
 
 let app = NSApplication.shared
 let delegate = AppDelegate()

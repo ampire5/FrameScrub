@@ -597,6 +597,41 @@ Tour, C1 and C2 act on a press** and are never held for a combination.
 | Top + Tall | Apple LL super resolution on / off | |
 | Top + Short | Stats | |
 
+## Highlights
+
+Open **Playback → Highlights…** or click the grid icon on the playback controls. In a narrow window it is in
+**More Playback Controls**. Highlights works with indexed 2D files on local disks and mounted shares. Finish an
+export or clear the active playback restriction to use the review.
+
+- **Living Contact Sheet** opens directly with `⌃⇧G`. A few cells play short silent previews and then return
+  to their posters. Hover to inspect a cell, or use the arrow keys to select it. Option-scroll, pinch or use
+  **+** to zoom. Scroll through a zoomed range or over the pages of a review plan. Use **−** to return to the
+  previous level, the grid button for a dense poster view, and Replay to see the motion again. Click or press
+  Return to open the exact pictured frame with the original play or pause state.
+- **Pulse** offers a time budget in minutes or an interval in seconds between excerpts. The estimate uses the
+  indexed frame boundaries. Open Highlights from a zoomed source grid to use its visible range.
+- **Activity on Timeline** shows Heatmap. An unmeasured gap is marked separately from measured stillness.
+  Point at a peak for its time and explanation, or click it to seek. **Analyze More** measures more of the file
+  while the player is paused and visible. Playback also has previous and next peak commands.
+- **Flow** uses the measured image changes and the Pulse time budget. Unknown areas keep a regular sample.
+  Apply a new draft to use more recent measurements and continue the review. The visible coverage shows how
+  much of the selected range has been measured.
+- **Conveyor** keeps the current excerpt on the video surface, with one poster on each available side.
+  Click a poster, use the arrows or scroll horizontally to move between excerpts. Change the presentation
+  to Video, Grid or Conveyor in Highlights.
+- **Smart Director** is experimental. Select **Find Pair…** for synchronously started files in one folder
+  with matching titles and two distinct camera markers such as `CAM1` and `CAM 2`. Select a camera to
+  pin it or choose **Automatic** for prepared, higher-scoring angles at review boundaries. Preparation
+  currently needs an exact index from an MP4 or MOV container. A short camera can be selected manually
+  where it has footage. Automatic changes require coverage through the review's final excerpt.
+
+Play / Pause works during the review. Return or **Watch from Here** plays the original with up to two
+seconds of context. Esc restores the entry frame and transport. When a review ends, Play / Pause starts
+it again. The active review pauses when the window is hidden and waits for input before playing again.
+
+Use `show-highlights`, `living-contact-sheet`, `toggle-activity-map`, `previous-activity` and
+`next-activity` to assign these actions in `input.conf`. **Keys and Gestures** shows the bindings in use.
+
 ## Settings
 
 `~/.config/framescrub/framescrub.conf`:

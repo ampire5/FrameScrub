@@ -990,6 +990,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if let box = item.representedObject as? CommandBox, box.command == .playMarks {
             item.state = controller?.playMarksOnly == true ? .on : .off
         }
+        if let box = item.representedObject as? CommandBox, box.command == .activityMap {
+            item.state = controller?.showsActivity == true ? .on : .off
+        }
         if let box = item.representedObject as? CommandBox,
            box.command == .toggleArtifactFilters || box.command == .saveArtifactFilters {
             let current = controller?.artifactFilterSwitch
@@ -1182,6 +1185,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         for entry: (String, Command)? in [
             ("Play / Pause", .cyclePause), ("Shuttle Back", .shuttleBack), ("Stop", .shuttleStop),
             ("Shuttle Forward", .shuttleForward), nil,
+            ("Highlights…", .highlights), ("Living Contact Sheet", .livingGrid), ("Show Activity Map", .activityMap),
+            ("Next Activity Peak", .nextActivity), ("Previous Activity Peak", .previousActivity), nil,
             ("Next Frame", .frameStep), ("Previous Frame", .frameBackStep),
             ("Next Keyframe", .keyframeStep), ("Previous Keyframe", .keyframeBackStep),
             ("Next Scene", .sceneStep), ("Previous Scene", .sceneBackStep), nil,

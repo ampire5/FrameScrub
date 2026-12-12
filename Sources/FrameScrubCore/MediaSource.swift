@@ -193,13 +193,14 @@ public final class MediaSource {
     /// returns zeros instead of frame data (`AVFMT_FLAG_NOPARSE` keeps parsers from looking at it), so the demuxer
     /// yields every packet's pts and keyframe flag without reading the file. Nil for other containers or when
     /// the checks fail (then the caller scans).
-    public static func containerIndex(url: URL, readCache: ReadCache?) throws -> FrameIndex? {
+    public static func containerIndex(url: URL, readCache: ReadCache?,
+                                      isCancelled: () -> Bool = { false }) throws -> FrameIndex? {
         let source = try MediaSource(url: url, readCache: readCache, noParse: true)
         guard let input = source.input,
               String(cString: source.formatContext.pointee.iformat.pointee.name).hasPrefix("mov,mp4") else { return nil }
         input.zeroData = true
         var packets = 0
-        let index = try source.scanPackets(countAll: { packets += 1 })
+        let index = try source.scanPackets(countAll: { packets += 1 }, isCancelled: isCancelled)
         let declared = Int(source.videoStream.pointee.nb_frames)
         let last = index.frameCount > 0 ? index.seconds(forFrame: index.frameCount - 1) : 0
         guard acceptsContainerIndex(packets: packets, declaredFrames: declared, lastFrameSeconds: last,

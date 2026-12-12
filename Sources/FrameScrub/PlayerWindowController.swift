@@ -12,7 +12,7 @@ import SwiftUI
 import MouseContract
 
 final class PlayerWindowController: NSWindowController, NSWindowDelegate, PlayerCoreDelegate, NSMenuItemValidation {
-    private let core: PlayerCore
+    let core: PlayerCore
     /// The bindings in effect: the user's (`baseInputMap`) with the keys of the plugin page's declared actions added.
     private var inputMap: InputMap
     /// The user's bindings (input.conf and the defaults), before any page action key is added.
@@ -66,7 +66,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The SmartShift button while FrameScrub takes it over: held, it switches the mouse profile (`SmartShiftPress`).
     private var smartShift = SmartShiftPress()
     private var smartShiftHold: DispatchWorkItem?
-    private let videoView = VideoView()
+    let videoView = VideoView()
     /// Holds Home where the video is: over it and under the slots. Home goes in the first time it shows.
     private let homeHost = NSView()
     private var homePreparation: HomeReturnPreparation?
@@ -135,9 +135,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The video's edges in the window, set from the slots' layout (pinned slots take room from it).
     private var videoEdges: [NSLayoutConstraint] = []
     /// The part of the video no overlay slot covers: the seek bar, the OSD and the stats keep to it.
-    private let visibleArea = NSLayoutGuide()
+    let visibleArea = NSLayoutGuide()
     private var visibleEdges: [NSLayoutConstraint] = []
-    private var visibleVideoRect: CGRect?
+    var visibleVideoRect: CGRect?
     /// Each slot's setting is written once its changes rest for 0.5 s.
     private var slotWrites: [SlotEdge: Timer] = [:]
     /// Decodes frames for the page's `frame` requests; made on the first request for the open file.
@@ -177,7 +177,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private static let miniPinKey = "timeline-mini-film-pinned"
     private var miniFilmstripPinned = UserDefaults.standard.bool(forKey: PlayerWindowController.miniPinKey)
     private let goToField = GoToField()
-    private let seekBar = SeekBarView()
+    let seekBar = SeekBarView()
     private struct TimelineMarks {
         let revision: UInt64
         let ranges: [ClosedRange<Int>]
@@ -234,7 +234,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var playlistFilter = ""
     private let keyHelp = CheatSheetView()
     private var previewProvider: FrameScrubCore.PreviewProvider?
-    private var seekPreviewPool: PreviewImagePool?
+    var seekPreviewPool: PreviewImagePool?
     private var previewImage: CGImage?
     private var previewSample: (seconds: Double, exact: Bool)?
     private var hoverOriginal: PreviewImage?
@@ -275,7 +275,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The list's items shown in the panel, by the filter: row → item.
     private var listRowIndices: [Int] = []
     /// The open file's folder as last read; the playlist is sorted and filtered from it.
-    private var folderListing: FolderListing?
+    var folderListing: FolderListing?
     /// The folder read running in the background (a NAS folder can take seconds).
     private var folderRead: (folder: URL, done: DispatchGroup, result: FolderReadResult)?
     /// A command that needs the whole folder, waiting for that read.
@@ -284,7 +284,25 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The opened file whose "12 / 48" line waits for the first read of its folder.
     private var positionPending: URL?
     private var hideSeekBarWork: DispatchWorkItem?
-    private var lastFrame: DecodedFrame?
+    var lastFrame: DecodedFrame?
+    var highlights: HighlightsSession?
+    var livingGrid: LivingGridView?
+    var highlightsLanding: (frame: Int, plays: Bool)?
+    var reviewLanding: (request: VirtualCutPlayback.Request, frame: Int)?
+    var highlightsPopover: NSPopover?
+    var highlightsControls: HighlightsControls?
+    var highlightsDraft = HighlightsControls.Configuration()
+    var highlightsStatusBar: HighlightsStatusBar?
+    var conveyorView: ConveyorView?
+    var slotVideoRect: CGRect?
+    var activityAnalysis: ActivityAnalysis?
+    var activitySource: MediaFileIdentity?
+    var activityRail: ActivityRailView?
+    var showsActivity = false
+    var director: DirectorSession?
+    var directorChecking = false
+    var directorReturning = false
+    var measuresHighlightsInVisibleWindow = false
     /// `a` cycles it; every file starts at `auto` (aspect spec).
     private var aspectMode = AspectMode.auto
     /// The black-bar detector's result for the open file (nil: no bars, or not known yet).
@@ -737,7 +755,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Counts opens and the closes and failures that replace a file on screen: a stream read in the background opens
     /// only if nothing came after it.
     private var fileOpens = 0
-    private var isTerminating = false
+    var isTerminating = false
     /// The file being read for an open, until it opens or is abandoned, and how to stop its reads.
     private var openingURL: URL?
     private var openingCancellation: OpenCancellation?
@@ -777,6 +795,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                           contextVersion: String? = nil,
                           warmed: PreparedOpen? = nil, resolved: ResolvedVideo? = nil, then done: ((OpenOutcome) -> Void)? = nil) {
         guard !isTerminating else { warmed?.discard(); done?(.superseded); return }
+        closeDirector()
+        closeActivity()
+        discardHighlights()
         gestures.cancelScrubMomentum()
         seekBar.setCutEdges(nil)
         if virtualSource == nil {
@@ -954,7 +975,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     /// The rest of `openFile` once the file is read: the player takes it and the window follows.
-    private func finishOpen(_ url: URL, _ prepared: PreparedOpen, facts: URL, fallbackPosition: Double?,
+    func finishOpen(_ url: URL, _ prepared: PreparedOpen, facts: URL, fallbackPosition: Double?,
                             landing: LinkTarget?, virtualBounds: Range<Double>?, virtualIndex: FrameIndex? = nil) {
         openCore(prepared, fallbackPosition: fallbackPosition, landingTime: landing?.time, virtualBounds: virtualBounds,
                  virtualIndex: virtualIndex, startPaused: landing?.paused == true)
@@ -1382,6 +1403,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func presentHome(tab: HomeTab? = nil, restoring session: FileTabSession? = nil,
                              playback: HomePlaybackNavigation = .automatic) {
         guard let window else { return }
+        discardHighlights(forHome: true)
+        closeDirector()
+        closeActivity()
         let outerFrame = window.frame
         dismissExportRangePrompt()
         closeExportSheet()
@@ -1507,6 +1531,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             ])
         }
         hasShownHome = true
+        core.isHighlightReview = false
         homeSource?.setWatchingVisible(window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible))
         updatePrecisionWheel()
         if core.url == nil {
@@ -1784,7 +1809,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         session.onStatus = { [weak self] in self?.showMessage($0, duration: 15) }
         session.onDetails = { [weak self] sceneID, state in self?.stashDetailsChanged(sceneID, state) }
         session.sample = { [weak self] () -> (position: Double, forward: Bool, speed: Double)? in
-            guard let core = self?.core, core.url != nil else { return nil }
+            guard let core = self?.core, core.url != nil, !core.isHighlightReview else { return nil }
             return (core.currentSeconds, !core.isPaused && core.direction > 0, core.speed)
         }
         stashSession = session
@@ -1823,7 +1848,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Keeps the picture on screen (as shown: upright, cut, square pixels) for the start screen's recent files.
     private func saveThumbnail() {
-        guard let url = core.url, let image = videoView.displayedImage, let identity = core.sourceIdentity else { return }
+        guard !core.isHighlightReview, let url = core.url, let image = videoView.displayedImage,
+              let identity = core.sourceIdentity else { return }
         if videoView.vrActive {
             let size = VRPreviewPicture.size(width: 480)
             guard let snapshot = vrViewing.snapshot(size: size, seconds: core.currentSeconds, forward: true),
@@ -1898,6 +1924,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// user state must reach its worker before applicationWillTerminate can exit the process.
     func prepareUserStateForTermination() async {
         isTerminating = true
+        discardHighlights()
+        closeDirector()
+        closeActivity()
         stopViewingCursorHide()
         showCursorAfterScrub()
         homePreparation?.cancel()
@@ -1928,6 +1957,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Stops rendering and shuts the core down (cancels export, filler threads, audio).
     func shutdown() {
+        discardHighlights()
+        closeDirector()
+        closeActivity()
         for observer in appObservers { NotificationCenter.default.removeObserver(observer) }
         appObservers.removeAll()
         stopViewingCursorHide()
@@ -1968,6 +2000,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Leaves the file (its position is kept for the next open); framescrub.conf's colour applies again.
     private func closeCore() {
+        discardHighlights()
+        closeDirector()
+        closeActivity()
         cancelSequentialScrub()
         setPendingTimelinePicture(nil)
         timelineMarks = nil
@@ -2460,6 +2495,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         transport.onForward = { [weak self] in self?.runFromSeekBar(.seek(10, .byConfig)) }
         transport.onSpeed = { [weak self] in self?.runFromSeekBar(.setSpeed($0)) }
         transport.onFullscreen = { [weak self] in self?.runFromSeekBar(.cycleFullscreen) }
+        transport.onHighlights = { [weak self] in self?.runFromSeekBar(.highlights) }
         transport.onVRCommand = { [weak self] in self?.runFromSeekBar($0) }
         transport.makeVRMenu = { [weak self] in VRMenu { [weak self] in self } }
         seekBar.onHeightChange = { [weak self] height in
@@ -2755,6 +2791,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         videoView.onTimelinePresentation = { [weak self] frame, shown in
             guard let self, seekBar.pendingPicture == frame else { return }
             setPendingTimelinePicture(nil)
+            if highlightsLanding?.frame == frame {
+                completeHighlightsLanding(shown: shown)
+                return
+            }
+            if let review = highlights?.review, let landing = reviewLanding, landing.frame == frame {
+                finishReviewMove(review, request: landing.request, shown: shown)
+                return
+            }
             if !shown { showMessage("Frame \(frame) could not be displayed") }
         }
         core.captureVRView = { [weak self] in self?.captureVRView(seconds: $0) }
@@ -2777,6 +2821,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         videoView.onDisplayRatioChange = { [weak self] in self?.refreshLowLatency() }
         core.onVirtualPlaybackBoundary = { [weak self] direction in
             guard let self else { return }
+            if let review = highlights?.review {
+                advanceHighlights(review, direction: direction, boundary: true)
+                return
+            }
             if let cut = virtualCut, cut.awaitingPicture != nil, cut.retryPictureAfterIndex != nil {
                 return // the core is paused; a missing estimate must not skip the whole fragment
             }
@@ -2789,7 +2837,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             advanceVirtualCut(direction)
         }
         core.onVirtualPictureUnavailable = { [weak self] in
-            guard let self, let cut = virtualCut, let request = cut.awaitingPicture else { return }
+            guard let self else { return }
+            if let review = highlights?.review, let landing = reviewLanding, landing.frame == core.position {
+                setPendingTimelinePicture(nil)
+                finishReviewMove(review, request: landing.request, shown: false)
+                return
+            }
+            guard let cut = virtualCut, let request = cut.awaitingPicture else { return }
             if core.index?.isExact == false, core.indexStatus != .failed {
                 let firstMiss = cut.retryPictureAfterIndex == nil
                 cut.retryPictureAfterIndex = request
@@ -2808,7 +2862,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             }
             failVirtualCutMove(cut, request, reason: "The first frame could not be decoded.")
         }
-        core.onColdPreviewMayResume = { [weak self] in self?.filmstripLoader?.resume() }
+        core.onColdPreviewMayResume = { [weak self] in
+            self?.filmstripLoader?.resume()
+            if self?.highlights != nil {
+                self?.refreshHighlightsWork()
+                self?.refreshConveyorWork()
+                self?.prepareNextCamera()
+            }
+            self?.activityAnalysis?.resumeIfPossible()
+        }
         core.onDisplayReferencesChange = { [weak self] in self?.refreshLowLatency() }
         videoView.effectClock = { [weak self] in self?.core.clock.seconds ?? 0 }
         videoView.onTick = { [weak self] trace, refresh in
@@ -2816,6 +2878,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
         seekBar.onSeek = { [weak self] fraction in
             guard let self else { return }
+            if highlights != nil {
+                watchFromHighlights(seconds: fraction * core.durationSeconds, withContext: false)
+                return
+            }
             if let session = virtualCut {
                 _ = seekVirtualCut(to: fraction * session.playback.timeline.duration,
                                    continuous: seekBar.isContinuousSeek)
@@ -3009,14 +3075,55 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: Self.frameKey)
     }
 
+    // Window services shared with the Highlights integration.
+
+    var hasOriginalHighlightsSource: Bool { openingURL == nil && virtualCut == nil }
+    var permitsDirectorDiscovery: Bool { origin == .plain }
+
+    func parkHighlightsInput() {
+        endHoldSpeed()
+        cancelTourBoxInput()
+        receiveD100H(.cancelled, at: ProcessInfo.processInfo.systemUptime)
+        cancelMouseInput()
+        cancelSequentialScrub()
+        setPendingTimelinePicture(nil)
+        seekBar.cancelInteraction()
+        videoView.cancelTrackpadGestures()
+        videoView.cancelFilmSeekPreview()
+        suspendMouseScrub()
+        hover(nil)
+        navigationRibbon.clear()
+        filmstripLoader?.cancelVisible()
+    }
+
+    func prepareReviewCameraOpen() {
+        filmstripLoader?.stop()
+        cropSampler?.cancel()
+        cropSampler = nil
+        detectedCrop = nil
+        dropSceneSearch()
+        lastFrame = nil
+        videoView.clear(keepingPicture: true)
+    }
+
+    func commitReviewCamera() {
+        guard let url = core.url else { return }
+        updateTitle(url)
+        rebuildPlaylist(around: url)
+    }
+
+    func insertReviewOverlay(_ view: NSView, in host: NSView) {
+        host.addSubview(view, positioned: .above, relativeTo: navigationRibbon)
+    }
+
     // MARK: Input
 
-    private func focusVideo() {
+    func focusVideo() {
         guard !keyHelp.isOpen, let window, window.firstResponder !== videoView else { return }
         window.makeFirstResponder(videoView)
     }
 
-    private func keyCommand(for event: NSEvent) -> Command? {
+    func keyCommand(for event: NSEvent) -> Command? {
         let chord = KeyChord.fromKeyEvent(keyCode: event.keyCode, characters: KeyboardLayout.characters(for: event),
                                           modifiers: Modifiers(event.modifierFlags))
         return chord.flatMap { inputMap.command(for: $0) }
@@ -3044,6 +3151,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             }
             return false   // ordinary keys go to the search field
         }
+        if window?.attachedSheet == nil, !(window?.firstResponder is NSText),
+           handleHighlightsKey(event) { return true }
         // A playlist search or plugin over the error keeps its own Return action.
         if window?.attachedSheet == nil, playlistPanel.handleFilterEscape(event) { return true }
         if window?.attachedSheet == nil, let responder = window?.firstResponder as? NSView,
@@ -3239,6 +3348,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func runInput(_ command: Command, from source: MouseHaptics.Source, fresh: Bool = true) {
         if keyHelp.isOpen, source != .menu, command != .showKeys { return }
         if showsHome, !command.worksWithoutPlayer { return }   // the video behind Home is paused and stays so
+        if runHighlightsCommand(command) { return }
         gestures.cancelScrubMomentum()
         videoView.cancelFilmSeekPreview()
         seekBar.cancelFilmDragMotion()
@@ -3362,6 +3472,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func run(_ command: Command) {
         if Self.movesPosition(command) { cancelSequentialScrub() }
         switch command {
+        case .highlights, .livingGrid, .activityMap, .nextActivity, .previousActivity:
+            break // owned by runHighlightsCommand
         case .frameStep, .frameBackStep:
             if !navigationRibbon.isPresenting { navigationRibbon.clear() }
         case .showProgress: navigationRibbon.clear()
@@ -3713,7 +3825,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     /// A seek outside `run(_:)` (go-to field, seek bar, trackpad scrub): ends the wait and lets its frame line show.
-    private func positionWillMove(keepingFilmScroll: Bool = false, keepingTrackpadScrub: Bool = false,
+    func positionWillMove(keepingFilmScroll: Bool = false, keepingTrackpadScrub: Bool = false,
                                   keepingSequentialScrub: Bool = false) {
         if !keepingSequentialScrub { cancelSequentialScrub() }
         videoView.cancelFilmSeekPreview()
@@ -3724,6 +3836,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private func seekFilm(to seconds: Double, previewsFrames: Bool, dragging: Bool = false) {
+        if highlights != nil {
+            if !dragging { watchFromHighlights(seconds: seconds, withContext: false) }
+            return
+        }
         let originTime = navigationPosition
         defer { recordNavigation(from: originTime) }
         if seekVirtualCut(to: seconds, continuous: seekBar.isContinuousSeek) {
@@ -4057,6 +4173,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// `source`: who the scroll's haptics answer to; nil, the wheel's (`.mouse`) or the trackpad's.
     private func handleScroll(_ event: NSEvent, source: MouseHaptics.Source? = nil) {
+        if conveyorView?.handleScroll(event) == true { return }
         var sample = scrollSample(event)
         let wheel = buttons.wheel(deltaX: sample.precise ? sample.deltaX : Double(event.deltaX),
                                   deltaY: sample.precise ? sample.deltaY : Double(event.deltaY),
@@ -4501,7 +4618,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         !showsHome && failureView.isHidden && (core.url != nil || virtualCut != nil)
     }
 
-    private func refreshRestingPlaybackControls() {
+    func refreshRestingPlaybackControls() {
         seekBar.keepsControlsWhenPaused = core.isPaused && !isFullScreen
         guard canShowPlaybackControls else { return }
         if seekBar.retainsPlaybackControls {
@@ -4511,7 +4628,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
-    private func showTimelineControls(animated: Bool) {
+    func showTimelineControls(animated: Bool) {
         if seekBar.alphaValue <= 0.01 { updateSeekBar() }
         seekBar.isHidden = false
         if seekBar.alphaValue != 1 {
@@ -4552,7 +4669,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
-    private func revealSeekBar(linger: Bool = true) {
+    func revealSeekBar(linger: Bool = true) {
         guard canShowPlaybackControls else { return }
         navigationRibbon.showWithFullFilm(seekBar.showsFilmstrip)
         updateSeekBar()
@@ -4694,7 +4811,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The app is active and this window is key, with no sheet and no start screen: the one definition of "in front"
     /// for the wheel (`updatePrecisionWheel`, the SmartShift button).
     private var playerInFront: Bool {
-        NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil && !showsHome && failureView.isHidden
+        NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil && !showsHome
+            && failureView.isHidden && livingGrid?.isHidden != false
     }
 
     private func isPointer(over view: NSView) -> Bool {
@@ -4769,7 +4887,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
-    private func stopViewingCursorHide() {
+    func stopViewingCursorHide() {
         viewingCursorHideTimer?.invalidate()
         viewingCursorHideTimer = nil
         guard viewingCursorHidden else { return }
@@ -4818,7 +4936,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         cursorHiddenForScrub = true
     }
 
-    private func showCursorAfterScrub() {
+    func showCursorAfterScrub() {
         guard cursorHiddenForScrub else { return }
         NSCursor.unhide()
         cursorHiddenForScrub = false
@@ -4924,7 +5042,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 (virtualCut == nil && seekBar.allowsReadyFilmstripRequests && !showsHome && !isTerminating)
         }
         loader.mayRead = { [weak self] in
-            guard let self else { return false }
+            guard let self, livingGrid?.isHidden != false else { return false }
             guard permitsNavigationPictures || (seekBar.allowsVisibleFilmstripRequests && !showsHome && !isTerminating)
             else { return false }
             return core.allowsBackgroundPreview && virtualCut?.playback.pending == nil && virtualCut?.warm?.preview == nil
@@ -4986,7 +5104,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private func prewarmFilmstrip() {
-        guard virtualCut == nil, let loader = filmstripLoader, let index = core.index, index.isExact, seekBar.filmstripEnabled,
+        guard highlights == nil, virtualCut == nil, let loader = filmstripLoader, let index = core.index,
+              index.isExact, seekBar.filmstripEnabled,
               !seekBar.showsFilmstrip, !showsHome, window?.occlusionState.contains(.visible) == true else { return }
         seekBar.updateTimeline(index: core.index, duration: core.durationSeconds, paused: core.isPaused,
                                uprightSize: previewPictureSize, geometry: previewDisplayGeometry,
@@ -5103,7 +5222,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         return ByteSources.isRemote(url) ? .stream(url, title: window?.title) : .file(url, title: nil)
     }
 
-    private func folder(of url: URL) -> URL { url.standardizedFileURL.deletingLastPathComponent() }
+    func folder(of url: URL) -> URL { url.standardizedFileURL.deletingLastPathComponent() }
 
     /// Reads `url`'s folder in the background, then rebuilds the playlist; files added or removed since the last
     /// read show up then. An open starts it once its first picture is up (a failed one at once).
@@ -5138,7 +5257,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Commands that need the whole folder (next or previous file, delete) run once a read still
     /// running is over (`FolderWait`), as if it had been made in the open; the window answers meanwhile.
-    private func whenFolderRead(_ action: @escaping () -> Void) {
+    func whenFolderRead(_ action: @escaping () -> Void) {
         if folderRead == nil, let anchor = playlistAnchor, folderListing?.folder != folder(of: anchor) {
             readFolder(of: anchor)   // asked for before the first picture started it
         }
@@ -5582,14 +5701,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         return projection
     }
 
-    private func setPendingTimelinePicture(_ frame: Int?) {
+    func setPendingTimelinePicture(_ frame: Int?) {
         guard seekBar.pendingPicture != frame else { return }
         videoView.timelinePresentationTarget = frame
         seekBar.setPendingPicture(frame)
     }
 
     /// Refresh only the controls whose values changed; file navigation belongs to the playlist slot.
-    private func updateTransport() {
+    func updateTransport() {
         seekBar.transport.update(volume: core.volume, muted: core.isMuted, paused: core.isPaused, speed: core.speed)
     }
 
@@ -5806,14 +5925,22 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// The slots moved: the video takes its rect (only a pinned slot changes it), the seek bar, OSD and stats the part
     /// of it no overlay slot covers.
-    private func slotsLaidOut(video: CGRect, visible: CGRect) {
+    func slotsLaidOut(video: CGRect, visible: CGRect) {
         guard let container = window?.contentView else { return }
         let bounds = container.bounds
         func set(_ edges: [NSLayoutConstraint], _ rect: CGRect) {
             let constants = [rect.minX - bounds.minX, rect.maxX - bounds.maxX, bounds.maxY - rect.maxY, bounds.minY - rect.minY]
             for (edge, constant) in zip(edges, constants) where edge.constant != constant { edge.constant = constant }
         }
-        set(videoEdges, video)
+        slotVideoRect = video
+        let visibleConveyor = conveyorView.flatMap { $0.isHidden ? nil : $0 }
+        let center = visibleConveyor != nil && visible.width >= 700
+            ? visible.insetBy(dx: floor(visible.width * 0.235), dy: 0) : video
+        set(videoEdges, center)
+        if let visibleConveyor {
+            visibleConveyor.centerFrame = CGRect(x: center.minX - visible.minX, y: visible.maxY - center.maxY,
+                                                  width: center.width, height: center.height)
+        }
         set(visibleEdges, visible)
         visibleVideoRect = visible
         statsPanel.place()
@@ -6289,7 +6416,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The player's state for the pages: at once on a state change, else ten times a second while frames show for a page
     /// whose slot is on screen and four times a second for one whose slot is hidden (see `PluginPushPacing`).
     private func pushPluginState(force: Bool) {
-        guard let slots, !slots.pages.isEmpty else { return }
+        guard !core.isHighlightReview, let slots, !slots.pages.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let shownDue = pushPacing.due(shown: true, now: now, force: force)
         let hiddenDue = pushPacing.due(shown: false, now: now, force: force)
@@ -6690,6 +6817,23 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
         filmstripLoader?.resume()
         lastFrame = frame
+        if let review = highlights?.review, review.playback.pending == nil, !review.finished, let index = core.index,
+           let span = review.playback.activeSpan {
+            let seconds = index.seconds(forPTS: frame.pts)
+            if review.plan.spans[span].range.contains(seconds) {
+                review.lastPictureTime = seconds
+                review.playback.update(sourceTime: seconds)
+                updateHighlightsStatus()
+                if let conveyorView, !conveyorView.isHidden,
+                   review.conveyor?.show(spanIndex: span, sourceSeconds: seconds) == true,
+                   let state = review.conveyor {
+                    conveyorView.show(state: state, programSeconds: review.playback.position)
+                }
+            }
+        }
+        if director?.mode == .automatic { prepareNextCamera() }
+        if highlights != nil { refreshHighlightsWork(); refreshConveyorWork() }
+        activityAnalysis?.resumeIfPossible()
         if let index = core.index { vrViewing.requestMotion(at: index.seconds(forPTS: frame.pts)) }
         refreshLowLatency()
         checkSceneCut(frame)
@@ -6699,6 +6843,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     func playerStateDidChange(_ player: PlayerCore) {
+        if let landing = highlightsLanding, core.cache.isUndecodable(landing.frame) {
+            setPendingTimelinePicture(nil)
+            completeHighlightsLanding(shown: false)
+        }
+        if highlights != nil { refreshHighlightsWork() }
+        if core.isPaused { activityAnalysis?.resumeIfPossible() }
+        else { activityAnalysis?.suspend() }
         if let frame = videoView.awaitingScrubFrame,
            !core.isPaused || core.position != frame || core.cache.isUndecodable(frame) { cancelSequentialScrub() }
         refreshExportRangePrompt()
@@ -6722,7 +6873,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         pushPluginState(force: virtualCut == nil || core.isPaused != wasPaused)
         if core.isPaused != wasPaused {
             wasPaused = core.isPaused
-            if wasPaused, virtualCut == nil { stashSession?.saveProgress() }
+            if wasPaused, virtualCut == nil, !core.isHighlightReview { stashSession?.saveProgress() }
             refreshRestingPlaybackControls()
         }
         if seekBar.alphaValue > 0 { updateSeekBar() }
@@ -6778,7 +6929,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     func playerDidReachEnd(_ player: PlayerCore) {
-        if virtualCut != nil { return }
+        if virtualCut != nil || core.isHighlightReview { return }
         guard core.config.playlistAutoadvance else { return }
         if let listPlaylist {
             if listPlaylist.next != nil {
@@ -6848,6 +6999,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         stopViewingCursorHide()
     }
     func windowDidResignKey(_ notification: Notification) {
+        if !measuresHighlightsInVisibleWindow {
+            livingGrid?.setWorkAllowed(false)
+            conveyorView?.setWorkAllowed(false)
+        }
         stopViewingCursorHide()
         helpTransitionKey = nil
         videoView.cancelTrackpadGestures()
@@ -6864,8 +7019,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let visible = !isTerminating && !showsHome && failureView.isHidden && window?.isVisible == true
             && window?.isMiniaturized == false && window?.occlusionState.contains(.visible) == true
         core.setViewingVisible(visible)
+        if highlights != nil { refreshHighlightsWork(); refreshConveyorWork() }
         updatePluginAnalysisPolling()
         if visible {
+            if let review = highlights?.review, let landing = reviewLanding, review.playback.pending == landing.request,
+               seekBar.pendingPicture == nil {
+                moveHighlights(review, request: landing.request)
+            }
+            activityAnalysis?.resumeIfPossible()
             refreshViewingCursor()
             if !hasShownHome { scheduleHomePreparation() }
             refreshLowLatency()
@@ -6873,6 +7034,16 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             showKeptMiniPosition()
             filmstripLoader?.resume()
         } else {
+            if directorChecking { closeDirector() }
+            else { director?.cancelPending(); directorReturning = false }
+            if let review = highlights?.review {
+                review.playback.wantsPlayback = false
+                core.pause()
+                updateHighlightsStatus()
+            }
+            activityRail?.closePreview()
+            activityAnalysis?.suspend()
+            if highlightsLanding != nil { completeHighlightsLanding(shown: false, reportsFailure: false) }
             cancelSequentialScrub()
             setPendingTimelinePicture(nil)
             showCursorAfterScrub()

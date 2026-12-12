@@ -24,10 +24,12 @@ final class TransportControls: NSView, NSPopoverDelegate {
     var onVolume: ((Double) -> Void)?
     var onSpeed: ((Double) -> Void)?
     var onFullscreen: (() -> Void)?
+    var onHighlights: (() -> Void)?
+    var highlightsAnchor: NSView { highlights.isHidden ? more : highlights }
     var onVRCommand: ((Command) -> Void)?
     var makeVRMenu: (() -> NSMenu?)?
     var onHold: (() -> Void)?
-    private static let width: CGFloat = 246
+    private static let width: CGFloat = 276
     static let compactWidth: CGFloat = 126
     private let plate = TransportControls.plate()
     private let separator = NSView()
@@ -38,6 +40,7 @@ final class TransportControls: NSView, NSPopoverDelegate {
     private let volume = TransportControls.button("chevron.down", "Volume")
     private let speed = PlaybackChromeButton(title: "1×", target: nil, action: nil)
     private let full = TransportControls.button("arrow.up.left.and.arrow.down.right", "Enter Full Screen")
+    private let highlights = TransportControls.button("rectangle.grid.2x2", "Highlights")
     private let vr = TransportMenuButton(title: "VR", target: nil, action: nil)
     private let vr180 = PlaybackChromeButton(title: "180°", target: nil, action: nil)
     private let vr360 = PlaybackChromeButton(title: "360°", target: nil, action: nil)
@@ -58,7 +61,9 @@ final class TransportControls: NSView, NSPopoverDelegate {
     private var feedbackButton: NSButton?
     private var feedbackExpiry: DispatchWorkItem?
     var holding: Bool { menuOpen || popover.isShown }
-    private var buttons: [NSButton] { [play, back, forward, mute, volume, speed, vr, vr180, vr360, vrReset, vrEye, full, more] }
+    private var buttons: [NSButton] {
+        [play, back, forward, mute, volume, speed, vr, vr180, vr360, vrReset, vrEye, highlights, full, more]
+    }
     var keyboardButtons: [NSButton] { buttons.filter { !$0.isHidden } }
     var preferredWidth: CGFloat {
         more.isHidden ? Self.width + vrItems.reduce(0) { $0 + ($1.button.isHidden ? 0 : $1.stride) } : Self.compactWidth
@@ -84,7 +89,7 @@ final class TransportControls: NSView, NSPopoverDelegate {
         let actions: [(NSButton, Selector)] = [(back, #selector(backClicked)), (play, #selector(playClicked)),
             (forward, #selector(forwardClicked)), (mute, #selector(muteClicked)), (volume, #selector(volumeClicked)),
             (speed, #selector(speedClicked)), (vr, #selector(vrClicked)), (full, #selector(fullClicked)),
-            (more, #selector(moreClicked))]
+            (highlights, #selector(highlightsClicked)), (more, #selector(moreClicked))]
         for (button, action) in actions { button.target = self; button.action = action; button.refusesFirstResponder = true }
         play.wantsLayer = true
         play.layer?.cornerRadius = Chrome.Radius.photo
@@ -165,7 +170,8 @@ final class TransportControls: NSView, NSPopoverDelegate {
             button.frame = position(x, stride - 2)
             x += stride
         }
-        full.frame = position(x, 28)
+        highlights.frame = position(x, 28)
+        full.frame = position(x + 30, 28)
     }
 
     func updateVR(menuAvailable: Bool, format: VRFormat? = nil, eye currentEye: VREye = .left) {
@@ -195,7 +201,7 @@ final class TransportControls: NSView, NSPopoverDelegate {
             showButtons([play, back, forward, more])
             return min(Self.compactWidth, limit)
         }
-        var shown = [play, back, forward, mute, volume, speed, full]
+        var shown = [play, back, forward, mute, volume, speed, highlights, full]
         if hasVRMenu { shown.append(vr) }
         if vrProjection != nil {
             if limit >= width + 68 { shown += [vr180, vr360]; width += 68 }
@@ -320,6 +326,7 @@ final class TransportControls: NSView, NSPopoverDelegate {
     @objc private func forwardClicked() { onForward?() }
     @objc private func muteClicked() { onToggleMute?() }
     @objc private func fullClicked() { onFullscreen?() }
+    @objc private func highlightsClicked() { onHighlights?() }
     @objc private func sliderMoved() { onVolume?(slider.doubleValue) }
     @objc private func volumeClicked() {
         if popover.isShown { popover.performClose(nil); return }
@@ -357,6 +364,7 @@ final class TransportControls: NSView, NSPopoverDelegate {
             let vrItem = menu.addItem(withTitle: "VR Viewing Options", action: nil, keyEquivalent: "")
             vrItem.submenu = vrMenu
         }
+        menu.addItem(withTitle: "Highlights…", action: #selector(highlightsClicked), keyEquivalent: "").target = self
         menu.addItem(withTitle: full.toolTip ?? "Enter Full Screen", action: #selector(fullClicked), keyEquivalent: "").target = self
         return menu
     }

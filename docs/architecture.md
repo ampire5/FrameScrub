@@ -561,6 +561,38 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
 
 ## Concurrency and cancellation
 
+### Highlights
+
+`PlayerWindowController` owns one reversible `HighlightsSession` per open window. The session keeps the
+entry source identity, frame PTS, focus and transport. Browsing the contact sheet parks playback.
+`GridPreviewScheduler` owns one replaceable utility batch. `GridPreviewDecoder` reads through a cancellable
+cursor on the existing byte cache, reuses ready posters, and collects each moving tile in one sequential
+decode. The view switches prepared pictures on a finite timer. Layout changes, focus and visibility changes,
+and file replacement invalidate pending deliveries. Closing the view releases picture sequences and timers.
+
+`HighlightPlan` uses `VirtualCutTimeline` for source and program time. The review reuses the active
+`PlayerCore` for all same-source fragments. `VirtualCutPlayback` identifies the latest request, and the window
+confirms it through the paused Metal presentation path. Core bounds playback, audio and cache lookahead to
+the current fragment plus one upcoming cache region. The previous picture stays on screen during preparation.
+Review audio uses rendered-buffer completions to hand the tail of a fragment to the host clock once
+the bounded audio feed is drained. This handles a silent tail and sub-frame timestamp rounding at the seam.
+Grid and Conveyor share the preview scheduler design. Conveyor keeps one native video surface and loads only
+its two adjacent posters. A return to the source uses the exact paused seek path before resuming the clock.
+Core and the window suppress temporary resume positions, Recent posters and external viewing progress for
+the duration of the visit.
+
+`ActivityAnalysis` works only after enabling the activity track or requesting more samples. Each bounded
+window compares actual timestamps. A per-window utility slot and shared reader cancellation also cover source
+changes on mounted media. `ActivityProjection` preserves visible peaks and measured coverage. Flow takes a
+snapshot of the map and returns a plan. Published excerpts stay fixed until the user applies a new draft.
+
+`DirectorSession` verifies an explicitly requested pair against the folder listing and file versions. It keeps
+one replaceable preparation, and an automatic change can consume only a ready exact landing at the requested
+fragment boundary. The destination uses the normal native open, exact index and a seeded decoded frame. There
+is one playback clock and audio output, and a manual choice invalidates the outstanding auto decision. The
+entry camera is reverified before restoring its visit. A source change, Home or window close discards pending
+work. The optional components allocate workers on demand.
+
 The UI, `AppDelegate`, app icon presentation, `PlayerCore` and its delegate are main-actor owned; isolated teardown closes the player on that actor.
 `FolderColors`, `FolderSorts` and `ColorMemory` enforce their existing main-thread contract with `@MainActor`.
 The folder write scheduler receives main-actor callbacks; the settings gesture table model is main-actor UI state.
@@ -683,6 +715,7 @@ and library in the host app’s preferences.
 | VR viewing | `Sources/FrameScrub/VRPlaybackSession.swift`, `Sources/FrameScrubCore/VRViewing.swift`, `VRContainerMetadata.swift`, `VRProjectionRenderer.swift` | `VRViewingTests`, `VRProjectionTests`, VR capture/export tests and `--bench-timeline --bench-vr-playback --fixture PATH` |
 | Inspector | `Sources/FrameScrub/MediaMetadataInspector.swift`, `Sources/FrameScrubCore/MetadataInspectionQueue.swift` | metadata queue tests |
 | Settings | `Sources/FrameScrubSettings` | `Tests/FrameScrubSettingsTests`, `FrameScrubBench settings` |
+| Highlights | `Sources/FrameScrub/PlayerWindowController+Highlights.swift`, `HighlightsSession.swift`, `LivingGridView.swift`, `ActivityAnalysis.swift`, `ConveyorView.swift`, `DirectorSession.swift` | Highlights Core suites and `--bench-highlights` with a separate app profile |
 
 Run `swift test --jobs 4` with the native dependencies described in [README](../README.md). Use the real-window
 benches for navigation/control latency, and compare first visit with return separately. [User reference](reference.md)

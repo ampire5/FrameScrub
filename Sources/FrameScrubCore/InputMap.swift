@@ -171,6 +171,7 @@ public enum Command: Equatable, Sendable {
     case goTo
     case holdSpeed
     case showKeys
+    case highlights, livingGrid, activityMap, nextActivity, previousActivity
     case quit
     /// `plugin-action <name>`: runs the plugin page's declared action `name` (see `PluginAction`).
     case pluginAction(String)
@@ -309,6 +310,11 @@ public enum Command: Equatable, Sendable {
         case .goTo: return "go-to"
         case .holdSpeed: return "hold-speed"
         case .showKeys: return "show-keys"
+        case .highlights: return "show-highlights"
+        case .livingGrid: return "living-contact-sheet"
+        case .activityMap: return "toggle-activity-map"
+        case .nextActivity: return "next-activity"
+        case .previousActivity: return "previous-activity"
         case .quit: return "quit"
         case let .pluginAction(name): return "plugin-action \(name)"
         case .ignore: return "ignore"
@@ -419,6 +425,11 @@ public enum Command: Equatable, Sendable {
         case ("toggle-scrub-audio", nil): return .toggleScrubAudio
         case ("toggle-scrub-audio-pitch", nil): return .toggleScrubAudioPitch
         case ("toggle-mouse-scrub", nil): return .toggleMouseScrub(remember: false)
+        case ("show-highlights", nil): return .highlights
+        case ("living-contact-sheet", nil): return .livingGrid
+        case ("toggle-activity-map", nil): return .activityMap
+        case ("next-activity", nil): return .nextActivity
+        case ("previous-activity", nil): return .previousActivity
         case ("toggle-mouse-scrub", "remember"): return args.count == 1 ? .toggleMouseScrub(remember: true) : nil
         case ("toggle-subject-focus", nil): return .toggleSubjectFocus
         case ("cycle-subject-focus", nil): return .cycleSubjectFocus
@@ -604,6 +615,7 @@ public struct InputMap: Equatable {
     Meta+c copy-frame
     Meta+O reveal-frames
     Meta+g go-to
+    Ctrl+Shift+g living-contact-sheet
     / hold-speed
     ? show-keys
     Meta+= zoom 0.25
@@ -692,6 +704,7 @@ public struct InputMap: Equatable {
     o show-progress
     ? show-keys
     Meta+g go-to
+    Ctrl+Shift+g living-contact-sheet
     Meta+1 set window-scale 0.5
     Meta+2 set window-scale 1
     Meta+3 set window-scale 2
