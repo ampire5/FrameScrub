@@ -803,6 +803,8 @@ extension PlayerWindowController {
         guard let ranges else { WindowLifecycleBench.fail("could not fingerprint cut fixtures") }
         let cut = VirtualCut(id: "local", title: "Local cut", revision: "1", ranges: ranges)
         guard let timeline = cut.timeline else { WindowLifecycleBench.fail("invalid local timeline") }
+        await benchOpenPicture(urls[0])
+        SubjectFocusLifecycleBench.verify(self)
         windowBench.isVirtualCutBench = true
         let endpoint = URL(string: "https://fixture.invalid/catalog")!
         let origin = PluginOrigin(url: endpoint)!
@@ -810,6 +812,7 @@ extension PlayerWindowController {
                                           origin: origin, page: 42)
         var config = globalConfig
         config.cutEditor = false
+        config.externalCatalogs = true
         config.pluginStartup = .onDemand
         config.plugins = [PluginEntry(name: "Fixture", url: endpoint)]
         config.pluginOpenAllowed = origin.description
@@ -825,6 +828,11 @@ extension PlayerWindowController {
         pluginMessage(request, from: origin)
         guard !benchEditorLoaded, seekBar.onEditFragment == nil, virtualCut === session else {
             WindowLifecycleBench.fail("disabled editor intercepted playback")
+        }
+        config.externalCatalogs = false
+        applyConfig(config)
+        guard pluginCatalogs.isEmpty, virtualCut === session else {
+            WindowLifecycleBench.fail("disabling external catalogs cleared the playing snapshot")
         }
         let before = windowBench.cutBenchOpenStarts
         for i in 0..<20 { seekVirtualCut(to: 4.5 + Double(i) / 20, continuous: true) }
@@ -843,9 +851,11 @@ extension PlayerWindowController {
             WindowLifecycleBench.fail("obsolete virtual work survived a plain file open")
         }
         print("local-cut: pause, 20 seeks, one source open, exact landing and pending scrub cancellation passed")
-#if !FRAMESCRUB_NO_CUT_EDITOR
+#if !FRAMESCRUB_NO_CUT_EDITOR && !FRAMESCRUB_NO_EXTERNAL_CATALOGS
         config.cutEditor = true
+        config.externalCatalogs = true
         applyConfig(config)
+        restoreBenchCatalog(catalog)
         startVirtualCut(cut, timeline: timeline, key: "local", catalog: (catalog.locationID, "local"))
         guard await benchWait({ virtualCut?.playback.activeSpan == 0 && core.displayedFrame != nil }),
               !benchEditorLoaded else { WindowLifecycleBench.fail("editor loaded during playback") }

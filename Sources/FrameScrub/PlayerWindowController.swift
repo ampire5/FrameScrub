@@ -41,7 +41,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
     private var tourBoxTap: DispatchWorkItem?
     private var tourBoxEnabled = false
-    private var tourBoxEditsEdge = false
     /// Folder history uses the same duplicate/drag protection, with no player holds or wheel chords.
     private let homeButtons = MouseButtonRouter(map: InputMap(bindings: [
         KeyChord(key: "MBTN_BACK"): .playlistPrev,
@@ -51,10 +50,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var mouseBridge: LogiMouseBridge?
     /// The mouse's haptics: `core.onHaptic` and the app's own events, for keyboard and mouse input only.
     private let haptics = MouseHaptics(bridge: nil)
-    /// The held button whose wheel drives `core.edgeDrag` (`scrub-edge`): its release ends the drag.
-    private var edgeDragOwner: MouseButton?
-    /// The button whose edge drag Esc cancelled: its wheel moves no edge until it is released.
-    private var edgeDragSuppressed: MouseButton?
     /// The previous wheel event's time: a notch after a pause is a fresh push (`EndBump.isFreshNotch`).
     private var lastWheelTime: Double?
     /// `haptic-end` once per push against the first / last file of the playlist.
@@ -63,8 +58,33 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var smartShift = SmartShiftPress()
     private var smartShiftHold: DispatchWorkItem?
     let videoView = VideoView()
-    private(set) lazy var subjectFocus = SubjectFocusController(video: videoView) { [weak self] in
-        self?.showMessage($0)
+    private var activeSubjectFocus: (any SubjectFocusing)?
+    var canUseSubjectFocus: Bool {
+        globalConfig.subjectFocusEnabled && SubjectFocusRegistration.make != nil
+    }
+    func subjectFocus() -> (any SubjectFocusing)? {
+        guard canUseSubjectFocus, let make = SubjectFocusRegistration.make else { return nil }
+        if let activeSubjectFocus { return activeSubjectFocus }
+        let plugin = make(videoView) { [weak self] in self?.showMessage($0) }
+        activeSubjectFocus = plugin
+        return plugin
+    }
+    var currentSubjectFocusStyle: SubjectFocusStyle? {
+        videoView.vrActive ? nil : videoView.subjectFocus
+    }
+
+    private func configureSubjectFocus() {
+        if canUseSubjectFocus {
+            slots.setSubjectFocusPanel { [weak self] in self?.subjectFocus()?.makePanel() }
+        } else {
+            stopSubjectFocus()
+        }
+    }
+
+    private func stopSubjectFocus() {
+        activeSubjectFocus?.stop()
+        activeSubjectFocus = nil
+        slots?.setSubjectFocusPanel(nil)
     }
     /// Holds Home where the video is: over it and under the slots. Home goes in the first time it shows.
     private let homeHost = NSView()
@@ -95,7 +115,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Why a file did not open, in its place.
     private let failureView = OpenFailureView()
     /// The Stash WebUI (Stash spec §2.1), Home's Stash page, created the first time it is shown.
-    private var stashLibrary: StashLibraryView?
+    private var stashLibrary: (any StashBrowsing)?
+    private weak var libraryOpen: OpenCancellation?
     private var stashSession: StashSession?
     /// Where the file on screen came from; a Stash scene is reported back to Stash.
     private(set) var origin = FileOrigin.plain
@@ -183,18 +204,50 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let openMark: Int?
     }
     private var timelineMarks: TimelineMarks?
-    private var activeExports: ExportCoordinator?
-    var exports: ExportCoordinator {
+    private var activeExports: (any ExportTools)?
+    private var activeMarkEditing: (any MarkEditing)?
+    private var canUseExportTools: Bool { globalConfig.permitsExportTools && ExportToolsRegistration.make != nil }
+    private var canEditMarks: Bool { globalConfig.permitsMarkEditing && MarkEditingRegistration.make != nil }
+
+    private func exportTools() -> (any ExportTools)? {
+        guard canUseExportTools, let make = ExportToolsRegistration.make else { return nil }
         if let activeExports { return activeExports }
-        let coordinator = ExportCoordinator(player: self, preferences: preferences)
-        activeExports = coordinator
-        return coordinator
+        let plugin = make(self, preferences)
+        activeExports = plugin
+        return plugin
     }
+
+    private func markEditing() -> (any MarkEditing)? {
+        guard canEditMarks, let make = MarkEditingRegistration.make else { return nil }
+        if let activeMarkEditing { return activeMarkEditing }
+        let plugin = make(self)
+        activeMarkEditing = plugin
+        return plugin
+    }
+
+    func isPluginCommandAvailable(_ command: Command) -> Bool {
+        switch command {
+        case .toggleSubjectFocus, .cycleSubjectFocus, .toggleSubjectFocusPanel: canUseSubjectFocus
+        case .exportRange, .saveClip: canUseExportTools
+        case .markIn, .markOut, .markSnap, .markLoop, .markDelete, .markClear: canEditMarks
+        default: true
+        }
+    }
+
+    var hasActiveExportTools: Bool { activeExports != nil }
+    var hasActiveMarkEditing: Bool { activeMarkEditing != nil }
+    var exportPromptFrame: NSRect? { activeExports?.promptFrame }
+    func dismissExportPrompt() { activeExports?.dismissRangePrompt() }
     private let cuts = VirtualCutLifecycle()
     private weak var editorOpen: OpenCancellation?
     private var activeEditor: (any CutEditing)?
+    private var activeCatalogs: (any ExternalCatalogs)?
+    private var canShowExternalCatalogs: Bool {
+        globalConfig.externalCatalogs && globalConfig.pluginStartup != .disabled
+    }
     private var canEditCuts: Bool {
-        globalConfig.cutEditor && globalConfig.pluginStartup != .disabled && CutEditorRegistration.make != nil
+        canShowExternalCatalogs && ExternalCatalogRegistration.make != nil
+            && globalConfig.cutEditor && CutEditorRegistration.make != nil
     }
     private func editor() -> (any CutEditing)? {
         guard canEditCuts, let make = CutEditorRegistration.make else { return nil }
@@ -204,7 +257,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         return plugin
     }
     var virtualCut: VirtualCutSession? { cuts.session }
-    private(set) var pluginCatalogs: [Int: PluginCatalogSource] = [:]
+    var pluginCatalogs: [Int: PluginCatalogSource] { activeCatalogs?.sources ?? [:] }
 
     private var seekBarHeight: NSLayoutConstraint!
     private var seekBarBottom: NSLayoutConstraint!
@@ -253,7 +306,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var titlebarObserver: NSObjectProtocol?
     private var isBackButtonShown = false
     /// The app's clip queue, shared by every file opened in this window.
-    func setClipQueue(_ queue: ClipQueue) { core.clipQueue = queue }
     private var playlist: Playlist?
     /// A page's list (`playlist(...)`, `enqueue(...)`); while set it is the playlist instead of the folder. Opening a
     /// file from elsewhere (Finder, Home, a link, a page's `open`) drops it.
@@ -310,17 +362,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The last analysis met a nearly black frame: the frame on screen is tried again every second of video.
     private var autoColorWaitingForPicture = false
     private var autoColorSession = 0
-    private var markReferenceGeneration = 0
-    private lazy var markReferenceWorker = LatestOnlyWorker<(frame: DecodedFrame, rotation: Int, generation: Int)>(
-        label: "framescrub.mark-reference", qos: .utility
-    ) { [weak self] request in
-        guard let image = FrameImageRenderer().thumbnail(for: request.frame, rotationClockwise: request.rotation, width: 224)
-        else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, markReferenceGeneration == request.generation else { return }
-            seekBar.setMarkDragReference(image)
-        }
-    }
     private lazy var autoColorWorker = LatestOnlyWorker<AutoColorRequest>(label: "framescrub.autocolor") { [weak self] request in
         // A black frame (fade-in, scene change) would spread its stretched tones over the next scene: keep the old state.
         let analysis = ColorCorrection.isTooDarkToAnalyse(request.image) ? nil : ColorCorrection.analyse(request.image)
@@ -1093,7 +1134,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Counts scene opens, so only the newest one's answer opens its file.
     private var stashOpens = 0
 
-    private func openStashScene(_ scene: StashScene, landing: LinkTarget? = nil, plays: Bool = false,
+    private func openStashScene(_ scene: StashScene, fromLibrary: Bool = false, landing: LinkTarget? = nil, plays: Bool = false,
                                 onFailure: (() -> Void)? = nil) {
         guard !isTerminating else { return }
         if scene.automatic {
@@ -1113,9 +1154,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         returnFileTabID = nil
         stashOpens += 1
         let open = stashOpens
-        stashSession.resolve(scene) { [weak self] result in
+        let browser = fromLibrary ? stashLibrary : nil
+        stashSession.resolve(scene) { [weak self, weak browser] result in
             // A later open (a quick next step through a list) wins over an answer that arrives after it.
-            guard let self, open == stashOpens else { return }
+            guard let self, open == stashOpens, self.stashSession === stashSession,
+                  !fromLibrary || (browser != nil && browser === stashLibrary) else { return }
             stashScene = scene   // only now: during a mount the scene on screen (and ⌘⌫'s dialog) is still the old one
             switch result {
             case let .file(url), let .stream(url):
@@ -1133,6 +1176,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                     case .superseded: break
                     }
                 }
+                if fromLibrary { libraryOpen = fileOpening.cancellation }
             case let .failed(failure):
                 showStashFailure(failure, scene: scene)
                 onFailure?()
@@ -1363,10 +1407,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         } ?? folderReturn
         let returningToFolder = folderReturn != nil && showPlaybackFolder
         let wanted = tab ?? (returningToFolder ? .folders : config.homeTab)
-        let shown = HomeRecent.shownTab(wanted, stashEnabled: config.stashEnabled)
+        let shown = HomeRecent.shownTab(wanted, stashEnabled: config.showsStashLibrary)
         var selecting: String?
         let location: BrowserLocation
-        if tab == nil, let cut = cuts.catalog, virtualCut != nil {
+        if tab == nil, let cut = cuts.catalog, virtualCut != nil, catalogForCut(cut.source) != nil {
             location = .source(cut.source)
             selecting = cut.card
         } else if let place = HomeRecent.location(of: shown) {
@@ -1523,7 +1567,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             },
             resumeStore: resumeStore, thumbnails: thumbnails, thumbnailer: recentThumbnailer,
             stashPage: { [weak self] in self?.makeStashLibrary() },
-            hasStash: { [weak self] in self?.core.config.stashEnabled ?? false }, unreadable: unreadable)
+            hasStash: { [weak self] in self?.core.config.showsStashLibrary ?? false }, unreadable: unreadable)
     }
 
     private func makeHome() -> HomeView {
@@ -1676,23 +1720,22 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// The Stash WebUI, Home's Stash page (the browser puts it under its toolbar), made the first time it is shown or
     /// a queue is stepped; nil without `stash-url`.
-    private func makeStashLibrary() -> StashLibraryView? {
-        if let stashLibrary { return stashLibrary }
-        guard let url = URL(string: core.config.stashURL), core.config.stashEnabled else { return nil }
-        let library = StashLibraryView(url: url, interceptors: [
-            .scenePlayer(
-                onOpen: { [weak self] scene in
-                    if !scene.automatic { self?.dropListPlaylist() }   // ▶ on a scene page; a queue step is ours
-                    self?.openStashScene(scene)
-                },
-                onBridgeMissing: { [weak self] in
-                    self?.showMessage("Stash player not replaced: unsupported Stash version", duration: 5)
-                })
-        ])
-        library.onPageLoaded = { StartupTrace.markOnce("stash page loaded") }
+    private func makeStashLibrary() -> NSView? {
+#if FRAMESCRUB_NO_STASH_LIBRARY
+        return nil
+#else
+        guard core.config.showsStashLibrary, let url = URL(string: core.config.stashURL) else { return nil }
+        if let stashLibrary { return stashLibrary.page }
+        let plugin = StashLibraryPlugin(url: url, onOpen: { [weak self] scene in
+            if !scene.automatic { self?.dropListPlaylist() }
+            self?.openStashScene(scene, fromLibrary: true)
+        }, onMissing: { [weak self] in
+            self?.showMessage("Stash player not replaced: unsupported Stash version", duration: 5)
+        })
         _ = makeStashSession()
-        stashLibrary = library
-        return library
+        stashLibrary = plugin
+        return plugin.page
+#endif
     }
 
     /// The Stash session, made with the Stash page or for the first scene a link or plugin page names (that needs no
@@ -1820,6 +1863,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func prepareUserStateForTermination() async {
         isTerminating = true
         activeEditor?.forgetOriginal()
+        shutdownExternalCatalogs()
         cuts.shutdown()
         discardHighlights()
         closeDirector()
@@ -1855,6 +1899,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Stops rendering and shuts the core down (cancels export, filler threads, audio).
     func shutdown() {
         activeEditor?.forgetOriginal()
+        shutdownExternalCatalogs()
         cuts.shutdown()
         discardHighlights()
         closeDirector()
@@ -1891,6 +1936,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         vrViewing.close()
         vrLibraryIdentity = nil
         vrPreparation.replace(with: nil)
+        stopSubjectFocus()
         videoView.stop()
         resetPluginAnalysisSource()
         core.close()
@@ -1961,9 +2007,18 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func applyConfig(_ global: Config) {
         var previous = globalConfig
         globalConfig = global
-        if previous.cutEditor != global.cutEditor || previous.pluginStartup != global.pluginStartup {
+        if !canUseExportTools, let plugin = activeExports {
+            activeExports = nil
+            plugin.deactivate()
+        }
+        if previous.markEditing != global.markEditing { configureMarkEditing() }
+        let catalogAvailabilityChanged = previous.externalCatalogs != global.externalCatalogs
+            || previous.pluginStartup != global.pluginStartup
+        if catalogAvailabilityChanged { applyExternalCatalogAvailability() }
+        if previous.cutEditor != global.cutEditor || catalogAvailabilityChanged {
             configureCutEditing()
         }
+        if previous.subjectFocusEnabled != global.subjectFocusEnabled { configureSubjectFocus() }
         if !global.navigationFilmstrip, !miniFilmstripPinned, !fullNavigationFilmVisible { navigationRibbon.clear() }
         if previous.navigationFilmstripWidth != global.navigationFilmstripWidth {
             navigationRibbonSize.width.isActive = false
@@ -2000,6 +2055,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let sortChanged = config.playlistSort != core.config.playlistSort
         let stashChanged = config.stashURL != core.config.stashURL || config.stashAPIKey != core.config.stashAPIKey
             || config.stashPathMap != core.config.stashPathMap || config.stashStream != core.config.stashStream
+        let libraryChanged = stashChanged || config.stashLibraryEnabled != core.config.stashLibraryEnabled
         // The scene search's decoder follows `hwdec` too: the next press makes a new one.
         if config.hwdec != core.config.hwdec { dropSceneSearch() }
         applyPluginConfig(config)
@@ -2032,15 +2088,23 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         playlistPanel.mode = config.playlistView
         playlistPanel.stripReturn = config.playlistStripReturn
         applyHomeConfig(config)
-        if stashChanged, let library = stashLibrary {   // a new address, key or rules: a new page and session
+        if stashChanged {
             stashSession?.leave()
-            library.removeFromSuperview()
-            stashLibrary = nil
             stashSession = nil
         }
-        if stashChanged {
-            homeSource?.refreshSidebar()   // Stash's row comes or goes
-            if showsHome, home?.browser.location == HomeRecent.location(of: .stash) { showHome() }
+        if libraryChanged {
+            queueGate.cancel()
+            stashLibrary?.detach()
+            stashLibrary = nil
+            if let libraryOpen, fileOpening.cancellation === libraryOpen {
+                abandonOpening()
+                if core.url == nil, !isTerminating { showHome() }
+            }
+            homeSource?.refreshSidebar()
+            if let browser = home?.browser, browser.location == HomeRecent.location(of: .stash) {
+                if !config.showsStashLibrary { browser.show(.source(HomeRecent.source), selecting: nil) }
+                else if showsHome { browser.reload() }
+            }
         }
         statsPanel.fontSize = CGFloat(config.statsFontSize)
         if stashChanged, case .stash = origin { configurePreview(force: true) }
@@ -2509,29 +2573,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             self?.gestures.cancelScrubMomentum()
             self?.videoView.cancelFilmSeekPreview()
         }
-        seekBar.onMarkDragBegin = { [weak self] handle in
-            guard let self, virtualCut == nil else { return false }
-            if tourBoxEditsEdge { cancelTourBoxInput() }
-            core.cancelEdgeDrag()
-            edgeDragSuppressed = edgeDragOwner
-            edgeDragOwner = nil
-            positionWillMove()
-            guard core.beginMarkEdgeDrag(handle) else { return false }
-            markReferenceGeneration += 1
-            if let frame = core.cache.frame(handle.frame), let info = core.info {
-                markReferenceWorker.submit((frame, info.rotationClockwise, markReferenceGeneration))
-            }
-            return true
-        }
-        seekBar.onMarkDragMove = { [weak self] seconds in
-            guard let self, let index = core.index else { return }
-            core.moveMarkEdge(toFrame: index.frameNumber(forSeconds: seconds))
-        }
-        seekBar.onMarkDragEnd = { [weak self] commit in
-            guard let self else { return }
-            markReferenceGeneration += 1
-            if commit { core.endEdgeDrag() } else { core.cancelEdgeDrag() }
-        }
+        configureMarkEditing()
         seekBar.onFilmScrubBegan = { [weak self] in
             self?.virtualCut?.playback.wantsPlayback = false
             self?.core.pause()
@@ -2642,15 +2684,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             self?.runInput(direction == .next ? .playlistNext : .playlistPrev, from: .trackpad)
         }
         videoView.onUndo = { [weak self] in
-            guard let self else { return }
-            haptics.from(menuSource) { self.core.undoMarks() }
+            guard let self, core.canUndoMarks else { return }
+            haptics.from(menuSource) { self.markEditing()?.undo() }
         }
         videoView.onRedo = { [weak self] in
-            guard let self else { return }
-            haptics.from(menuSource) { self.core.redoMarks() }
+            guard let self, core.canRedoMarks else { return }
+            haptics.from(menuSource) { self.markEditing()?.redo() }
         }
-        videoView.canUndo = { [weak self] in self?.core.canUndoMarks ?? false }
-        videoView.canRedo = { [weak self] in self?.core.canRedoMarks ?? false }
+        videoView.canUndo = { [weak self] in self.map { $0.canEditMarks && $0.core.canUndoMarks } ?? false }
+        videoView.canRedo = { [weak self] in self.map { $0.canEditMarks && $0.core.canRedoMarks } ?? false }
         videoView.onMagnify = { [weak self] in self?.handleMagnify($0) }
         videoView.onForceClick = { [weak self] in
             guard let self, failureView.isHidden else { return }
@@ -3065,7 +3107,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             return true
         }
         // Home's cards own keyboard navigation. These bindings act on the whole window.
-        guard let command = keyCommand(for: event), command == .toggleSubjectFocusPanel || command == .showKeys else {
+        guard let command = keyCommand(for: event),
+              command == .showKeys || (command == .toggleSubjectFocusPanel && canUseSubjectFocus) else {
             return false
         }
         dispatchKey(event, command: command, stillDown: true)
@@ -3131,8 +3174,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         hideCursorOverVideo()
         if event.keyCode == 53, seekBar.cancelCutEdgeGesture() { return }
         if event.keyCode == 53, core.edgeDrag != nil {   // Esc cancels a live edge drag, and only that
-            edgeDragSuppressed = edgeDragOwner
-            cancelEdgeDrag()
+            cancelEdgeDrag(suppressingMouse: true)
             return
         }
         if event.keyCode == 53, isOpeningWeb {
@@ -3200,6 +3242,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func runInput(_ command: Command, from source: MouseHaptics.Source, fresh: Bool = true) {
         if keyHelp.isOpen, source != .menu, command != .showKeys { return }
         if showsHome, !command.worksWithoutPlayer { return }   // the video behind Home is paused and stays so
+        guard isPluginCommandAvailable(command) else { return }
         if runHighlightsCommand(command) { return }
         gestures.cancelScrubMomentum()
         videoView.cancelFilmSeekPreview()
@@ -3354,7 +3397,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             window?.toggleFullScreen(nil)
         case let .setFullscreen(on):
             if !on && core.isExporting {
-                core.perform(.exportRange)   // ESC cancels a running export first
+                core.cancelRangeExport()   // ESC cancels a running export first
             } else if isFullScreen != on {
                 window?.toggleFullScreen(nil)
             }
@@ -3465,11 +3508,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         case .cycleAspect:
             cycleAspect()
         case .toggleSubjectFocus:
-            subjectFocus.toggle()
+            subjectFocus()?.toggle()
         case .cycleSubjectFocus:
-            subjectFocus.cycle()
+            subjectFocus()?.cycle()
         case .toggleSubjectFocusPanel:
-            subjectFocus.togglePanel()
+            if canUseSubjectFocus { slots.toggleSubjectFocusPanel() }
         case .cycleUpscaler:
             let choices = LLScaleChoice.allCases
             let current = choices.firstIndex(of: core.config.lowLatency.scale) ?? 0
@@ -3503,8 +3546,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 showMessage("Cannot save settings: \(error)", duration: 4)
             }
             showMessage("On top: \(enable ? "yes" : "no")")
-        case .saveClip: exports.saveClip()
-        case .exportRange: exports.exportRange()
+        case .saveClip: exportTools()?.saveClip()
+        case .exportRange:
+            if core.index == nil { showMessage("Open a video to export frames") }
+            else { exportTools()?.exportRange() }
+        case .markIn, .markOut, .markSnap, .markLoop, .markDelete, .markClear:
+            markEditing()?.perform(command)
         default:
             core.perform(command)
         }
@@ -3658,8 +3705,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         sceneFrameOSDToDrop = nil
     }
 
-    // The coordinator owns export controls. Input routing, focus and timeline
-    // visibility remain with the window that also handles ordinary playback.
     var exportPromptAnchor: NSView? {
         !showsHome && failureView.isHidden && !keyHelp.isOpen ? hud : nil
     }
@@ -3911,28 +3956,43 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// without a held button (nothing would end the drag) it is a plain scrub.
     private func scrubEdge(_ edge: MarkEdge, by frames: Int, heldButton: MouseButton?, from source: MouseHaptics.Source,
                            fresh: Bool) {
-        if tourBoxEditsEdge { cancelTourBoxInput() }
-        if let heldButton, !buttons.held.contains(heldButton) || heldButton == edgeDragSuppressed { return }
+        guard heldButton.map(buttons.held.contains) ?? true else { return }
+        if virtualCut == nil, let heldButton, let editor = markEditing() {
+            haptics.from(source) { editor.scrubMouse(edge, by: frames, button: heldButton, fresh: fresh) }
+            return
+        }
+        if activeMarkEditing?.isTourBoxEditing == true { cancelTourBoxInput() }
         seekBar.cancelMarkDrag()
         positionWillMove()
         core.inputIsFresh = fresh
-        guard let heldButton else {
-            haptics.from(source) { if !scrubVirtualCut(frames) { core.scrub(by: frames) } }
-            return
-        }
-        haptics.from(source) {
-            if core.edgeDrag != nil, edgeDragOwner != heldButton { core.endEdgeDrag() }   // another button's drag
-            edgeDragOwner = heldButton
-            core.scrubEdge(edge, by: frames)
-        }
+        haptics.from(source) { if !scrubVirtualCut(frames) { core.scrub(by: frames) } }
     }
 
     /// Esc, focus loss, another file: a live edge drag puts the marks back.
-    func cancelEdgeDrag() {
-        seekBar.cancelMarkDrag()
+    func cancelEdgeDrag(suppressingMouse: Bool = false) {
         cancelTourBoxInput()
-        core.cancelEdgeDrag()
-        edgeDragOwner = nil
+        if let activeMarkEditing {
+            activeMarkEditing.cancel(suppressingMouse: suppressingMouse)
+        } else {
+            // A pointer-down can precede the drag threshold and plugin creation.
+            seekBar.cancelMarkDrag()
+            core.cancelEdgeDrag()
+        }
+    }
+
+    private func configureMarkEditing() {
+        if canEditMarks {
+            seekBar.onMarkDragBegin = { [weak self] handle in self?.markEditing()?.beginTimelineDrag(handle) ?? false }
+            seekBar.onMarkDragMove = { [weak self] seconds in self?.activeMarkEditing?.moveTimelineDrag(seconds: seconds) }
+            seekBar.onMarkDragEnd = { [weak self] commit in self?.activeMarkEditing?.finishTimelineDrag(commit: commit) }
+        } else {
+            if activeMarkEditing != nil || seekBar.onMarkDragBegin != nil { cancelEdgeDrag() }
+            activeMarkEditing = nil
+            seekBar.onMarkDragBegin = nil
+            seekBar.onMarkDragMove = nil
+            seekBar.onMarkDragEnd = nil
+        }
+        seekBar.needsDisplay = true
     }
 
     /// Everything the mouse buttons have in flight: presses (and the button timer), the edge drag.
@@ -3942,7 +4002,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         gestures.resetScroll()
         homeButtons.cancelAll()
         cancelEdgeDrag()
-        edgeDragSuppressed = nil
+        activeMarkEditing?.resetMouse()
     }
 
     // MARK: TourBox Console
@@ -4002,7 +4062,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         tourBoxTap?.cancel(); tourBoxTap = nil
         _ = tourBoxRouter.cancel()
         keyboard.endTourBoxHold()
-        if tourBoxEditsEdge { core.cancelEdgeDrag(); tourBoxEditsEdge = false }
+        activeMarkEditing?.finishTourBoxEdit(commit: false)
     }
 
     private func performTourBox(_ actions: [TourBoxAction]) {
@@ -4014,16 +4074,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 case let .scrub(frames):
                     scrubFromDevice(frames, ticks: false, from: .menu, fresh: true)
                 case let .edge(edge, frames):
-                    seekBar.cancelMarkDrag()
-                    if !tourBoxEditsEdge {
-                        core.cancelEdgeDrag(); edgeDragOwner = nil; edgeDragSuppressed = nil
-                        tourBoxEditsEdge = true
-                    }
-                    positionWillMove(); core.inputIsFresh = true; core.scrubEdge(edge, by: frames)
-                case .endEdge:
-                    if tourBoxEditsEdge { core.endEdgeDrag(); tourBoxEditsEdge = false }
-                case .cancelEdge:
-                    if tourBoxEditsEdge { core.cancelEdgeDrag(); tourBoxEditsEdge = false }
+                    if virtualCut == nil, let editor = markEditing() { editor.scrubTourBox(edge, by: frames) }
+                    else { scrubFromDevice(frames, ticks: false, from: .menu, fresh: true) }
+                case .endEdge: activeMarkEditing?.finishTourBoxEdit(commit: true)
+                case .cancelEdge: activeMarkEditing?.finishTourBoxEdit(commit: false)
                 case .beginSpeedHold:
                     if keyboard.beginTourBoxHold() { beginSpeedHold() }
                 case .endSpeedHold:
@@ -4098,11 +4152,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
         buttons.onRelease = { [weak self] button in
             guard let self else { return }
-            if edgeDragSuppressed == button { edgeDragSuppressed = nil }
-            guard button == edgeDragOwner else { return }
-            edgeDragOwner = nil
-            core.inputIsFresh = true
-            haptics.from(.mouse) { self.core.endEdgeDrag() }
+            haptics.from(.mouse) { self.activeMarkEditing?.releaseMouseButton(button) }
         }
     }
 
@@ -5432,7 +5482,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             return panel
         }
         slots.configurePage = { [weak self] in self?.configurePluginPage($0) }
-        subjectFocus.register(in: slots)
+        configureSubjectFocus()
         slots.onLayout = { [weak self] video, visible in self?.slotsLaidOut(video: video, visible: visible) }
         slots.onPersist = { [weak self] edge, setting in self?.persistSlot(edge, setting) }
         slots.onMessage = { [weak self] in self?.showMessage($0) }
@@ -5527,9 +5577,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func applyPluginTrust() {
         for page in slots.pages { page.trusted = pluginPolicy.trusted }
         let configured = Set(globalConfig.plugins.compactMap { PluginOrigin(url: $0.url) })
-        for (token, catalog) in pluginCatalogs where !configured.contains(catalog.origin) {
-            removePluginCatalog(token)
-        }
+        activeCatalogs?.removeUnconfigured(configured)
         if let owner = pluginAnalysisOwner, !configured.contains(owner.origin) {
             clearPluginAnalysisPage(owner.page)
         }
@@ -5674,25 +5722,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             updatePluginAnalysisPolling()
             if !hadOwner, snapshot != nil { revealSeekBar() }
         case let .cutCatalog(descriptor):
-            guard let page, page.pageSource == .settings else { pluginFailed(request, "catalog requires a configured page"); return }
-            if let descriptor {
-                let configured = Set(globalConfig.plugins.compactMap { PluginOrigin(url: $0.url) })
-                guard descriptor.allowed(from: origin, configured: configured) else {
-                    pluginFailed(request, "catalog endpoint must have the configured page's origin")
-                    return
-                }
-                let catalog = PluginCatalogSource(descriptor: descriptor, origin: origin, page: page.token)
-                guard pluginCatalogs.count < 16 || pluginCatalogs[page.token] != nil,
-                      !pluginCatalogs.values.contains(where: { $0.page != page.token && $0.locationID == catalog.locationID }) else {
-                    pluginFailed(request, "catalog already registered or too many catalogs")
-                    return
-                }
-                if pluginCatalogs[page.token]?.descriptor != descriptor {
-                    if let old = pluginCatalogs[page.token] { retireCatalog(old) }
-                    pluginCatalogs[page.token] = catalog
-                    refreshPluginCatalogs()
-                }
-            } else { removePluginCatalog(page.token) }
+            if let failure = registerExternalCatalog(descriptor, from: origin, page: page) {
+                pluginFailed(request, failure)
+                return
+            }
         case .openOriginalFragment, .returnToVirtualCut, .cutEditRange:
             guard let editor = editor() else {
                 pluginFailed(request, "The virtual cut editor is disabled or unavailable.")
@@ -6303,7 +6336,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             }
             videoView.geometry = core.displayGeometry
         }
-        subjectFocus.startDiagnosticsIfRequested(core: core)
+        if canUseSubjectFocus, !videoView.vrActive, let name = SubjectFocusRegistration.launchStyle {
+            SubjectFocusRegistration.launchStyle = nil
+            subjectFocus()?.startDiagnostics(core: core, style: SubjectFocusStyle(rawValue: name)) { [weak self] in
+                guard let self, canUseSubjectFocus else { return }
+                slots.toggleSubjectFocusPanel()
+            }
+        }
         if windowBench.isVirtualCutBench, windowBench.cutBenchRequest > windowBench.cutBenchPresented, frame.number == core.position,
            let cut = virtualCut, cut.playback.pending == nil, let span = cut.playback.activeSpan {
             let request = windowBench.cutBenchRequest, start = windowBench.cutBenchStarted
@@ -6958,20 +6997,52 @@ extension PlayerWindowController {
 }
 
 extension PlayerWindowController {
-    func removePluginCatalog(_ page: Int) {
-        guard let old = pluginCatalogs.removeValue(forKey: page) else { return }
-        retireCatalog(old)
-        refreshPluginCatalogs()
+    private func externalCatalogs() -> (any ExternalCatalogs)? {
+        if let activeCatalogs { return activeCatalogs }
+        guard let make = ExternalCatalogRegistration.make else { return nil }
+        let catalogs = make(self, canShowExternalCatalogs)
+        activeCatalogs = catalogs
+        return catalogs
     }
 
-    private func retireCatalog(_ old: PluginCatalogSource) {
-        if activeEditor?.original?.catalog.source == old.locationID { invalidateEditor() }
-        old.stop()
+    private func registerExternalCatalog(_ descriptor: PluginCutCatalog?, from origin: PluginOrigin,
+                                         page: PluginPanel?) -> String? {
+        guard let page, page.pageSource == .settings else { return "catalog requires a configured page" }
+        guard let descriptor else {
+            removePluginCatalog(page.token)
+            return nil
+        }
+        let configured = Set(globalConfig.plugins.compactMap { PluginOrigin(url: $0.url) })
+        guard descriptor.allowed(from: origin, configured: configured) else {
+            return "catalog endpoint must have the configured page's origin"
+        }
+        guard let catalogs = externalCatalogs() else { return "External catalogs are unavailable." }
+        if let failure = catalogs.register(descriptor, from: origin, page: page.token) { return failure }
+        return canShowExternalCatalogs ? nil : "External catalogs are disabled."
+    }
+
+    private func applyExternalCatalogAvailability() {
+        guard let activeCatalogs else { return }
+        let configured = Set(globalConfig.plugins.compactMap { PluginOrigin(url: $0.url) })
+        activeCatalogs.setEnabled(canShowExternalCatalogs) { token, origin in
+            guard configured.contains(origin), let page = slots.page(withToken: token) else { return false }
+            return page.pageSource == .settings && page.catalogOrigin == origin
+        }
+    }
+
+    private func shutdownExternalCatalogs() {
+        activeCatalogs?.shutdown()
+        activeCatalogs = nil
+        homeSource?.catalogs.removeAll()
+    }
+
+    func removePluginCatalog(_ page: Int) {
+        activeCatalogs?.remove(page: page)
     }
 
     private func cancelCatalogRequests() {
         activeEditor?.cancelReload()
-        cuts.cancelCatalogOpen()
+        activeCatalogs?.cancelOpen()
     }
 
     private func invalidateEditor() {
@@ -6984,51 +7055,10 @@ extension PlayerWindowController {
         }
     }
 
-    private func refreshPluginCatalogs() {
-        homeSource?.catalogs = Dictionary(uniqueKeysWithValues: pluginCatalogs.values.map { ($0.locationID, $0) })
-        if let browser = home?.browser, case let .source(id) = browser.location, id.hasPrefix("plugin-cut:") {
-            if homeSource?.catalogs[id] == nil { browser.show(.source(HomeRecent.source), selecting: nil) }
-            else if showsHome { browser.reload() }
-        }
-        homeSource?.refreshSidebar()
-    }
-
     func chooseCatalogCut(_ catalog: PluginCatalogSource, id: String, edit: Bool) {
-        cancelCatalogRequests()
         guard pluginCatalogs[catalog.page] === catalog else { return }
-        if edit {
-            guard editor() != nil else { showMessage("The cut editor is unavailable."); return }
-            guard let page = slots.page(withToken: catalog.page) else { return }
-            activeEditor?.forgetOriginal()
-            seekBar.setCutEdges(nil)
-            if virtualCut != nil {
-                leaveVirtualCut()
-                closeCore()
-                videoView.clear(blank: true)
-            }
-            hideHome()
-            slots.focus(page: page)
-            page.dispatch(.editVirtualCut(id: id))
-            return
-        }
-        cuts.loadCatalog { [weak self, weak catalog] in
-            guard let catalog else { return }
-            do {
-                let (cut, timeline) = try await catalog.cut(id)
-                try Task.checkCancellation()
-                guard let self, pluginCatalogs[catalog.page] === catalog, showsHome,
-                      home?.browser.location == .source(catalog.locationID) else { return }
-                if let reason = catalogCutRefusal(cut, catalog: catalog) {
-                    showMessage(reason, duration: 5)
-                    return
-                }
-                if let page = slots.page(withToken: catalog.page) { slots.hide(page: page) }
-                startVirtualCut(cut, timeline: timeline, key: catalog.locationID + "/" + id, catalog: (catalog.locationID, id))
-            } catch {
-                guard !Task.isCancelled, let self, showsHome else { return }
-                showMessage(error.localizedDescription, duration: 5)
-            }
-        }
+        activeEditor?.cancelReload()
+        activeCatalogs?.choose(catalog, id: id, edit: edit)
     }
 
     private func catalogForCut(_ location: String) -> PluginCatalogSource? {
@@ -7056,6 +7086,65 @@ extension PlayerWindowController {
             return
         }
         seekBar.onEditFragment = { [weak self] span in self?.editor()?.select(span: span) }
+    }
+}
+
+extension PlayerWindowController: ExportToolsHost {
+    func exportCameraOrientation() -> (@Sendable (Double) -> SIMD4<Float>?)? {
+        vrViewing.orientationReader()
+    }
+}
+
+extension PlayerWindowController: MarkEditingHost {
+    var canDragTimelineMarks: Bool { virtualCut == nil }
+    func prepareMarkPositionChange() { positionWillMove() }
+    func cancelDeviceInputForMarkEdit() { cancelTourBoxInput() }
+}
+
+extension PlayerWindowController: ExternalCatalogHost {
+    func externalCatalogRetired(_ catalog: PluginCatalogSource) {
+        if activeEditor?.original?.catalog.source == catalog.locationID { invalidateEditor() }
+    }
+
+    func externalCatalogSourcesChanged(_ sources: [String: PluginCatalogSource]) {
+        guard let source = homeSource else { return }
+        let previous = source.catalogs
+        source.catalogs = sources
+        if let browser = home?.browser, case let .source(id) = browser.location,
+           let previousCatalog = previous[id], previousCatalog !== sources[id] {
+            if sources[id] == nil { browser.show(.source(HomeRecent.source), selecting: nil) }
+            else if showsHome { browser.reload() }
+        }
+        source.refreshSidebar()
+    }
+
+    func isBrowsingExternalCatalog(_ catalog: PluginCatalogSource) -> Bool {
+        showsHome && home?.browser.location == .source(catalog.locationID)
+    }
+
+    func playExternalCatalogCut(_ cut: VirtualCut, timeline: VirtualCutTimeline,
+                                id: String, catalog: PluginCatalogSource) {
+        if let reason = catalogCutRefusal(cut, catalog: catalog) {
+            showMessage(reason, duration: 5)
+            return
+        }
+        if let page = slots.page(withToken: catalog.page) { slots.hide(page: page) }
+        startVirtualCut(cut, timeline: timeline, key: catalog.locationID + "/" + id, catalog: (catalog.locationID, id))
+    }
+
+    func editExternalCatalogCut(_ catalog: PluginCatalogSource, id: String) {
+        guard editor() != nil else { showMessage("The cut editor is unavailable."); return }
+        guard let page = slots.page(withToken: catalog.page) else { return }
+        activeEditor?.forgetOriginal()
+        seekBar.setCutEdges(nil)
+        if virtualCut != nil {
+            leaveVirtualCut()
+            closeCore()
+            videoView.clear(blank: true)
+        }
+        hideHome()
+        slots.focus(page: page)
+        page.dispatch(.editVirtualCut(id: id))
     }
 }
 
@@ -7094,7 +7183,7 @@ extension PlayerWindowController: CutEditorHost {
         leaveVirtualCut()
         seekBar.setCutEdges(nil)
         core.pause()
-        cuts.cancelCatalogOpen()
+        activeCatalogs?.cancelOpen()
         stashOpens += 1
         abandonOpening()
         let open: (URL, FileOrigin) -> Void = { [weak self] url, origin in
@@ -7275,12 +7364,12 @@ extension PlayerWindowController {
     var benchAnalysisWaiterCount: Int { pluginAnalysisVersionWaiters.count }
 #if DEBUG
     var benchEditorLoaded: Bool { activeEditor != nil }
+    var benchSubjectFocusLoaded: Bool { activeSubjectFocus != nil }
     var benchOriginalReady: Bool { activeEditor?.original?.originalReady == true }
 #endif
     var benchReturnRangeID: String? { activeEditor?.original?.anchor.rangeID }
     func restoreBenchCatalog(_ catalog: PluginCatalogSource) {
-        pluginCatalogs[catalog.page] = catalog
-        refreshPluginCatalogs()
+        _ = externalCatalogs()?.register(catalog.descriptor, from: catalog.origin, page: catalog.page)
     }
 
 #if DEBUG

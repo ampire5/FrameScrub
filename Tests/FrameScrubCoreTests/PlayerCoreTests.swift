@@ -1568,6 +1568,78 @@ final class HapticLog {
         player.perform(.markOut)
     }
 
+    @Test func disablingMarkEditingCancelsAnActiveDragAndKeepsMarksReadable() async throws {
+        let (player, _, _) = try makePlayer(configure: { $0.autoplay = false })
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true })
+        setMark(player, 10, 20)
+        let saved = player.marks
+        let handle = MarkEdgeHandle.segment(frame: 10, edge: .start)
+        #expect(player.beginMarkEdgeDrag(handle))
+        player.moveMarkEdge(toFrame: 8)
+        #expect(player.marks != saved)
+        var config = player.config
+        config.markEditing = false
+        player.apply(config)
+        #expect(player.marks == saved && player.edgeDrag == nil && !player.canUndoMarks)
+        #expect(!player.beginMarkEdgeDrag(handle))
+        player.scrubEdge(.start, by: 2)
+        player.undoMarks()
+        player.perform(.markDelete)
+        player.perform(.markClear)
+        #expect(player.marks == saved && player.position == 8)
+        player.perform(.markNext)
+        #expect(player.position == 10)
+        player.perform(.playMarks)
+        #expect(player.playMarksOnly)
+
+        config.markEditing = true
+        player.apply(config)
+        #expect(player.canUndoMarks)
+        player.undoMarks()
+        #expect(player.marks == CutMarks(open: 10))
+    }
+
+    @Test func joiningClipsIsLazyAndKeepsMarksWithEditingDisabled() async throws {
+        let (player, delegate, _) = try makePlayer(configure: { $0.autoplay = false; $0.exportTools = false })
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true && player.displayedFrame != nil })
+        let clips = BlockingClips()
+        defer { clips.release() }
+        var queueCreations = 0
+        player.makeClipQueue = {
+            queueCreations += 1
+            return clips.queue
+        }
+        setMark(player, 10, 20)
+        setMark(player, 300, 330)
+        let saved = player.marks
+        setRange(player, 15, 25)
+
+        player.startExport(selection: .all)
+        player.saveMarks(.joined)
+        #expect(!player.isExporting && player.frameExportDestination == nil && player.clipSummary() == nil)
+        #expect(queueCreations == 0 && player.clipQueue == nil && player.marks == saved)
+        player.perform(.copyFrame)
+        #expect(await eventually { delegate.copied.count == 1 })
+
+        var config = player.config
+        config.exportTools = true
+        config.markEditing = false
+        player.apply(config)
+        #expect(player.clipSummary()?.joinedSeconds != nil && queueCreations == 0)
+        player.saveMarks(.joined)
+        #expect(await eventually { clips.jobs.count == 1 })
+        #expect(queueCreations == 1 && player.marks == saved && clips.jobs.first?.ranges.count == 2)
+
+        config.exportTools = false
+        player.apply(config)
+        #expect(clips.queue.isBusy)
+        clips.release()
+        #expect(await eventually { !clips.queue.isBusy })
+        #expect(player.marks == saved)
+    }
+
     @Test func saveClipQueuesTheMarkAndClearsIt() async throws {
         let (player, delegate, root) = try makePlayer(configure: { $0.clipTemplate = "clip_%{start}"; $0.clipReadLimitMB = 7 })
         defer { player.close() }

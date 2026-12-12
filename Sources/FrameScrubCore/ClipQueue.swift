@@ -11,7 +11,7 @@ public final class ClipQueue: @unchecked Sendable {
     public var onIdle: (() -> Void)?
 
     private let write: Write
-    private let condition = NSCondition()
+    private let lock = NSLock()
     private var waiting: [ClipJob] = []
     private var running: ClipJob?
     private var runningCancelled = false
@@ -22,7 +22,7 @@ public final class ClipQueue: @unchecked Sendable {
     }
 
     public func enqueue(_ job: ClipJob) {
-        condition.lock()
+        lock.lock()
         waiting.append(job)
         if thread == nil {
             let worker = Thread { [self] in run() }
@@ -31,30 +31,29 @@ public final class ClipQueue: @unchecked Sendable {
             thread = worker
             worker.start()
         }
-        condition.signal()
-        condition.unlock()
+        lock.unlock()
     }
 
     /// Jobs waiting, not counting the one being written.
-    public var waitingCount: Int { condition.withLock { waiting.count } }
+    public var waitingCount: Int { lock.withLock { waiting.count } }
 
     /// Jobs being written or waiting.
-    public var remainingCount: Int { condition.withLock { waiting.count + (running == nil ? 0 : 1) } }
+    public var remainingCount: Int { lock.withLock { waiting.count + (running == nil ? 0 : 1) } }
 
     /// A job is being written or waiting.
-    public var isBusy: Bool { condition.withLock { running != nil || !waiting.isEmpty } }
+    public var isBusy: Bool { lock.withLock { running != nil || !waiting.isEmpty } }
 
     package var pendingSources: [URL] {
-        condition.withLock { (running.map { [$0.source] } ?? []) + waiting.map(\.source) }
+        lock.withLock { (running.map { [$0.source] } ?? []) + waiting.map(\.source) }
     }
 
     public func pendingCount(for source: URL) -> Int {
-        condition.withLock { waiting.filter { $0.source == source }.count + (running?.source == source ? 1 : 0) }
+        lock.withLock { waiting.filter { $0.source == source }.count + (running?.source == source ? 1 : 0) }
     }
 
     /// Drops the waiting jobs of `source` and cancels its running one.
     public func cancel(for source: URL) {
-        let idle: Bool = condition.withLock {
+        let idle: Bool = lock.withLock {
             let before = waiting.count
             waiting.removeAll { $0.source == source }
             if running?.source == source { runningCancelled = true }
@@ -64,7 +63,7 @@ public final class ClipQueue: @unchecked Sendable {
     }
 
     public func cancelAll() {
-        let idle: Bool = condition.withLock {
+        let idle: Bool = lock.withLock {
             let hadWaiting = !waiting.isEmpty
             waiting.removeAll()
             if running != nil { runningCancelled = true }
@@ -79,23 +78,27 @@ public final class ClipQueue: @unchecked Sendable {
 
     private func run() {
         while true {
-            condition.lock()
-            while waiting.isEmpty { condition.wait() }
+            lock.lock()
+            guard !waiting.isEmpty else {
+                thread = nil
+                lock.unlock()
+                return
+            }
             let job = waiting.removeFirst()
             running = job
             runningCancelled = false
-            condition.unlock()
+            lock.unlock()
 
             let result: Result<ClipResult, Error> = autoreleasepool {
-                Result { try write(job) { condition.withLock { runningCancelled } } }
+                Result { try write(job) { lock.withLock { runningCancelled } } }
             }
 
-            condition.lock()
+            lock.lock()
             let cancelled = runningCancelled
             running = nil
             runningCancelled = false
             let idle = waiting.isEmpty
-            condition.unlock()
+            lock.unlock()
 
             // A cancelled job is dropped whether it threw CancellationError or finished before noticing.
             if !cancelled {

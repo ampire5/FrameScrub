@@ -11,11 +11,28 @@ public final class FrameScrubSettingsStore: SettingsStore {
     /// `Config.keys` the window does not show: Home's open tab is state, the slots are set by View › Slots.
     /// The mini filmstrip dimensions are set in the Filmstrip popover.
     // TourBox is an opt-in event-input trial configured in framescrub.conf pending real-device calibration.
+    nonisolated static let omittedFeatures: Set<String> = {
+        var keys: Set<String> = []
 #if FRAMESCRUB_NO_CUT_EDITOR
-    private nonisolated static let omittedFeatures: Set<String> = ["cut-editor"]
-#else
-    private nonisolated static let omittedFeatures: Set<String> = []
+        keys.insert("cut-editor")
 #endif
+#if FRAMESCRUB_NO_EXPORT_TOOLS
+        keys.insert("export-tools")
+#endif
+#if FRAMESCRUB_NO_MARK_EDITING
+        keys.insert("mark-editing")
+#endif
+#if FRAMESCRUB_NO_SUBJECT_FOCUS
+        keys.insert("subject-focus")
+#endif
+#if FRAMESCRUB_NO_EXTERNAL_CATALOGS
+        keys.insert("external-catalogs")
+#endif
+#if FRAMESCRUB_NO_STASH_LIBRARY
+        keys.insert("stash-library")
+#endif
+        return keys
+    }()
     public nonisolated static let excludedKeys: Set<String> = omittedFeatures.union(["home-tab", "slot-left", "slot-right", "slot-bottom", "artifact-strength",
                                                              "tourbox", "tourbox-frames-per-pulse", "tourbox-accel",
                                                              "tourbox-accel-start", "tourbox-scroll-points", "tourbox-scroll-invert",

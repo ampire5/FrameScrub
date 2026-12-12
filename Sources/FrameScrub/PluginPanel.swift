@@ -181,6 +181,7 @@ import WebKit
     private let failure = NSTextField(wrappingLabelWithString: "")
     private(set) var url: URL?
     private(set) var pageSource: PluginPageSource?
+    var catalogOrigin: PluginOrigin? { webView.url.flatMap(PluginOrigin.init(url:)) }
     /// Whether the page was already reloaded once after its content process died: a second death shows the button.
     private var reloadedAfterCrash = false
 

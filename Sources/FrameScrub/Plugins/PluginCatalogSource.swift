@@ -10,8 +10,10 @@ import ImageIO
     let origin: PluginOrigin
     let page: Int
     var locationID: String { "plugin-cut:\(origin):\(descriptor.id)" }
+    private var retired = false
     private var cards: [String: VirtualCutCard] = [:]
     private(set) var lastListing: BrowserListing?
+    private var listingTask: Task<Void, Never>?
     private var imageTask: Task<Void, Never>?
     private var wantedImages: [String] = []
     private var images: [String: CGImage] = [:]
@@ -23,13 +25,20 @@ import ImageIO
     }
 
     func listing() -> AsyncThrowingStream<BrowserListing, Error> {
+        guard !retired else { return AsyncThrowingStream { $0.finish() } }
+        listingTask?.cancel()
         let endpoint = descriptor.endpoint
         return AsyncThrowingStream { continuation in
             let task = Task { [weak self] in
+                var failure: (any Error)?
+                defer {
+                    if !Task.isCancelled { self?.listingTask = nil }
+                    continuation.finish(throwing: failure)
+                }
                 do {
                     let list: [VirtualCutCard] = try await CatalogHTTP.decode(endpoint, limit: 1_048_576)
                     try Task.checkCancellation()
-                    guard let self else { continuation.finish(); return }
+                    guard let self, !retired else { return }
                     guard list.count <= 2000, list.allSatisfy(\.isValid),
                           Set(list.map(\.id)).count == list.count else { throw CatalogHTTP.Failure.invalid }
                     let incoming = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
@@ -41,23 +50,25 @@ import ImageIO
                     }, complete: true)
                     lastListing = listing
                     continuation.yield(listing)
-                    continuation.finish()
-                } catch is CancellationError {
-                    continuation.finish()
                 } catch {
-                    continuation.finish(throwing: error)
+                    if !Task.isCancelled, !(error is CancellationError) { failure = error }
                 }
             }
+            listingTask = task
             continuation.onTermination = { _ in task.cancel() }
         }
     }
 
     func cut(_ id: String) async throws -> (VirtualCut, VirtualCutTimeline) {
+        guard !retired else { throw CancellationError() }
         guard cards[id] != nil else { throw CatalogHTTP.Failure.invalid }
-        return try await CatalogHTTP.cut(descriptor.endpoint.appendingPathComponent(id), id: id)
+        let result = try await CatalogHTTP.cut(descriptor.endpoint.appendingPathComponent(id), id: id)
+        guard !retired else { throw CancellationError() }
+        return result
     }
 
     func want(_ ids: [String], publish: @escaping (String, CGImage) -> Void) {
+        guard !retired else { return }
         for id in ids { if let image = images[id] { publish(id, image) } }
         wantedImages = Array(ids.prefix(48)).filter { cards[$0] != nil && images[$0] == nil }
         guard imageTask == nil, !wantedImages.isEmpty else { return }
@@ -80,6 +91,16 @@ import ImageIO
         imageTask?.cancel()
         imageTask = nil
         wantedImages = []
+    }
+
+    func retire() {
+        retired = true
+        listingTask?.cancel()
+        listingTask = nil
+        stop()
+        lastListing = nil
+        cards.removeAll()
+        images.removeAll()
     }
 }
 
@@ -127,6 +148,7 @@ private enum CatalogHTTP {
     }
 
     private static func data(_ url: URL, limit: Int) async throws -> Data {
+        try Task.checkCancellation()
         let (stream, response) = try await session.bytes(for: URLRequest(url: url, timeoutInterval: 12))
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw Failure.unavailable }
         guard response.expectedContentLength <= Int64(limit) else { throw Failure.invalid }

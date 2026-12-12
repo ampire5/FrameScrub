@@ -117,12 +117,18 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   [VR design and limits](superpowers/specs/2026-11-29-vr-2d-viewing-design.md)
 - `OpenFailureView` routes its recovery buttons through the existing file-open and browser-return paths. The failure kind selects the default recovery action for Return and keypad Enter.
   `GoToField` keeps the draft input and displays the controller's correction when a jump cannot be made.
-- Each window owns an `ExportCoordinator`. It reuses the timeline prompt and retains one active
+- The window creates `Plugins/ExportToolsPlugin` through `ExportToolsRegistration` on the first
+  range export or clip save. Its host retains transport, layout and file access. It reuses the timeline prompt and retains one active
   sheet draft for frame or clip export. A new exact index refreshes that draft. Dismissal cancels
   frame counting before detaching the sheet. Callbacks check draft identity before applying choices.
   The window manages focus and layout, and `PlayerCore` executes the export.
   For A–B frame export without a complete range, the coordinator shows `ExportRangePrompt` next to the timeline.
-  Its buttons use the existing loop command and the window keeps the timeline visible until the prompt closes.
+  Disabling export dismisses the prompt and draft and cancels an active frame range. The app creates
+  ClipQueue on the first accepted clip job. The worker exits after draining, and accepted writes keep
+  their quit/idle callbacks even when the window disables further exports. PlayerCore builds a frame
+  exporter only on demand and invalidates it when its source or rendering settings change.
+  Single-frame capture, A–B repeat and mark playback remain independent of these tools.
+  The prompt buttons use the existing loop command and the window keeps the timeline visible until the prompt closes.
   `ExportSheetView.Choices` owns the export draft, including the custom pixels entered in `OutputSizeField`.
   The review uses the player's range and index and the exporter’s configured destinations and format.
   Frame-rate counts run on one utility worker with one replaceable request and cancel when superseded or closed.
@@ -352,17 +358,21 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   and vImage tiling is disabled so no second worker is introduced. At 768×432, scratch peaks at about 1.90 MiB.
   A release x86_64 helper under Rosetta on M4 Max (30 warm runs, wall time) took 0.40 ms for dense storage and
   0.66 ms with a column stride of two; this is not a physical Intel Mac latency measurement.
-  Each window's `SubjectFocusController` connects menu actions, style selection, the panel and diagnostics
-  to its video view. `SubjectFocusSettings` stores the shared last style. The controller reads the optional
+  `SubjectFocusing.swift` exposes the control and render interfaces. On first use the window
+  creates `Plugins/SubjectFocus/SubjectFocusPlugin`. The panel alone needs no mask worker.
+  `SubjectFocusPresentation` owns masks, transitions and still refinement. Disabling removes the
+  transient tab, detaches the render stage and drops observers and results. A rapid reactivation
+  can reuse a draining worker on the same surface to avoid overlapping inference. `SubjectFocusSettings` stores the shared last style. The controller reads the optional
   launch style once and consumes it on the first eligible picture.
   SubjectMasker creates SubjectMaskEngine on its serial worker at first use. Disabling the effect,
   entering VR, clearing to blank or closing the view invalidates old results and releases the engine
   on the worker. A fade can reuse the last mask without starting another inference.
   `SubjectFocusPanelView` is a transient singleton native tab registered by the app's `SlotsController` adapter;
   the shared Slots host owns its capsule, width, pinning, backdrop and visibility. No second slot implementation is used.
-- Opt-in `PlaybackDiagnostics` (Core) bounds recent samples and configuration groups, writes local JSON on a utility
+- The Core `PlaybackDiagnostics` API creates a `Plugins/DiagnosticsRecorder` only for an explicit
+  absolute pipeline report destination. The recorder bounds recent samples and configuration groups, writes local JSON on a utility
   queue, and distinguishes GPU execution from physical drawable presentation. Decoder and preview workers record
-  their own stages; the app records masks, UI and display events. App termination flushes diagnostics after its
+  their own stages; the app records masks, UI and display events. The app’s `DiagnosticsPlugin` flushes captures after
   existing asynchronous user-state persistence. See [pipeline diagnostics](bench/playback-diagnostics.md).
   Opt-in `PlaybackFrameTrace` joins display-link ticks, playback choices, view arrivals, off-main drawable
   acquisitions and Metal callbacks by event ID. The audio sampler contributes clock anchors. The bounded
@@ -537,7 +547,11 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   image and cut requests. File View uses its ordinary collection cards and cancels image work when leaving.
   Registration is scoped to the live configured page. The host checks limits, origins, source open policy and
   file fingerprints before playback. `VirtualCutTimeline` resolves overlaps while retaining authored IDs for
-  resume. `VirtualCutLifecycle` owns the window's current cut, catalog request and bounded resume anchors.
+  resume. `VirtualCutLifecycle` owns the window's current cut and bounded resume anchors.
+  `Plugins/ExternalCatalogPlugin` owns page registrations and pending catalog opens. Disabling it
+  retires the sources and cancels their listing, thumbnail and open requests. A live page can keep
+  a descriptor for reactivation. Page replacement or loss of trust removes it. Switching the catalog
+  off does not discard the immutable playing snapshot.
   CutEditorRegistration supplies a per-window CutEditing instance on the first editing command.
   Plugins/CutEditorPlugin owns original-file context and revision reloads. CutEditorHost keeps the
   media open, authorization and transport operations in the window. Disabling the editor drops
@@ -589,6 +603,29 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   once; pointer-up flushes a queued seek, and a paused Home retains the target without starting an open.
   Dragging the cut filmstrip keeps its pointer-down projection in cut time. Source-file inertia and its cached
   frame previews stay on the original file timeline, where a cached frame has an unambiguous source index.
+
+## Optional built-in tools
+
+The executable links these Swift implementations at build time. Factories create per-window
+instances on demand. Settings → Advanced controls them independently. Web page startup governs
+the providers of cut catalogs and their editor. Standalone native tools do not require a web page.
+
+`MarkEditing.swift` and `Plugins/MarkEditingPlugin.swift` own editing commands, mouse and TourBox
+drag state and reference images. PlayerCore retains mark data and history. Turning editing off
+rolls back an unfinished gesture. Saving clips in that state leaves stored marks unchanged.
+`Plugins/StashLibraryPlugin.swift` owns the library WebKit page. Closing the integration cancels
+queue steps and pending library opens. Direct scene links and progress use StashSession separately.
+`ExperimentalToolsPlugin` dispatches explicitly requested bench and verification modes.
+
+For a reduced build pass `-Xswiftc -DFRAMESCRUB_NO_<SUFFIX>` to SwiftPM for each omitted feature.
+Supported suffixes are `CUT_EDITOR`, `EXPORT_TOOLS`, `MARK_EDITING`, `SUBJECT_FOCUS`,
+`EXTERNAL_CATALOGS`, `STASH_LIBRARY` and `DIAGNOSTICS`. These flags disable the associated
+registrations and hide their switches. Shared media primitives and types referenced by the host
+remain linked. DIAGNOSTICS disables report capture and experimental launch routing.
+Run `--bench-timeline --bench-navigation-ribbon --verify-built-in-tools --fixture FILE` for
+export and mark lifecycle, Debug `--bench-plugin-startup` for web pages and Debug
+`--bench-window-lifecycle local-cut DIR FILE1 FILE2` for Focus, catalog and cut playback.
+See PlaybackDiagnosticsTests, PlayerCoreTests, ConfigTests, PagesTests and StoreTests.
 
 ## Concurrency and cancellation
 

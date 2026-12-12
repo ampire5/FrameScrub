@@ -1,3 +1,4 @@
+#if !FRAMESCRUB_NO_SUBJECT_FOCUS
 import Foundation
 
 /// "Main people" (spike): of a mask's people, only the big ones stay. The mask (8-bit, ≥ 128 counted as a person) is cut
@@ -68,3 +69,4 @@ struct SubjectSelection {
         for i in 0..<n where !grown[i] { mask[i] = 0 }
     }
 }
+#endif

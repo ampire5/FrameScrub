@@ -1,3 +1,4 @@
+#if !FRAMESCRUB_NO_EXPORT_TOOLS
 import AppKit
 import FrameScrubCore
 import SwiftUI
@@ -5,27 +6,27 @@ import SwiftUI
 /// The timeline prompt is reusable. Only one modal draft may own a window
 /// at a time. Invalidate the draft before ending its sheet, so a delayed
 /// SwiftUI action or AppKit completion cannot affect a subsequent draft.
-@MainActor final class ExportCoordinator {
+@MainActor final class ExportToolsPlugin: ExportTools {
     private enum Draft {
         case frames(ExportSheetView.Review)
         case clips(ClipSheetView.Choice)
     }
 
-    private unowned let player: PlayerWindowController
+    private unowned let player: any ExportToolsHost
     private let preferences: PreferencesStore
     private var core: PlayerCore { player.core }
     private var sheet: (panel: NSWindow, draft: Draft)?
     private var promptView: ExportRangePrompt?
     private var promptWidth: NSLayoutConstraint?
 
-    init(player: PlayerWindowController, preferences: PreferencesStore) {
+    init(player: any ExportToolsHost, preferences: PreferencesStore) {
         self.player = player
         self.preferences = preferences
     }
 
     func exportRange() {
         if core.isExporting {
-            core.perform(.exportRange)
+            core.cancelRangeExport()
         } else if core.loopA == nil || core.loopB == nil {
             showRangePrompt()
         } else {
@@ -74,6 +75,13 @@ import SwiftUI
         closeSheet()
     }
 
+    func deactivate() {
+        dismiss()
+        promptView?.removeFromSuperview()
+        promptView = nil
+        promptWidth = nil
+    }
+
     func indexChanged() {
         switch sheet?.draft {
         case let .clips(choice):
@@ -111,7 +119,7 @@ import SwiftUI
     func showRangePrompt() {
         guard let hud = player.exportPromptAnchor, let window = player.window, sheet == nil, window.attachedSheet == nil,
               let container = window.contentView else { return }
-        guard core.index != nil else { player.showMessage("Open a video to export frames"); return }
+        guard core.index != nil else { player.showMessage("Open a video to export frames", duration: 1.5); return }
         if promptView == nil {
             let seekBar = player.seekBar, visibleArea = player.visibleArea
             let prompt = ExportRangePrompt(onSetPoint: { [weak self] in
@@ -198,7 +206,7 @@ import SwiftUI
             onStart: { [weak self, weak review] selection, size, filters, sourcePicture in
                 guard let self, let review, case let .frames(active) = sheet?.draft, active === review else { return }
                 let view = player.captureVRView(seconds: core.currentSeconds)
-                let orientation = player.vrViewing.orientationReader()
+                let orientation = player.exportCameraOrientation()
                 closeSheet()
                 do {
                     try preferences.update(["export-mode", "export-every", "export-fps", "export-scale", "export-sharp", "export-skip-blurry",
@@ -256,3 +264,4 @@ import SwiftUI
         present(.clips(choice), content: view, in: window)
     }
 }
+#endif

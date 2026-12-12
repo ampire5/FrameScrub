@@ -58,7 +58,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         StartupTrace.mark("launched")
         let (loadedConfig, configWarnings) = Config.load()
 #if DEBUG
+#if FRAMESCRUB_NO_DIAGNOSTICS
+        let lifecycleBench: WindowLifecycleBench? = nil
+#else
         let lifecycleBench = WindowLifecycleBench.fromArguments()
+#endif
         let config = lifecycleBench?.config ?? loadedConfig
 #else
         let config = loadedConfig
@@ -88,10 +92,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         self.folderSorts = folderSorts
         let resumeStore: ResumeStore
 #if DEBUG
+#if FRAMESCRUB_NO_DIAGNOSTICS
+        let webBenchOrigin: URL? = nil
+        let webBenchState: String? = nil
+#else
         let environment = ProcessInfo.processInfo.environment
         let webBenchOrigin = CommandLine.arguments.contains("--bench-web-open")
             ? environment["FRAMESCRUB_WEB_OPEN_BENCH_ORIGIN"].flatMap(URL.init(string:)) : nil
         let webBenchState = webBenchOrigin.flatMap { _ in environment["FRAMESCRUB_WEB_OPEN_BENCH_STATE"] }
+#endif
         resumeStore = lifecycleBench.map { ResumeStore(url: $0.directory.appendingPathComponent("resume.json")) }
             ?? webBenchState.map { ResumeStore(url: URL(fileURLWithPath: $0)) } ?? ResumeStore()
 #else
@@ -123,52 +132,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         preferences.addObserver { [weak self] in self?.appIcon.apply($0.appIcon) }
         appIcon.apply(config.appIcon)
         gestureBindings.addObserver { [weak controller] in controller?.applyInputMap($0) }
-        let clipQueue = ClipQueue()
-        clipQueue.onFinished = { [weak self, weak controller, weak clipQueue] job, result in
-            switch result {
-            case let .success(clip):
-                var text = PlayerCore.clipSavedMessage(name: clip.url.lastPathComponent, leadIn: clip.leadIn)
-                // A pending "Quit When Done" message would otherwise be replaced for good by this one.
-                if self?.terminateWhenIdle == true, let left = clipQueue?.remainingCount, left > 0 {
-                    text += "\n" + Self.quittingMessage(left: left)
-                    controller?.showMessage(text, duration: 3600)
-                } else {
-                    controller?.showMessage(text)
-                }
-                controller?.playHaptic(.done)
-            case let .failure(error):
-                // The user must see why a clip is missing, so a failure cancels a pending quit.
-                self?.replyToTerminate(false)
-                controller?.showMessage("Clip failed: \(job.source.lastPathComponent): \(error.localizedDescription)", duration: 5)
-                controller?.playHaptic(.error)
-            }
+        controller.core.makeClipQueue = { [weak self, weak controller] in
+            guard let self, let controller else { return nil }
+            return clipQueue(for: controller)
         }
-        clipQueue.onIdle = { [weak self, weak clipQueue] in
-            // The queue can report idle late or twice, so only a really empty queue answers.
-            guard let self, clipQueue?.isBusy != true else { return }
-            self.replyToTerminate(true)
-        }
-        controller.setClipQueue(clipQueue)
-        self.clipQueue = clipQueue
         self.controller = controller
         observeHandOver()
         controller.showWindow(nil)
-        let diagnosticsRequested = PlaybackDiagnostics.enabled || PlaybackFrameTrace.shared != nil
-        if diagnosticsRequested,
-           let seconds = ProcessInfo.processInfo.environment["FRAMESCRUB_DIAGNOSTIC_SECONDS"].flatMap(Double.init),
-           seconds.isFinite, seconds >= 5, seconds <= 3600 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
-                // AppKit's nested termination loop must not hold a main-dispatch block:
-                // asynchronous user-state persistence resumes through that same executor.
-                RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { NSApp.terminate(nil) } }
-            }
-        }
         NSApp.activate()
-        if diagnosticsRequested, ProcessInfo.processInfo.environment["FRAMESCRUB_DIAGNOSTIC_FOREGROUND"] == "1" {
-            // GUI benchmark launches from a terminal may otherwise remain occluded and measure decoding only.
-            controller.window?.makeKeyAndOrderFront(nil)
-            controller.window?.orderFrontRegardless()
-        }
+        DiagnosticsPlugin.shared?.begin(window: controller.window)
         StartupTrace.mark("window shown")
         // The mouse search runs off the launch path: after the window is up (mouse spec §3.2, §8).
         DispatchQueue.main.async { [weak self, weak controller] in
@@ -198,13 +170,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         } else {
             controller.showInitialHome()
         }
-        if CommandLine.arguments.contains("--bench-virtual-cut"),
-           let card = ProcessInfo.processInfo.environment["FRAMESCRUB_VIRTUAL_CUT_BENCH_CARD"] {
-            controller.runVirtualCutBench(card: card)
-        }
-        if CommandLine.arguments.contains("--bench-key-help") {
-            RunLoop.main.perform { MainActor.assumeIsolated { controller.runShortcutHelpBench() } }
-        }
+#if !FRAMESCRUB_NO_DIAGNOSTICS
+        ExperimentalToolsPlugin.didOpen(controller)
+#endif
         let warnings = configWarnings + inputWarnings + (pendingNotice.map { [$0] } ?? [])
         if !warnings.isEmpty { controller.showMessage(warnings.joined(separator: "\n"), duration: 6) }
     }
@@ -308,17 +276,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         flushingUserState = true
         Task { @MainActor in
             await controller.prepareUserStateForTermination()
-            if PlaybackDiagnostics.enabled {
-                await withCheckedContinuation { continuation in
-                    PlaybackDiagnostics.shared.flush { continuation.resume() }
-                }
-            }
-            if let trace = PlaybackFrameTrace.shared {
-                await withCheckedContinuation { continuation in trace.flush { continuation.resume() } }
-            }
+            await DiagnosticsPlugin.shared?.finish()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    private func clipQueue(for controller: PlayerWindowController) -> ClipQueue {
+        if let clipQueue { return clipQueue }
+        let clipQueue = ClipQueue()
+        clipQueue.onFinished = { [weak self, weak controller, weak clipQueue] job, result in
+            switch result {
+            case let .success(clip):
+                var text = PlayerCore.clipSavedMessage(name: clip.url.lastPathComponent, leadIn: clip.leadIn)
+                // A pending "Quit When Done" message would otherwise be replaced for good by this one.
+                if self?.terminateWhenIdle == true, let left = clipQueue?.remainingCount, left > 0 {
+                    text += "\n" + Self.quittingMessage(left: left)
+                    controller?.showMessage(text, duration: 3600)
+                } else {
+                    controller?.showMessage(text)
+                }
+                controller?.playHaptic(.done)
+            case let .failure(error):
+                // The user must see why a clip is missing, so a failure cancels a pending quit.
+                self?.replyToTerminate(false)
+                controller?.showMessage("Clip failed: \(job.source.lastPathComponent): \(error.localizedDescription)", duration: 5)
+                controller?.playHaptic(.error)
+            }
+        }
+        clipQueue.onIdle = { [weak self, weak clipQueue] in
+            // The queue can report idle late or twice, so only a really empty queue answers.
+            guard let self, clipQueue?.isBusy != true else { return }
+            self.replyToTerminate(true)
+        }
+        self.clipQueue = clipQueue
+        return clipQueue
     }
 
     private static func quittingMessage(left: Int) -> String {
@@ -785,15 +777,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @objc func setSubjectMainPeople(_ sender: NSMenuItem) {
-        controller?.subjectFocus.setMainPeople(sender.tag == 1)
+        controller?.subjectFocus()?.setMainPeople(sender.tag == 1)
     }
 
     @objc func setSubjectFocusStyle(_ sender: NSMenuItem) {
-        controller?.subjectFocus.setStyle(SubjectFocusStyle.allCases[sender.tag])
+        controller?.subjectFocus()?.setStyle(SubjectFocusStyle.allCases[sender.tag])
     }
 
     @objc func setSubjectMatting(_ sender: NSMenuItem) {
-        controller?.subjectFocus.setMatting(sender.tag == 1)
+        controller?.subjectFocus()?.setMatting(sender.tag == 1)
     }
 
     @objc private func toggleTemporalNoise(_ sender: NSMenuItem) {
@@ -872,6 +864,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func toggleHomeSidebar(_ sender: Any?) { controller?.toggleHomeSidebar() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if let box = item.representedObject as? CommandBox,
+           controller?.isPluginCommandAvailable(box.command) == false {
+            if box.command == .toggleSubjectFocus { item.state = .off }
+            return false
+        }
         if item.action == #selector(showFileInformation(_:)) { return controller?.fileInformationEntry != nil }
         if item.action == #selector(setMouseScrubSensitivity(_:)) {
             guard let value = item.representedObject as? Double, let preferences else { return false }
@@ -950,18 +947,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if let box = item.representedObject as? CommandBox, box.command == .deleteFile,
            NSApp.keyWindow?.firstResponder is NSText { return false }
         if item.action == #selector(setSubjectFocusStyle(_:)) {
-            item.state = controller?.subjectFocus.currentStyle == SubjectFocusStyle.allCases[item.tag] ? .on : .off
-            return controller?.hasOpenFile == true && controller?.showsHome != true
+            item.state = controller?.currentSubjectFocusStyle == SubjectFocusStyle.allCases[item.tag] ? .on : .off
+            return controller?.canUseSubjectFocus == true && controller?.hasOpenFile == true && controller?.showsHome != true
         }
         if item.action == #selector(setSubjectMainPeople(_:)) {
-            item.state = (item.tag == 1) == SubjectFocusSettings.shared.mainPeople ? .on : .off
+            guard controller?.canUseSubjectFocus == true, let state = SubjectFocusRegistration.menuState() else { return false }
+            item.state = (item.tag == 1) == state.mainPeople ? .on : .off
         }
         if item.action == #selector(setSubjectMatting(_:)) {
-            item.state = (item.tag == 1) == SubjectFocusSettings.shared.matting ? .on : .off
-            return item.tag == 0 || SubjectMatting.isAvailable
+            guard controller?.canUseSubjectFocus == true, let state = SubjectFocusRegistration.menuState() else { return false }
+            item.state = (item.tag == 1) == state.matting ? .on : .off
+            return item.tag == 0 || state.allowsMatting
         }
-        if let box = item.representedObject as? CommandBox, box.command == .toggleSubjectFocus {
-            item.state = controller?.subjectFocus.currentStyle != nil ? .on : .off
+        if let box = item.representedObject as? CommandBox,
+           box.command == .toggleSubjectFocus || box.command == .toggleSubjectFocusPanel {
+            if box.command == .toggleSubjectFocus {
+                item.state = controller?.currentSubjectFocusStyle != nil ? .on : .off
+            }
+            if controller?.canUseSubjectFocus != true { return false }
         }
         if let box = item.representedObject as? CommandBox, box.command == .toggleUpscaler, let config = preferences?.config {
             item.state = config.lowLatency.scale != .off ? .on : .off
@@ -1169,7 +1172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             toggleCurrent: { [weak self] in self?.controller?.runCommand(.toggleArtifactFilters) },
             onError: { [weak self] message in self?.controller?.showMessage(message, duration: 4) }))
         viewMenu.addItem(commandItem("Toggle Apple LL Super Resolution", .toggleUpscaler, key: "", modifiers: []))   // U stays an input.conf binding
-        viewMenu.addItem(makeSubjectFocusMenu())
+        if SubjectFocusRegistration.make != nil { viewMenu.addItem(makeSubjectFocusMenu()) }
         viewMenu.addItem(commandItem("Next Aspect Ratio", .cycleAspect, key: "", modifiers: []))   // a stays an input.conf binding
         viewMenu.addItem(commandItem("Show Playlist", .togglePlaylist, key: "", modifiers: []))   // F8 stays an input.conf binding
         viewMenu.addItem(commandItem("Find in Folder…", .playlistFilter, key: "f"))

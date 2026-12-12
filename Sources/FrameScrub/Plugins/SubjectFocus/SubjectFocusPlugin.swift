@@ -1,50 +1,68 @@
+#if !FRAMESCRUB_NO_SUBJECT_FOCUS
 import AppKit
 import FrameScrubCore
+import Slots
 
-/// Per-window command and panel lifecycle. VideoView owns presentation and masks.
-@MainActor final class SubjectFocusController {
-    private let video: VideoView
+/// Owns the native commands and panel. The renderer is attached only when a style is applied.
+@MainActor final class SubjectFocusPlugin: SubjectFocusing {
+    private weak var video: (any SubjectFocusVideo)?
     private let showMessage: (String) -> Void
-    private weak var slots: SlotsController?
-    private weak var panel: SubjectFocusPanelView?
+    private var presentation: SubjectFocusPresentation?
+    private var panel: SubjectFocusPanelView?
+    private var scrubTimer: Timer?
 
-    init(video: VideoView, showMessage: @escaping (String) -> Void) {
+    init(video: any SubjectFocusVideo, showMessage: @escaping (String) -> Void) {
         self.video = video
         self.showMessage = showMessage
     }
 
-    /// The slots host creates and retains the native tab only on first use.
-    func register(in slots: SlotsController) {
-        self.slots = slots
-        slots.makeSubjectFocusPanel = { [weak self] in
-            let panel = SubjectFocusPanelView()
-            panel.currentStyle = { [weak self] in self?.video.subjectFocus }
-            panel.setStyle = { [weak self] in self?.setStyle($0) }
-            panel.lastStyle = { SubjectFocusSettings.shared.lastStyle }
-            self?.panel = panel
-            return panel
-        }
+    func makePanel() -> SlotPage {
+        SubjectFocusSettings.shared.checkModelAvailability()
+        let panel = panel ?? SubjectFocusPanelView()
+        self.panel = panel
+        panel.currentStyle = { [weak self] in self?.presentation?.style }
+        panel.setStyle = { [weak self] in self?.setStyle($0) }
+        panel.lastStyle = { SubjectFocusSettings.shared.lastStyle }
+        panel.prepare()
+        let page = SlotPage(view: panel, visibilityChanged: { [weak panel] shown in
+            if shown { panel?.refresh() }
+        })
+        page.isTyping = { [weak panel] in panel?.isEditingText ?? false }
+        return page
     }
 
-    func togglePanel() { slots?.toggleSubjectFocusPanel() }
-
     func toggle() {
-        setStyle(video.subjectFocus == nil ? SubjectFocusSettings.shared.lastStyle : nil)
+        setStyle(presentation?.style == nil ? SubjectFocusSettings.shared.lastStyle : nil)
     }
 
     func cycle() {
         let settings = SubjectFocusSettings.shared
-        setStyle(settings.select(settings.next(after: video.subjectFocus ?? settings.lastStyle)))
+        setStyle(settings.select(settings.next(after: presentation?.style ?? settings.lastStyle)))
     }
 
-    /// The style on screen; nil: off.
-    var currentStyle: SubjectFocusStyle? { video.vrActive ? nil : video.subjectFocus }
+    func stop() {
+        scrubTimer?.invalidate()
+        scrubTimer = nil
+        video?.installSubjectFocusRenderer(nil)
+        presentation = nil
+        panel?.stop()
+        panel = nil
+    }
 
-    /// On in `style`, or off (nil), with its OSD line.
+    /// On in the given style, or off (nil), with its OSD line.
     func setStyle(_ style: SubjectFocusStyle?) {
+        guard let video else { return }
         guard !video.vrActive else { showMessage("Subject Focus is available in Ordinary View"); return }
-        if let style { SubjectFocusSettings.shared.lastStyle = style }
-        video.setSubjectFocus(style)
+        if let style {
+            let settings = SubjectFocusSettings.shared
+            if settings.lastStyle != style { settings.lastStyle = style }
+            if presentation == nil {
+                let renderer = SubjectFocusPresentation(video: video)
+                presentation = renderer
+                video.installSubjectFocusRenderer(renderer)
+            }
+        }
+        presentation?.setStyle(style)
         panel?.refresh()
         let settings = SubjectFocusSettings.shared
         showMessage(style.map { "Subject Focus: \(settings.title(of: settings.choice(for: $0)))" } ?? "Subject Focus: off")
@@ -64,25 +82,22 @@ import FrameScrubCore
 
     // MARK: Opt-in diagnostics
 
-    // Resolve the launch flag once, including the ordinary case where it is absent.
-    private static var launchStyle = ProcessInfo.processInfo.environment["FRAMESCRUB_FOCUS"]
-
-    func startDiagnosticsIfRequested(core: PlayerCore) {
-        guard let name = Self.launchStyle else { return }
-        Self.launchStyle = nil
-        if let style = SubjectFocusStyle(rawValue: name) { setStyle(style) }
+    func startDiagnostics(core: PlayerCore, style: SubjectFocusStyle?, togglePanel: @escaping () -> Void) {
+        if let style { setStyle(style) }
         startScrubBench(core: core)
         switch ProcessInfo.processInfo.environment["FRAMESCRUB_FOCUS_PANEL"] {
         case "1": togglePanel()
         case "bench":
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.benchPanel() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.benchPanel(togglePanel: togglePanel)
+            }
         default: break
         }
     }
 
     /// Bench (`FRAMESCRUB_FOCUS_PANEL=bench`): the main thread's CPU time (`CLOCK_THREAD_CPUTIME_ID`) for ⌥H showing
     /// the panel's tab (the first time builds it), a slider step and ⌥H hiding it, 5 rounds, logged.
-    private func benchPanel(round: Int = 1) {
+    private func benchPanel(round: Int = 1, togglePanel: @escaping () -> Void) {
         guard round <= 5 else { return }
         let start = StartupTrace.threadCPU()
         togglePanel()
@@ -99,7 +114,7 @@ import FrameScrubCore
             togglePanel()
             NSLog("subject focus panel bench: round %d, show %.2f ms, slider step %.2f ms (max %.2f), hide %.2f ms", round,
                   shown, slides.reduce(0, +) / Double(slides.count), slides.max()!, StartupTrace.threadCPU() - t)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.benchPanel(round: round + 1) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.benchPanel(round: round + 1, togglePanel: togglePanel) }
         }
     }
 
@@ -116,7 +131,7 @@ import FrameScrubCore
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak core] in
             guard let self, let core else { return }
             if !core.isPaused { core.pause() }
-            Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self, weak core] timer in
+            self.scrubTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self, weak core] timer in
                 let keepGoing = MainActor.assumeIsolated {
                     guard let self, let core, self.scrubBenchStep < Int(duration / interval) else { return false }
                     core.scrub(by: self.scrubBenchStep % 60 < 40 ? step : -step, ticks: false)
@@ -128,3 +143,4 @@ import FrameScrubCore
         }
     }
 }
+#endif

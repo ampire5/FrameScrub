@@ -93,6 +93,30 @@ import Testing
         #expect(Config.keys.contains("stash-stream"))
     }
 
+    @Test func builtInToolsAreIndependentOfEachOtherAndWebStartup() {
+        let keys = ["export-tools", "mark-editing", "subject-focus", "external-catalogs", "stash-library"]
+        for key in keys {
+            var config = Config()
+            let accepted = config.set(key, "no")
+            #expect(accepted)
+            #expect(config.text(forKey: key) == "no")
+            let invalid = config.set(key, "invalid")
+            #expect(!invalid)
+            #expect(config.text(forKey: key) == "no")
+            for other in keys where other != key { #expect(config.text(forKey: other) == "yes") }
+            #expect(config.cutEditor && config.pluginStartup == .background)
+        }
+        var config = Config()
+        config.stashURL = "https://example.invalid"
+#if FRAMESCRUB_NO_STASH_LIBRARY
+        #expect(!config.showsStashLibrary)
+#else
+        #expect(config.showsStashLibrary)
+#endif
+        config.stashLibraryEnabled = false
+        #expect(!config.showsStashLibrary && config.stashEnabled)
+    }
+
     @Test func cutEditorIsIndependentOfPluginLoading() {
         #expect(Config().cutEditor)
         let (config, warnings) = Config.parse("cut-editor=no\nplugin-startup=on-demand")

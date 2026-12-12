@@ -191,6 +191,18 @@ public struct Config: Equatable, Sendable {
     public var pluginStartup = PluginStartup.background
     /// Editing alone is optional. Playback of existing virtual cuts remains available.
     public var cutEditor = true
+    public var exportTools = true
+    public var markEditing = true
+    public var subjectFocusEnabled = true
+    public var externalCatalogs = true
+    public var stashLibraryEnabled = true
+    public var showsStashLibrary: Bool {
+#if FRAMESCRUB_NO_STASH_LIBRARY
+        false
+#else
+        stashEnabled && stashLibraryEnabled
+#endif
+    }
     /// `slot-left` / `slot-right` / `slot-bottom`; a slot without its key keeps `SlotDefaults.standard`'s.
     public var slots = SlotDefaults.standard
     /// `slot-reveal-distance`: how near a side edge (points) the pointer brings a hidden slot (`EdgeReveal.isAt`).
@@ -312,7 +324,7 @@ public struct Config: Equatable, Sendable {
         "tourbox-scroll-invert",
         "tourbox-knob-modifiers-swap",
         "d100h", "d100h-mute-detents", "d100h-edge-offset",
-        "cache-size", "read-cache", "volume", "resume-playback", "playlist-autoadvance", "autoplay", "activate-on-open", "playlist-sort", "playlist-font-size", "playlist-view", "playlist-strip-return", "home-card-size", "recent-count", "home-sidebar", "session-restore", "icon-set", "single-instance", "home-tab", "stash-url", "stash-api-key", "stash-path-map", "stash-stream", "cut-editor", "plugin-startup", "plugin-open-allowed", "slot-left", "slot-right", "slot-bottom", "slot-reveal-distance", "slot-flash", "mouse-profile", "seek-mode", "scene-threshold", "scene-lookahead", "scene-check-time", "scene-search-time", "hwdec", "network-mode",
+        "cache-size", "read-cache", "volume", "resume-playback", "playlist-autoadvance", "autoplay", "activate-on-open", "playlist-sort", "playlist-font-size", "playlist-view", "playlist-strip-return", "home-card-size", "recent-count", "home-sidebar", "session-restore", "icon-set", "single-instance", "home-tab", "stash-url", "stash-api-key", "stash-path-map", "stash-stream", "cut-editor", "export-tools", "mark-editing", "subject-focus", "external-catalogs", "stash-library", "plugin-startup", "plugin-open-allowed", "slot-left", "slot-right", "slot-bottom", "slot-reveal-distance", "slot-flash", "mouse-profile", "seek-mode", "scene-threshold", "scene-lookahead", "scene-check-time", "scene-search-time", "hwdec", "network-mode",
         "scrub-px-per-frame", "scrub-accel-from", "scrub-accel-max", "scrub-invert", "scrub-fast-multiplier", "scrub-accel",
         "scrub-sequential",
         "mouse-scrub-auto", "mouse-scrub-sensitivity",
@@ -356,6 +368,11 @@ public struct Config: Equatable, Sendable {
         case "stash-api-key": return stashAPIKey
         case "stash-path-map": return stashPathMap
         case "stash-stream": return stashStream.rawValue
+        case "export-tools": return yesNo(exportTools)
+        case "mark-editing": return yesNo(markEditing)
+        case "subject-focus": return yesNo(subjectFocusEnabled)
+        case "external-catalogs": return yesNo(externalCatalogs)
+        case "stash-library": return yesNo(stashLibraryEnabled)
         case "cut-editor": return yesNo(cutEditor)
         case "plugin-startup": return pluginStartup.rawValue
         case "plugin-open-allowed": return pluginOpenAllowed
@@ -601,6 +618,11 @@ public struct Config: Equatable, Sendable {
         case "stash-api-key": stashAPIKey = value
         case "stash-path-map": stashPathMap = value
         case "stash-stream": guard let v = StashStreaming(rawValue: value.lowercased()) else { return false }; stashStream = v
+        case "export-tools": guard let v = bool() else { return false }; exportTools = v
+        case "mark-editing": guard let v = bool() else { return false }; markEditing = v
+        case "subject-focus": guard let v = bool() else { return false }; subjectFocusEnabled = v
+        case "external-catalogs": guard let v = bool() else { return false }; externalCatalogs = v
+        case "stash-library": guard let v = bool() else { return false }; stashLibraryEnabled = v
         case "cut-editor": guard let v = bool() else { return false }; cutEditor = v
         case "plugin-startup": guard let v = PluginStartup(rawValue: value.lowercased()) else { return false }; pluginStartup = v
         case "plugin-open-allowed": pluginOpenAllowed = value

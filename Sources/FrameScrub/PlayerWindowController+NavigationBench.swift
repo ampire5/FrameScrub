@@ -83,6 +83,11 @@ extension PlayerWindowController {
                 print("navigation-ribbon: fixture not ready (index=\(controller.core.index?.isExact == true), decoded=\(controller.lastFrame != nil), visible=\(controller.window?.occlusionState.contains(.visible) == true))")
                 exit(EXIT_FAILURE)
             }
+            if CommandLine.arguments.contains("--verify-built-in-tools"), let window = controller.window {
+                await controller.verifyBuiltInTools(in: window, config: config)
+                print("built-in tools: lazy activation, independent options, read-only marks and teardown passed")
+                exit(EXIT_SUCCESS)
+            }
             if CommandLine.arguments.contains("--verify-window-playback-controls"), let window = controller.window {
                 let bar = controller.seekBar
                 let defaults = UserDefaults.standard
@@ -117,19 +122,19 @@ extension PlayerWindowController {
                 precondition(returned && bar.playbackVisible, "Returning to a paused window must restore the controls")
                 window.setContentSize(NSSize(width: 512, height: 136))
                 bar.setFilmRevealed(true, force: true)
-                controller.exports.showRangePrompt()
+                controller.runInput(.exportRange, from: .menu)
                 window.layoutIfNeeded()
                 controller.placeTopOverlays()
                 window.layoutIfNeeded()
                 let pictures = NSRect(x: bar.frame.minX, y: bar.frame.minY, width: bar.frame.width, height: bar.visibleFilmHeight)
-                precondition(bar.transport.isHidden && controller.exports.promptFrame?.intersects(pictures) == false,
+                precondition(bar.transport.isHidden && controller.exportPromptFrame?.intersects(pictures) == false,
                              "The compact export prompt must leave the filmstrip and its seek rail usable")
-                controller.exports.dismissRangePrompt()
+                controller.dismissExportPrompt()
                 precondition(!bar.transport.isHidden, "Dismissing the export prompt must restore transport controls")
-                controller.exports.showRangePrompt()
-                precondition(controller.exports.promptFrame != nil)
-                controller.exports.dismiss()
-                precondition(controller.exports.promptFrame == nil && !bar.transport.isHidden)
+                controller.runInput(.exportRange, from: .menu)
+                precondition(controller.exportPromptFrame != nil)
+                controller.dismissExportPrompt()
+                precondition(controller.exportPromptFrame == nil && !bar.transport.isHidden)
                 defaults.set(saved, forKey: "timeline-controls-always")
                 print("window playback controls: pause, play, Tab, fullscreen, override, return and compact export passed")
                 exit(EXIT_SUCCESS)

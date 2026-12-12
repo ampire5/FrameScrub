@@ -459,7 +459,12 @@ final class CacheScrubBench: PlayerCoreDelegate {
         guard core.cache.hasReadyFrame(origin) else { throw Failure(message: "Could not warm the starting frame") }
         try await Task.sleep(for: .milliseconds(100))
         measuresMaskLoad = load == "reverse-mask-headless"
-        if measuresMaskLoad { videoView.setSubjectFocus(.black) }
+        if measuresMaskLoad {
+            guard let make = SubjectFocusRegistration.make else {
+                throw Failure(message: "This benchmark needs the Subject Focus plugin")
+            }
+            make(videoView) { _ in }.setStyle(.black)
+        }
         let sidePreview: PreviewProvider?
         if load.hasPrefix("reverse-preview"), let index = core.index {
             sidePreview = PreviewProvider(url: url, index: index, rotationClockwise: 0, widthPixels: 320,

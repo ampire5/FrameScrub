@@ -57,3 +57,31 @@ The existing physical-core limit and network cap are unchanged. Playback signals
 the preview queue. An in-progress demux read can delay a higher-priority job until its next checkpoint.
 These local measurements do not establish remote storage latency, Intel performance, aggregate GPU
 usage or playback frame loss under sustained contention.
+
+## Follow-up after extracting built-in tools
+
+On the same Mac, compared the previous Review Preview above to the new arm64 Release with
+all six tools available. The two binaries also differ in media track support. These are build
+comparisons and cannot isolate a single feature. Three alternating fresh launches with no configured
+pages and `--bench-close-window` produced median peak player RSS of 129.5 MiB before and 129.2 MiB
+after. There is no material startup memory improvement in this scenario.
+
+`FrameScrubBench settings --start stash --rounds 3 --settle 250` opens a real settings window.
+One run per build, in milliseconds. Main-thread CPU includes work across multiple turns.
+
+| Advanced | Previous | With built-in switches |
+| --- | ---: | ---: |
+| First visit CPU | 51 | 81 |
+| First visit longest turn | 24 | 21 |
+| Return median CPU | 12 | 12 |
+| Return longest turn | 8 | 9 |
+
+The new page has five more toggles. The first visit costs more CPU. Round totals were 90, 20
+and 17 ms in the new build. Changing a setting took 2 ms. Physical Intel hardware was unavailable.
+
+The normal build passed the window checks for mark rollback, A–B playback, prompt and sheet
+teardown, Subject Focus worker admission, and virtual playback with catalogs disabled. A local
+HTTP fixture registered a two-file cut in a real web page. The Release player crossed the join
+while disabled, restored the listing from the same page, then discarded a replaced registration.
+The Debug build with all six tools omitted passed the playback and tool-availability checks.
+Also linked a build with diagnostic routing and report capture disabled.

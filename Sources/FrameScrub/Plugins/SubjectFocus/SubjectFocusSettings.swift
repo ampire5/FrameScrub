@@ -1,3 +1,4 @@
+#if !FRAMESCRUB_NO_SUBJECT_FOCUS
 import Foundation
 
 /// Subject Focus's shared settings include the last style, the custom look, the edge's colour, the mask (RVM or Vision, its
@@ -54,6 +55,9 @@ import Foundation
     var cleanEdge: Bool { didSet { defaults.set(cleanEdge, forKey: Self.prefix + "cleanEdge"); post(masks: false) } }
     /// RVM's matte (when the user prepared its models) instead of Vision's masks.
     var matting: Bool { didSet { defaults.set(matting, forKey: Self.prefix + "matting"); post(masks: true) } }
+    private(set) var modelAvailable: Bool?
+    private var checkingModelAvailability = false
+    var usesMatting: Bool { matting && modelAvailable == true }
     /// Vision's quality while playing (a still frame gets accurate).
     var visionQuality: VisionQuality {
         didSet { defaults.set(visionQuality.rawValue, forKey: Self.prefix + "visionQuality"); post(masks: true) }
@@ -81,12 +85,27 @@ import Foundation
         // Benches: `FRAMESCRUB_FOCUS_QUALITY=fast|balanced|accurate` starts with Vision at that quality,
         // `FRAMESCRUB_FOCUS_MAIN=1` with the main people only.
         let quality = env["FRAMESCRUB_FOCUS_QUALITY"].flatMap(VisionQuality.init(rawValue:))
-        matting = SubjectMatting.isAvailable && quality == nil && bool("matting", true)
+        matting = quality == nil && bool("matting", true)
         visionQuality = quality ?? d.string(forKey: Self.prefix + "visionQuality").flatMap(VisionQuality.init(rawValue:)) ?? .balanced
         steadiness = d.object(forKey: Self.prefix + "steadiness") as? Double ?? Self.defaultSteadiness
         stillAccurate = bool("stillAccurate", true)
         mainPeople = env["FRAMESCRUB_FOCUS_MAIN"] == "1" || bool("mainPeople", false)
         showMask = false
+    }
+
+    /// Menu and panel state can update after discovery. Inference checks independently on its own worker.
+    func checkModelAvailability() {
+        guard modelAvailable == nil, !checkingModelAvailability else { return }
+        checkingModelAvailability = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let available = SubjectMatting.isAvailable
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.modelAvailable = available
+                self.checkingModelAvailability = false
+                self.post(masks: false)
+            }
+        }
     }
 
     /// The look `style` draws with: the custom style shows the active preset, else the custom look.
@@ -155,7 +174,7 @@ import Foundation
         activePreset = nil   // the user's presets stay
         hideStandard = false
         cleanEdge = true
-        matting = SubjectMatting.isAvailable
+        matting = true
         visionQuality = .balanced
         steadiness = Self.defaultSteadiness
         stillAccurate = true
@@ -171,3 +190,4 @@ import Foundation
         NotificationCenter.default.post(name: Self.changed, object: self, userInfo: ["masks": masks])
     }
 }
+#endif

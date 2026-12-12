@@ -188,6 +188,7 @@ extension PlayerWindowController {
                 }
             }
             let measureCache = ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"] == "playback"
+            let toggleCatalogs = ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"] == "catalog-toggle"
             let checkPresentation = ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"] == "presentation"
             let checkWholeCut = ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"] == "whole-cut"
             let originalWindowFrame = window?.frame
@@ -319,9 +320,21 @@ extension PlayerWindowController {
                     .first { $0.accessibilityRole() == .slider }
                 guard timeline?.accessibilityLabel() == "Virtual cut timeline" else { fail("cut timeline is not identified") }
             }
-            if measureCache {
+            let livePageTokens = toggleCatalogs ? Set(slots.pages.map(\.token)) : []
+            if measureCache || toggleCatalogs {
                 guard await wait({ windowBench.cutBenchPresented >= 1 }) else { fail("first source not presented") }
-                removePluginCatalog(catalog.page)
+                if toggleCatalogs {
+                    var config = globalConfig
+                    config.externalCatalogs = false
+                    applyConfig(config)
+                    guard pluginCatalogs.isEmpty, homeSource?.catalogs.isEmpty == true,
+                          catalog.lastListing == nil,
+                          Set(slots.pages.map(\.token)) == livePageTokens else {
+                        fail("disabling catalogs retained sources or replaced pages")
+                    }
+                } else {
+                    removePluginCatalog(catalog.page)
+                }
             }
             let crossing = ProcessInfo.processInfo.systemUptime
             guard await wait({ cut.playback.activeSpan == 1 || cut.playback.failure != nil }),
@@ -351,6 +364,30 @@ extension PlayerWindowController {
                 guard await wait({ windowBench.cutBenchPresented == windowBench.cutBenchRequest }),
                       pluginCatalogs[catalog.page] == nil else { fail("join did not play without the catalog") }
                 print("virtual-cut: native join played while plugin catalog was unregistered")
+            }
+            if toggleCatalogs {
+                guard virtualCut === cut, pluginCatalogs.isEmpty else { fail("disabled catalog affected the open cut") }
+                var config = globalConfig
+                config.externalCatalogs = true
+                applyConfig(config)
+                guard let restored = pluginCatalogs[catalog.page], restored !== catalog,
+                      restored.locationID == catalog.locationID,
+                      Set(slots.pages.map(\.token)) == livePageTokens else {
+                    fail("catalog did not return from its live page's registration")
+                }
+                showHome()
+                guard browser.location == location,
+                      await wait({ restored.lastListing?.entries.contains(where: { $0.id == card }) == true }) else {
+                    fail("restored catalog did not list its cards")
+                }
+                config.externalCatalogs = false
+                applyConfig(config)
+                slots.page(withToken: catalog.page)?.onPageReplaced?()
+                config.externalCatalogs = true
+                applyConfig(config)
+                guard pluginCatalogs[catalog.page] == nil else { fail("re-enabled a catalog from a replaced page") }
+                print("virtual-cut: live catalog toggle, retained playback and page replacement passed")
+                exit(0)
             }
             cut.playback.wantsPlayback = false
             core.pause()

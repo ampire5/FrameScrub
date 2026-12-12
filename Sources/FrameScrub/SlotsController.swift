@@ -15,11 +15,10 @@ import Slots
     var topInset: CGFloat { get { host.topInset } set { host.topInset = newValue } }
     var isEnabled: Bool { get { host.isEnabled } set { host.isEnabled = newValue } }
     let playlistView: PlaylistPanelView
-    var makeSubjectFocusPanel: (() -> SubjectFocusPanelView)?
+    private var makeSubjectFocusPanel: (() -> SlotPage?)?
     var makeArtifactFilterPanel: (() -> ArtifactFilterPanelView)?
     private var artifactFilterPanel: ArtifactFilterPanelView?
     private static let artifactFilters = SlotTabID(rawValue: "artifact-filters")
-    private var subjectFocusPanel: SubjectFocusPanelView?
     private static let subjectFocus = SlotTabID(rawValue: "subject-focus")
     private let host: Slots.SlotsController
     private var pluginStartup: PluginStartup
@@ -41,7 +40,6 @@ import Slots
         host.revealBand = CGFloat(config.slotRevealDistance)
         registerPlaylist()
         registerPlugins()
-        registerSubjectFocus()
         registerArtifactFilters()
         var playlistTaken = false
         for edge in SlotEdge.allCases {
@@ -115,9 +113,13 @@ import Slots
         SlotEdge.allCases.first { host.configuration($0).tabs.contains(id) }
     }
     private func edge(showing id: SlotTabID) -> SlotEdge? { SlotEdge.allCases.first { host.activeTab($0) == id } }
+#if DEBUG
+    var benchSubjectFocusTab: Bool { edge(holding: Self.subjectFocus) != nil }
+#endif
     private var firstEmpty: SlotEdge? { [SlotEdge.right, .left, .bottom].first { host.configuration($0).tabs.isEmpty } }
     /// A transient native tab: its contents/settings remain app-owned, the shared host owns presentation.
     func toggleSubjectFocusPanel() {
+        guard makeSubjectFocusPanel != nil else { return }
         let id = Self.subjectFocus, edge = edge(holding: Self.subjectFocus) ?? .right
         if host.isShown(edge), host.activeTab(edge) == id {
             host.hide(edge)
@@ -146,18 +148,21 @@ import Slots
             return page
         })
     }
-    private func registerSubjectFocus() {
-        host.register(SlotTabDescriptor(id: Self.subjectFocus, title: "Subject Focus", symbol: "person.crop.rectangle", singleton: true) { [weak self] _ in
-            guard let self else { return nil }
-            if subjectFocusPanel == nil { subjectFocusPanel = makeSubjectFocusPanel?() }
-            guard let panel = subjectFocusPanel else { return nil }
-            panel.prepare()
-            let page = SlotPage(view: panel, visibilityChanged: { [weak panel] shown in
-                if shown { panel?.refresh() }
+    func setSubjectFocusPanel(_ make: (() -> SlotPage?)?) {
+        let wasRegistered = makeSubjectFocusPanel != nil
+        makeSubjectFocusPanel = make
+        if make != nil {
+            host.register(SlotTabDescriptor(id: Self.subjectFocus, title: "Subject Focus", symbol: "person.crop.rectangle", singleton: true) { [weak self] _ in
+                self?.makeSubjectFocusPanel?()
             })
-            page.isTyping = { [weak panel] in panel?.isEditingText ?? false }
-            return page
-        })
+        } else if wasRegistered {
+            let id = Self.subjectFocus
+            if let edge = edge(holding: id) {
+                if host.tabIDs(in: edge) == [id] { host.hide(edge) }
+                host.remove(id, edge: edge)
+            }
+            host.unregister(id)
+        }
     }
     func togglePlaylist() {
         let id = Self.playlist, edge = edge(holding: Self.playlist) ?? firstEmpty ?? .right

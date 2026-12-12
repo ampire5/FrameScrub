@@ -1,3 +1,4 @@
+#if !FRAMESCRUB_NO_SUBJECT_FOCUS
 import CoreImage
 import CoreML
 import Foundation
@@ -191,3 +192,4 @@ final class SubjectMatting {
         #endif
     }
 }
+#endif

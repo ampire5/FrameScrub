@@ -1,3 +1,4 @@
+#if !FRAMESCRUB_NO_SUBJECT_FOCUS
 import AppKit
 import FrameScrubCore
 
@@ -55,12 +56,19 @@ import FrameScrubCore
         if !built {
             built = true
             build()
+        }
+        if observer == nil {
             observer = NotificationCenter.default.addObserver(forName: SubjectFocusSettings.changed, object: nil,
                                                               queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refresh() }
             }
         }
         refresh()
+    }
+
+    func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
     }
 
     /// AppKit's shared field editor is outside this view's hierarchy; its delegate is the edited control.
@@ -266,12 +274,12 @@ import FrameScrubCore
             s.value.stringValue = s.text(v)
         }
         cleanEdge.state = settings.cleanEdge ? .on : .off
-        mask.setEnabled(SubjectMatting.isAvailable, forSegment: 0)
-        mask.selectedSegment = settings.matting ? 0 : 1
+        mask.setEnabled(settings.modelAvailable == true, forSegment: 0)
+        mask.selectedSegment = settings.usesMatting ? 0 : 1
         quality.selectedSegment = SubjectFocusSettings.VisionQuality.allCases.firstIndex(of: settings.visionQuality)!
-        quality.isEnabled = !settings.matting
+        quality.isEnabled = !settings.usesMatting
         steadiness.doubleValue = settings.steadiness
-        steadiness.isEnabled = !settings.matting
+        steadiness.isEnabled = !settings.usesMatting
         steadinessValue.stringValue = settings.steadiness < 0.35 ? "Responsive" : settings.steadiness > 0.7 ? "Steady" : "Balanced"
         stillAccurate.state = settings.stillAccurate ? .on : .off
         who.selectedSegment = settings.mainPeople ? 1 : 0
@@ -281,11 +289,11 @@ import FrameScrubCore
 
     /// What the chosen mask costs and does (measured: docs/subject-focus-rvm.md, M4 Max, 1080p).
     private static func note(_ settings: SubjectFocusSettings) -> String {
-        if settings.matting {
+        if settings.usesMatting {
             return "RobustVideoMatting on the Neural Engine: ~6.5 ms a frame, a steady edge, whole hair. "
                 + "Paused or scrubbing: its finer model."
         }
-        guard SubjectMatting.isAvailable else {
+        if settings.modelAvailable == false {
             return "RVM needs its models, prepared once: scripts/rvm/prepare-models.sh (docs/subject-focus-rvm.md).\n"
                 + visionNote(settings.visionQuality)
         }
@@ -365,3 +373,4 @@ import FrameScrubCore
 private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
+#endif

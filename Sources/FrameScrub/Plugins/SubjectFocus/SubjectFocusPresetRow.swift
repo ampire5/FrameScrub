@@ -1,3 +1,4 @@
+#if !FRAMESCRUB_NO_SUBJECT_FOCUS
 import AppKit
 
 /// The style buttons of Subject Focus's panel, three to a row: the standard styles, Custom, then the user's presets,
@@ -289,3 +290,4 @@ import AppKit
         close.toolTip = armed ? "Click again to delete" : "Delete"
     }
 }
+#endif

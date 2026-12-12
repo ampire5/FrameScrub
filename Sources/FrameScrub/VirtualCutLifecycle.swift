@@ -1,13 +1,12 @@
 import Foundation
 import FrameScrubCore
 
-/// Playback, catalog requests and resume positions remain available without an editor.
+/// A playing cut owns its snapshot and resume position independently of its provider.
 @MainActor final class VirtualCutLifecycle {
     typealias Catalog = (source: String, card: String)
 
     private(set) var session: VirtualCutSession?
     private(set) var catalog: Catalog?
-    private var catalogOpen: Task<Void, Never>?
     private lazy var anchors: [String: VirtualCutTimeline.Anchor] = {
         guard let data = UserDefaults.standard.data(forKey: "virtual-cut.resume") else { return [:] }
         return (try? JSONDecoder().decode([String: VirtualCutTimeline.Anchor].self, from: data)) ?? [:]
@@ -18,18 +17,7 @@ import FrameScrubCore
     /// The window can close before the termination flush. Cancel work now,
     /// keeping the last position available until the window saves it.
     func shutdown() {
-        cancelCatalogOpen()
         session?.stop()
-    }
-
-    func cancelCatalogOpen() {
-        catalogOpen?.cancel()
-        catalogOpen = nil
-    }
-
-    func loadCatalog(_ load: @escaping @MainActor () async -> Void) {
-        cancelCatalogOpen()
-        catalogOpen = Task { await load() }
     }
 
     func activate(_ session: VirtualCutSession, catalog: Catalog) {

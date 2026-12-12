@@ -1,3 +1,4 @@
+#if !FRAMESCRUB_NO_SUBJECT_FOCUS
 import CoreImage
 import CoreML
 import Foundation
@@ -10,21 +11,7 @@ import Vision
 // frame's own pixels before scaling. Ported from the PersonVideo prototype (scratchpad), where the numbers come from:
 // M4 Max, Vision balanced 9.6 ms a 1080p frame on the ANE (14.6 on the GPU), accurate 34 ms.
 
-/// The looks, in `H`'s order; `custom` is the user's own (the panel's sliders, `SubjectFocusSettings`).
-enum SubjectFocusStyle: String, CaseIterable {
-    case studio, lens, black, white, accent, custom
-
-    var title: String {
-        switch self {
-        case .studio: "Studio"
-        case .lens: "Lens"
-        case .black: "Black"
-        case .white: "White"
-        case .accent: "Accent"
-        case .custom: "Custom"
-        }
-    }
-
+extension SubjectFocusStyle {
     /// Brightness −1 … +1 reaches pure black / white; desaturate, blur 0…1 (sigma ∝ blur²); falloff 0…1: less effect
     /// close to the people, full far away; boost 0…1: local contrast on the people; feather 0…1: a softer edge; grow
     /// −10…10: the edge moved out (in), in points of a 1080-line frame.
@@ -44,10 +31,6 @@ enum SubjectFocusStyle: String, CaseIterable {
         }
     }
 
-    var next: SubjectFocusStyle {
-        let all = Self.allCases
-        return all[(all.firstIndex(of: self)! + 1) % all.count]
-    }
 }
 
 /// One mask: 8-bit, at Vision's own size (balanced ~512 wide, accurate kept ≤ 1024), stretched over the whole frame.
@@ -68,7 +51,8 @@ struct SubjectMask {
 /// Vision's balanced quality with temporal smoothing; a still frame (`accurate`) gets the accurate quality on its own.
 /// Main thread: `submit`, `reset`; the results come back on main.
 final class SubjectMasker: @unchecked Sendable {
-    struct Job {
+    // The pixel buffer is only read, as in DecodedFrame's cross-worker handoff.
+    struct Job: @unchecked Sendable {
         let pixelBuffer: CVPixelBuffer
         let image: CIImage?             // the upright picture, when the frame is turned (Vision then takes the image)
         let frame: Int
@@ -205,7 +189,7 @@ private final class SubjectMaskEngine {
     }
 
     func make(_ job: Job) -> SubjectMask? {
-        if job.rvm {
+        if job.rvm, SubjectMatting.isAvailable {
             if matting == nil { matting = SubjectMatting() }
             if let mask = makeMatte(job) { return mask }
         } else {
@@ -317,8 +301,9 @@ extension SubjectMaskEngine {
     fileprivate func makeMatte(_ job: Job) -> SubjectMask? {
         let continuous = lastFrame != .min && abs(job.frame - lastFrame) <= 4
         let picture = job.image ?? CIImage(cvPixelBuffer: job.pixelBuffer)
-        guard var (bytes, w, h) = matting?.alpha(of: picture, still: job.accurate, scrub: job.scrub, continuous: continuous) else { return nil }
-        if job.mainPeople { bytes = select(bytes, w, h, job: job, continuous: continuous) }
+        guard let (alpha, w, h) = matting?.alpha(of: picture, still: job.accurate, scrub: job.scrub,
+                                                continuous: continuous) else { return nil }
+        let bytes = job.mainPeople ? select(alpha, w, h, job: job, continuous: continuous) : alpha
         if !job.accurate { lastFrame = job.frame }
         var change: Double?
         if !job.accurate {
@@ -484,3 +469,4 @@ enum SubjectFocusEffect {
             .cropped(to: ext)
     }
 }
+#endif

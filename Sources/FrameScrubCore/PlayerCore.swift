@@ -45,6 +45,7 @@ public final class PlayerCore {
     public weak var delegate: PlayerCoreDelegate?
     /// Writes the A-B clips (`c`); set by the app.
     public var clipQueue: ClipQueue?
+    package var makeClipQueue: (() -> ClipQueue?)?
     /// A backward decode that blocked the local filmstrip finished.
     public var onColdPreviewMayResume: (() -> Void)?
     /// Cache-only neighbors became available for the current display effect; no decoding is started here.
@@ -67,15 +68,15 @@ public final class PlayerCore {
     private var artifactFiltersRevision = 0
     /// Pixel size of the screen the window is on, for `save-scale=fit` / `export-scale=fit`.
     public var screenPixelSize: CGSize? {
-        didSet { if oldValue != screenPixelSize { rebuildExporter() } }
+        didSet { if oldValue != screenPixelSize { invalidateExporter() } }
     }
     /// The colour correction on screen; saved frames get it with `save-color=yes`.
     public var colorCorrection = ColorCorrection.identity {
-        didSet { if config.saveColor { rebuildExporter() } }   // `apply` rebuilds it when save-color changes
+        didSet { if config.saveColor { invalidateExporter() } }   // `apply` rebuilds it when save-color changes
     }
     /// The on-screen crop and pixel aspect; saved and copied frames get it too.
     public var displayGeometry = DisplayGeometry.identity {
-        didSet { if oldValue != displayGeometry { rebuildExporter() } }
+        didSet { if oldValue != displayGeometry { invalidateExporter() } }
     }
     private var baseBudget: Int
     /// 1, or less while the system is short of memory (`watchMemoryPressure`).
@@ -86,10 +87,10 @@ public final class PlayerCore {
     public private(set) var url: URL?
     /// What the page that opened the file says about it (`SceneInfo`): a stream's frames and clips are named after it.
     /// Set after an open; an open or a close clears it.
-    public var sceneInfo: SceneInfo? { didSet { if sceneInfo != oldValue { rebuildExporter() } } }
+    public var sceneInfo: SceneInfo? { didSet { if sceneInfo != oldValue { invalidateExporter() } } }
     /// The page's folder for this file's frames and clips (`frames`), instead of `frame-dir`. Set after an open; an open or
     /// a close clears it.
-    public var frameFolder: URL? { didSet { if frameFolder != oldValue { rebuildExporter() } } }
+    public var frameFolder: URL? { didSet { if frameFolder != oldValue { invalidateExporter() } } }
     public private(set) var info: MediaSource?
     /// The open file's shared reads (spec §4).
     public private(set) var readCache: ReadCache?
@@ -185,8 +186,8 @@ public final class PlayerCore {
         didSet { timelineMarkRevision &+= 1 }
     }
     private var marksHistory = CutHistory()
-    public var canUndoMarks: Bool { marksHistory.canUndo }
-    public var canRedoMarks: Bool { marksHistory.canRedo }
+    public var canUndoMarks: Bool { config.permitsMarkEditing && marksHistory.canUndo }
+    public var canRedoMarks: Bool { config.permitsMarkEditing && marksHistory.canRedo }
     /// The live `scrub-edge` drag (mouse spec §5.4); `marks` shows its moving edge meanwhile.
     public private(set) var edgeDrag: EdgeDrag?
     /// The last step of the edge drag stopped at a bound of `edgeDrag.allowed`: `.limit` was played for this arrival.
@@ -234,7 +235,7 @@ public final class PlayerCore {
     private var webInterruptionReported = false
     private var externalAudioCache: ReadCache?
     private var externalAudioFormat: MediaFormat.Audio?
-    private var exporter: FrameExporter?
+    private var cachedExporter: FrameExporter?
     private var exportFlag: CancellationFlag?
     private var indexFlag: CancellationFlag?
     private var audioTracks: [PlaybackTrack] = []
@@ -294,7 +295,7 @@ public final class PlayerCore {
     /// What "show frames in Finder" opens: the last saved file, else the video's frame folder if it exists.
     public var revealTarget: URL? {
         if let lastSavedURL { return lastSavedURL }
-        guard let exporter else { return nil }
+        guard let exporter = frameExporter() else { return nil }
         let folder = exporter.settings.naming.directory(forVideo: exporter.nameURL)
         return FileManager.default.fileExists(atPath: folder.path) ? folder : nil
     }
@@ -551,7 +552,7 @@ public final class PlayerCore {
         self.filler = filler
         syncCacheRegions()
 
-        rebuildExporter()
+        invalidateExporter()
         let hasAudio = source.audioStreamIndex != nil || prepared.externalAudio != nil
         if hasAudio {
             setUpAudioInBackground(prepared, session: current)
@@ -641,7 +642,7 @@ public final class PlayerCore {
         frameFolder = nil
         info = nil
         index = nil
-        exporter = nil
+        cachedExporter = nil
         pendingScreenshot = nil
         pendingCopy = nil
         savedCount = 0
@@ -677,6 +678,8 @@ public final class PlayerCore {
         }
         let cacheChanged = newConfig.cacheSizeMiB != config.cacheSizeMiB
         let syncChanged = newConfig.videoSync != config.videoSync
+        if config.permitsExportTools && !newConfig.permitsExportTools { cancelRangeExport() }
+        if config.permitsMarkEditing && !newConfig.permitsMarkEditing { cancelEdgeDrag() }
         config = newConfig
         applyArtifactFilters(newConfig.artifactFilters)
         if syncChanged { resetDisplayPlayback() }
@@ -686,7 +689,7 @@ public final class PlayerCore {
             baseBudget = newConfig.cacheSizeMiB << 20
             setMemoryPressureFactor(pressureFactor)   // keeps a budget lowered by memory pressure
         }
-        rebuildExporter()
+        invalidateExporter()
     }
 
     public func applyArtifactFilters(_ filters: ArtifactFilterSettings) {
@@ -737,14 +740,19 @@ public final class PlayerCore {
         return resumeKey(for: url)
     }
 
-    private func rebuildExporter() {
-        guard let url, let info else { return }
-        exporter = FrameExporter(videoURL: info.url, nameURL: sceneInfo?.namingURL(for: url) ?? (info.url == url ? nil : url), folder: frameFolder,
-                                 rotationClockwise: info.rotationClockwise,
-                                 settings: ExportSettings(config: config, fallbackRoot: fallbackRoot,
-                                                          screenPixels: screenPixelSize, color: colorCorrection,
-                                                          geometry: displayGeometry),
-                                 readCache: readCache)
+    private func invalidateExporter() { cachedExporter = nil }
+
+    private func frameExporter() -> FrameExporter? {
+        if let cachedExporter { return cachedExporter }
+        guard let url, let info else { return nil }
+        let exporter = FrameExporter(videoURL: info.url, nameURL: sceneInfo?.namingURL(for: url) ?? (info.url == url ? nil : url),
+                                     folder: frameFolder, rotationClockwise: info.rotationClockwise,
+                                     settings: ExportSettings(config: config, fallbackRoot: fallbackRoot,
+                                                              screenPixels: screenPixelSize, color: colorCorrection,
+                                                              geometry: displayGeometry),
+                                     readCache: readCache)
+        cachedExporter = exporter
+        return exporter
     }
 
     /// Seek-bar click or drag: lands on the keyframe nearest the target when `seek-mode=keyframe`
@@ -2221,6 +2229,7 @@ public final class PlayerCore {
     /// cancelled first, so the edit applies to the marks as they were before it (later wheel steps begin a new drag).
     /// An edit that returns nil found nothing to do: `refusal` is shown as a refusal.
     private func changeMarks(refusing refusal: String? = nil, _ edit: (inout CutMarks) -> String?) {
+        guard config.permitsMarkEditing else { return }
         cancelEdgeDrag()
         var changed = marks
         guard let message = edit(&changed) else {
@@ -2262,6 +2271,7 @@ public final class PlayerCore {
     }
 
     private func snapMark() {
+        guard config.permitsMarkEditing else { return }
         guard let index, index.isExact else { refuse("Wait for the index to finish"); return }
         changeMarks(refusing: "No mark here") { marks in
             guard let number = marks.snapStart(at: position, index: index), let start = marks.start(ofNumber: number) else {
@@ -2272,6 +2282,7 @@ public final class PlayerCore {
     }
 
     private func markLoop() {
+        guard config.permitsMarkEditing else { return }
         guard let a = loopA, let b = loopB else { refuse("Set an A-B range first"); return }
         changeMarks { marks in markText(marks.add(CutSegment(start: a, end: b)), containing: a, in: marks) }
     }
@@ -2301,7 +2312,7 @@ public final class PlayerCore {
     /// Direct manipulation selects the painted boundary even when the playhead is in another segment.
     @discardableResult
     public func beginMarkEdgeDrag(_ handle: MarkEdgeHandle) -> Bool {
-        guard edgeDrag == nil, let index,
+        guard config.permitsMarkEditing, edgeDrag == nil, let index,
               let drag = EdgeDrag(handle: handle, marks: marks, frameCount: index.frameCount) else { return false }
         edgeDrag = drag
         edgeAtLimit = false
@@ -2310,7 +2321,7 @@ public final class PlayerCore {
     }
 
     public func moveMarkEdge(toFrame target: Int) {
-        guard let drag = edgeDrag, drag.directHandle != nil else { return }
+        guard config.permitsMarkEditing, let drag = edgeDrag, drag.directHandle != nil else { return }
         let bounded = min(drag.allowed.upperBound, max(drag.allowed.lowerBound, target))
         let frame = held(bounded, hold: .nearest)
         guard drag.allowed.contains(frame) else { return }
@@ -2327,7 +2338,7 @@ public final class PlayerCore {
     /// `scrub-edge` wheel step: begins a drag if none (keeping its edge until it ends), scrubs by `frames` within
     /// the drag's bounds, and puts the edge on the frame reached.
     public func scrubEdge(_ edge: MarkEdge, by frames: Int) {
-        guard let index else { return }
+        guard config.permitsMarkEditing, let index else { return }
         if edgeDrag == nil { edgeAtLimit = false }
         let drag = edgeDrag ?? EdgeDrag(edge: edge, marks: marks, position: position, frameCount: index.frameCount)
         edgeDrag = drag
@@ -2380,6 +2391,7 @@ public final class PlayerCore {
 
     /// ⌘Z: the marks before the last change.
     public func undoMarks() {
+        guard config.permitsMarkEditing else { return }
         cancelEdgeDrag()
         guard let step = marksHistory.undo(marks) else { return }
         marks = step.marks
@@ -2389,6 +2401,7 @@ public final class PlayerCore {
 
     /// ⇧⌘Z: the change undone last, again.
     public func redoMarks() {
+        guard config.permitsMarkEditing else { return }
         cancelEdgeDrag()
         guard let step = marksHistory.redo(marks) else { return }
         marks = step.marks
@@ -2399,7 +2412,7 @@ public final class PlayerCore {
     /// What `c` would save in each mode, for its sheet (spec §4.1); nil = no closed mark (with the open one closed
     /// at the playhead when it is after its start).
     public func clipSummary() -> ClipSummary? {
-        guard !isResolvedPage, let index else { return nil }
+        guard config.permitsExportTools, !isResolvedPage, let index else { return nil }
         let saving = CutMarks(segments: marks.closed(at: position).segments)
         guard !saving.segments.isEmpty else { return nil }
         func span(_ range: ClosedRange<Int>) -> Double {
@@ -2418,19 +2431,22 @@ public final class PlayerCore {
                            invertedSeconds: saving.clipRanges(.inverted, index: index).map { $0.joined().reduce(0) { $0 + span($1) } })
     }
 
-    /// `c`: queues the marks as clips in `mode` and clears them (⌘Z brings them back). The open mark is closed at the
-    /// playhead when that is after its start, else it stays for later.
+    /// Queues the marks as clips. With editing enabled, queued marks are cleared as one undo step.
+    /// The open mark is included only when the playhead is after its start.
     public func saveMarks(_ mode: ClipMode) {
+        guard config.permitsExportTools else { return }
         guard !isResolvedPage else { refuse("Saving clips isn’t available for video pages"); return }
         cancelEdgeDrag()   // a mark edit: the clips are of the marks before the drag
         let closed = marks.closed(at: position)
         guard !closed.segments.isEmpty else { osd("Mark a range first"); return }
-        guard let clipQueue, let url, let index else { return }
+        guard let url, let index else { return }
         guard let ranges = CutMarks(segments: closed.segments).clipRanges(mode, index: index) else {
             refuse("Wait for the index to finish")
             return
         }
         guard !ranges.isEmpty else { osd("Nothing left outside the marks"); return }
+        guard let clipQueue = clipQueue ?? makeClipQueue?() else { return }
+        self.clipQueue = clipQueue
         let naming = FrameNaming(directoryTemplate: config.frameDirectory, fileTemplate: config.frameTemplate)
         let named = sceneInfo?.namingURL(for: url) ?? url
         let busy = clipQueue.isBusy   // an idle queue starts the first job at once; do not count it while the worker wakes
@@ -2449,8 +2465,10 @@ public final class PlayerCore {
         var text = mode != .separate ? "Joined clip queued" : ranges.count == 1 ? "Clip queued" : "\(ranges.count) clips queued"
         if waiting > 0 { text += " · \(waiting) waiting" }
         if closed.open != nil { text += "\nOpen mark left out" }
-        marksHistory.record(marks, label: "Marks saved as clips")
-        marks = CutMarks(open: closed.open)
+        if config.permitsMarkEditing {
+            marksHistory.record(marks, label: "Marks saved as clips")
+            marks = CutMarks(open: closed.open)
+        }
         osd(text)
         delegate?.playerStateDidChange(self)
     }
@@ -2502,7 +2520,7 @@ public final class PlayerCore {
     }
 
     private func copy(_ frame: DecodedFrame, view: VRViewSnapshot?) {
-        guard let exporter else { return }
+        guard let exporter = frameExporter() else { return }
         let current = session
         exporter.copyFrame(frame, view: view) { [weak self] result in
             DispatchQueue.main.async {
@@ -2519,7 +2537,7 @@ public final class PlayerCore {
     }
 
     private func save(_ frame: DecodedFrame, view: VRViewSnapshot?) {
-        guard let exporter, let index else { return }
+        guard let exporter = frameExporter(), let index else { return }
         let current = session
         exporter.saveFrame(frame, seconds: index.seconds(forPTS: frame.pts), view: view) { [weak self] result in
             DispatchQueue.main.async {
@@ -2541,12 +2559,16 @@ public final class PlayerCore {
     }
 
     private func toggleExport() {
-        if let flag = exportFlag {
-            flag.cancel()
-            osd("Cancelling export…")
-            return
-        }
-        startExport(selection: ExportSelection(config: config))
+        guard config.permitsExportTools else { return }
+        if isExporting { cancelRangeExport() }
+        else { startExport(selection: ExportSelection(config: config)) }
+    }
+
+    /// Keep ownership until the worker replies so re-enabling cannot start overlapping exports.
+    public func cancelRangeExport() {
+        guard let flag = exportFlag, !flag.isCancelled else { return }
+        flag.cancel()
+        osd("Cancelling export…")
     }
 
     /// "Exported 52 frames, 33 blurry and 140 duplicates skipped".
@@ -2558,7 +2580,9 @@ public final class PlayerCore {
     }
 
     /// The exporter's configured image format and destination paths. Writability is checked when writing.
-    public var frameExportDestination: (primary: URL, fallback: URL, format: ImageFormat)? { exporter?.destination }
+    public var frameExportDestination: (primary: URL, fallback: URL, format: ImageFormat)? {
+        config.permitsExportTools ? frameExporter()?.destination : nil
+    }
 
     /// Number of files selected before content filters, or nil without a complete range.
     public func exportCount(for selection: ExportSelection) -> Int? {
@@ -2569,8 +2593,8 @@ public final class PlayerCore {
     /// Exports the A–B range with `selection` (the Export dialog passes the user's choice).
     public func startExport(selection: ExportSelection, view: VRViewSnapshot? = nil, sourcePicture: Bool = false,
                             cameraOrientation: (@Sendable (Double) -> SIMD4<Float>?)? = nil) {
-        guard exportFlag == nil else { return }
-        guard let a = loopA, let b = loopB, let exporter, let index else {
+        guard config.permitsExportTools, exportFlag == nil else { return }
+        guard let a = loopA, let b = loopB, let exporter = frameExporter(), let index else {
             refuse("Set an A-B range first")
             return
         }
@@ -2871,5 +2895,23 @@ public struct PreparedOpen: @unchecked Sendable {
                                        renderThumbnail: render)
         picture?.provider = provider
         return provider
+    }
+}
+
+extension Config {
+    package var permitsExportTools: Bool {
+#if FRAMESCRUB_NO_EXPORT_TOOLS
+        false
+#else
+        exportTools
+#endif
+    }
+
+    package var permitsMarkEditing: Bool {
+#if FRAMESCRUB_NO_MARK_EDITING
+        false
+#else
+        markEditing
+#endif
     }
 }

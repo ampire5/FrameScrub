@@ -459,7 +459,13 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   In Settings → Advanced, choose **On demand** to defer hidden plugin pages until first use.
   Their catalogs and actions become available after the page loads. Visited pages stay alive
   when hidden. **Disabled** closes web plugins, including catalog providers. To keep browsing
-  saved cuts, leave the provider enabled and turn off **Enable the virtual cut editor** instead.
+  saved cuts, leave the provider and **Virtual cut catalogs** enabled and turn off
+  **Enable the virtual cut editor**. Disabling catalogs leaves a playing cut available.
+  Under **Built-in tools**, disabling export cancels a frame range and lets queued clip writes
+  finish. You can still save or copy individual frames. With clip mark editing off, existing
+  marks remain playable and exporting clips preserves their marks. Turning off the Stash browser
+  hides its library and keeps direct scene links available. Subject Focus releases its panel
+  and stops processing when disabled. The standard build includes all these tools.
   What the page knows about an item it opens or lists (`info: {title, studio, performers, date, code, url}`) titles the
   window and the OSD as a Stash scene's details do, and names a stream's exported frames and clips:
   `%{video-name}` becomes `<date> [<code>] <title> (<performers>)` (a local file keeps its own name). `frames:
@@ -736,6 +742,11 @@ stash-api-key=                  # Stash API key when Stash has a login
 stash-path-map=                 # extra path rules stashPrefix=localPrefix;… tried before the mounted shares
 stash-stream=auto               # auto | never | always — play Stash's stream when the file is on no share this Mac can reach (always: the stream even then)
 plugin-startup=background       # background | on-demand | disabled
+export-tools=yes                # clip saving, joining and export of frame ranges
+mark-editing=yes                # clip mark changes, including dragging boundaries
+subject-focus=yes               # allow Subject Focus and its panel
+external-catalogs=yes           # allow web plugins to register virtual cut libraries
+stash-library=yes               # show the configured Stash browser in File View
 cut-editor=yes                  # no hides fragment editing and keeps saved cuts playable
 plugin-open-allowed=            # origins (http://host:port, comma-separated) whose plugin pages may open local videos
 slot-left=empty, overlay, glass, mouse-leaves, 400, hidden, at-once      # left slot: views as tabs, the shown one first, joined by " + " (empty, playlist, plugin:<name>; e.g. playlist + plugin:Notes), pinned|overlay, dark|glass|clear, mouse-leaves|after-choice|manual, size, shown|hidden, at-once|tongue (how it comes from its edge)
