@@ -170,6 +170,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Refreshes the stats every 0.5 s while the panel is on screen and the window can be seen.
     private var statsTimer: Timer?
     private let hud = FeedbackHUD()
+    private let subtitles = SubtitleOverlay()
     let navigationRibbon = NavigationRibbonView(frame: .zero)
     static let miniPinKey = "timeline-mini-film-pinned"
     private var miniFilmstripPinned = UserDefaults.standard.bool(forKey: PlayerWindowController.miniPinKey)
@@ -2275,7 +2276,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         container.wantsLayer = true
         container.layer?.backgroundColor = NSColor.black.cgColor
         window.contentView = container
-        for view in [videoView, homeHost, failureView, osd, webStatus, seekBar, navigationRibbon,
+        core.onSubtitle = { [weak self] in self?.subtitles.show($0) }
+        for view in [videoView, subtitles, homeHost, failureView, osd, webStatus, seekBar, navigationRibbon,
                      backButton, previewView, hud, goToField] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(view)
@@ -2309,6 +2311,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             failureView.trailingAnchor.constraint(equalTo: videoView.trailingAnchor),
             failureView.topAnchor.constraint(equalTo: videoView.topAnchor),
             failureView.bottomAnchor.constraint(equalTo: videoView.bottomAnchor),
+            subtitles.leadingAnchor.constraint(equalTo: visibleArea.leadingAnchor),
+            subtitles.trailingAnchor.constraint(equalTo: visibleArea.trailingAnchor),
+            subtitles.topAnchor.constraint(equalTo: visibleArea.topAnchor),
+            subtitles.bottomAnchor.constraint(equalTo: visibleArea.bottomAnchor),
             hud.leadingAnchor.constraint(equalTo: visibleArea.leadingAnchor),
             hud.trailingAnchor.constraint(equalTo: visibleArea.trailingAnchor),
             hud.topAnchor.constraint(equalTo: visibleArea.topAnchor),
@@ -3216,6 +3222,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if request == "fileInfo" { showFileInformation() }
         guard !showsHome, core.index != nil else { return ["status": "No video"] }
         switch request {
+        case "audioTrack": core.nextAudioTrack()
+        case "subtitleTrack": core.nextSubtitle()
         case "filmstrip": toggleFilmstrip()
         case "miniFilmstrip": pinMiniFilmstrip()
         case "filmLens": seekBar.setFilmMode(.lens)
@@ -3249,6 +3257,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
         let config = core.config
         return ["status": "ready", "frameSteps": virtualCut == nil ? "1" : "0", "auto": config.autoColor ? "\(Int(config.autoColorStrength * 100))%" : "OFF",
+                "audioTrack": core.audioTrackLabel, "subtitleTrack": core.subtitleLabel,
                 "vibrance": config.vibranceOn ? "\(Int(config.vibrance * 100))%" : "OFF",
                 "autoLevel": String(Int((config.autoColorStrength * 100).rounded())),
                 "vibranceLevel": String(Int((config.vibrance * 100).rounded())),
@@ -5365,6 +5374,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let offset = timelineHeight > 0 && miniHeight > 0 && !seekBar.showsFilmstrip ? miniHeight + 4 : 0
         if seekBarBottom.constant != -8 - offset { seekBarBottom.constant = -8 - offset }
         hud.bottomClearance = 16 + max(timelineHeight + offset, miniHeight)
+        subtitles.clearance = hud.bottomClearance
     }
 
     /// A click on a seek bar control: the command as its key runs it, silently (the bar plays no haptics), and the

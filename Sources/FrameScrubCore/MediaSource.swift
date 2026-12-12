@@ -35,7 +35,8 @@ public final class MediaSource {
     }
 
     init(url: URL, readCache: ReadCache? = nil, cached: Bool = true, noParse: Bool = false, readAhead: Bool = true,
-         hlsSession: HLSMediaSession?, hlsRead: HLSReadInterrupt? = nil, audioOnly: Bool = false) throws {
+         hlsSession: HLSMediaSession?, hlsRead: HLSReadInterrupt? = nil, audioOnly: Bool = false,
+         preferredAudio: Int32? = nil) throws {
         let cache: ReadCache?
         let reader: AVIOReader?
         let hls: HLSDemuxInput?
@@ -82,7 +83,11 @@ public final class MediaSource {
             avformat_close_input(&context)
             throw error
         }
-        let audio = audioOnly ? primary : av_find_best_stream(fc, AVMEDIA_TYPE_AUDIO, -1, primary, nil, 0)
+        let audio = audioOnly ? primary : av_find_best_stream(fc, AVMEDIA_TYPE_AUDIO, preferredAudio ?? -1, primary, nil, 0)
+        if let preferredAudio, audio != preferredAudio {
+            avformat_close_input(&context)
+            throw FFmpegError(-1, "invalid audio stream")
+        }
         let stream = fc.pointee.streams[Int(primary)]!
         let parameters = stream.pointee.codecpar.pointee
         let tb = av_q2d(stream.pointee.time_base)

@@ -1,3 +1,4 @@
+import CFFmpeg
 import Foundation
 import InfoPanelModel
 import os
@@ -236,6 +237,33 @@ public final class PlayerCore {
     private var exporter: FrameExporter?
     private var exportFlag: CancellationFlag?
     private var indexFlag: CancellationFlag?
+    private var audioTracks: [PlaybackTrack] = []
+    private var subtitles: [PlaybackTrack] = []
+    private var selectedAudio: Int32?
+    private var openingAudio = false
+    private let captions = SubtitlePlayback()
+    public var onSubtitle: ((String) -> Void)? {
+        didSet { captions.changed = onSubtitle }
+    }
+    public var audioTrackLabel: String { PlaybackTrack.label(audioTracks, selected: selectedAudio) }
+    public var subtitleLabel: String { PlaybackTrack.label(subtitles, selected: captions.selected) }
+
+    public func nextSubtitle() {
+        guard let info, let index, !subtitles.isEmpty else { return }
+        let next = (subtitles.firstIndex { $0.index == captions.selected } ?? -1) + 1
+        captions.select(next < subtitles.count ? subtitles[next] : nil)
+        captions.display(index.seconds(forFrame: displayedFrame ?? position), source: info)
+    }
+
+    public func nextAudioTrack() {
+        guard !openingAudio, audioTracks.count > 1, let info, let readCache else { return }
+        let next = ((audioTracks.firstIndex { $0.index == selectedAudio } ?? -1) + 1) % audioTracks.count
+        let requested = audioTracks[next].index
+        let prepared = PreparedOpen(url: info.url, policy: networkPolicy, readCache: readCache,
+                                    source: info, identity: nil)
+        setUpAudioInBackground(prepared, session: session, preferredAudio: requested)
+    }
+
     private var audio: AudioOutput?
     /// Playing, but the clock waits for the file's first picture (`restartClock`).
     private var clockWaitsForPicture = false
@@ -466,6 +494,10 @@ public final class PlayerCore {
         externalAudioCache = prepared.externalAudioCache
         externalAudioFormat = prepared.externalAudio?.source.format.audio
         info = source
+        if prepared.readCache != nil, source.url.isFileURL, prepared.externalAudio == nil {
+            audioTracks = enableAudio ? PlaybackTrack.list(source, kind: AVMEDIA_TYPE_AUDIO) : []
+            subtitles = PlaybackTrack.list(source, kind: AVMEDIA_TYPE_SUBTITLE)
+        }
         index = initialIndex
         if let pendingSegments {
             segmentsSource = pendingSegments.seconds
@@ -577,6 +609,11 @@ public final class PlayerCore {
         filler = nil
         sharpnessCancel.cancel()
         sharpnessCancel = CancellationFlag()
+        openingAudio = false
+        selectedAudio = nil
+        audioTracks = []
+        subtitles = []
+        captions.select(nil)
         audio?.stop()
         audio = nil
         externalAudioCache?.close()
@@ -760,7 +797,8 @@ public final class PlayerCore {
 
     /// Opening the audio decoders and starting the engine takes 0.1–0.5 s (two probes of the file, the audio
     /// device), so it is done beside the video; playback that started meanwhile picks the sound up when it is ready.
-    private func setUpAudioInBackground(_ prepared: PreparedOpen, session current: Int) {
+    private func setUpAudioInBackground(_ prepared: PreparedOpen, session current: Int, preferredAudio: Int32? = nil) {
+        openingAudio = true
         let withOutput = enableAudio
         let source = prepared.source
         let url = source.url
@@ -772,17 +810,28 @@ public final class PlayerCore {
             if withOutput {
                 do {
                     let decoder = try prepared.externalAudio ?? AudioDecoder(url: url, zeroSeconds: zero,
-                                                                            readCache: readCache, hlsSession: hlsSession)
+                                                                            readCache: readCache, hlsSession: hlsSession,
+                                                                            preferredAudio: preferredAudio)
                     output = try AudioOutput(decoder: decoder)
                 } catch {
                     Self.audioLog.error("Audio: no sound for the file: \(error, privacy: .public)")
                 }
             }
-            let scrubDecoder = withScrub ? try? AudioDecoder(url: url, zeroSeconds: zero, readCache: readCache) : nil
+            let scrubDecoder = withScrub ? try? AudioDecoder(url: url, zeroSeconds: zero, readCache: readCache,
+                                                              hlsSession: nil, preferredAudio: preferredAudio) : nil
             StartupTrace.mark("audio ready")
             DispatchQueue.main.async {
                 guard let self, current == self.session else { output?.stop(); return }
+                self.openingAudio = false
+                if preferredAudio != nil {
+                    guard output != nil else { self.osd("Audio unavailable"); return }
+                    self.scrubAudio?.stop()
+                    self.scrubAudio = nil
+                    self.audio?.stop()
+                }
+                self.selectedAudio = output == nil ? nil : (preferredAudio ?? prepared.source.audioStreamIndex)
                 self.attachAudio(output, scrubDecoder: scrubDecoder)
+                if preferredAudio != nil { self.osd("Audio · " + self.audioTrackLabel) }
             }
         }
     }
@@ -1609,6 +1658,9 @@ public final class PlayerCore {
             } else { playbackGapAnchor = frame.number }
         }
         displayedFrame = frame.number
+        if captions.selected != nil, let index, let info {
+            captions.display(index.seconds(forFrame: frame.number), source: info)
+        }
         if viewingVisible { recordActualView() }
         delegate?.player(self, display: frame)
         if clockWaitsForPicture, !isPaused { restartClock() }
