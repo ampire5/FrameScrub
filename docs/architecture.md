@@ -111,12 +111,16 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   [VR design and limits](superpowers/specs/2026-11-29-vr-2d-viewing-design.md)
 - `OpenFailureView` routes its recovery buttons through the existing file-open and browser-return paths. The failure kind selects the default recovery action for Return and keypad Enter.
   `GoToField` keeps the draft input and displays the controller's correction when a jump cannot be made.
-  For A–B frame export without a complete range, the window shows `ExportRangePrompt` next to the timeline.
+- Each window owns an `ExportCoordinator`. It reuses the timeline prompt and retains one active
+  sheet draft for frame or clip export. A new exact index refreshes that draft. Dismissal cancels
+  frame counting before detaching the sheet. Callbacks check draft identity before applying choices.
+  The window manages focus and layout, and `PlayerCore` executes the export.
+  For A–B frame export without a complete range, the coordinator shows `ExportRangePrompt` next to the timeline.
   Its buttons use the existing loop command and the window keeps the timeline visible until the prompt closes.
   `ExportSheetView.Choices` owns the export draft, including the custom pixels entered in `OutputSizeField`.
   The review uses the player's range and index and the exporter’s configured destinations and format.
   Frame-rate counts run on one utility worker with one replaceable request and cancel when superseded or closed.
-  The sheet sends validated options to the controller when Export is activated.
+  The sheet sends validated options to the coordinator when Export is activated.
   For Save Clips the window controller keeps the open sheet’s selection and summary together. When
   the exact index arrives, the controller refreshes that summary. Replacing the file dismisses the
   sheet. Only confirmation saves the marks and remembers the chosen mode.
@@ -342,6 +346,9 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   and vImage tiling is disabled so no second worker is introduced. At 768×432, scratch peaks at about 1.90 MiB.
   A release x86_64 helper under Rosetta on M4 Max (30 warm runs, wall time) took 0.40 ms for dense storage and
   0.66 ms with a column stride of two; this is not a physical Intel Mac latency measurement.
+  Each window's `SubjectFocusController` connects menu actions, style selection, the panel and diagnostics
+  to its video view. `SubjectFocusSettings` stores the shared last style. The controller reads the optional
+  launch style once and consumes it on the first eligible picture.
   `SubjectFocusPanelView` is a transient singleton native tab registered by the app's `SlotsController` adapter;
   the shared Slots host owns its capsule, width, pinning, backdrop and visibility. No second slot implementation is used.
 - Opt-in `PlaybackDiagnostics` (Core) bounds recent samples and configuration groups, writes local JSON on a utility
@@ -561,15 +568,45 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
 
 ## Concurrency and cancellation
 
+### Window responsibilities
+
+`SceneNavigation` in Core owns a lazy `SceneSearch` per open file. It coalesces same-direction
+presses, delays progress feedback and applies `SceneJumpPolicy` if playback passes a result.
+Competing seeks cancel the request and keep verified keyframes. Changes of file or hardware decoder
+close the search. Only permanent deletion waits for decoder teardown. The window cancels scrubbing,
+applies a confirmed jump and updates the ribbon and feedback. See `SceneNavigationTests`,
+`SceneSearchTests`, `SceneJumpPolicyTests` and the opt-in `ScenePressPerformanceTests`.
+
+`WindowBenchState` holds per-window measurement counters and test hooks. The player supplies
+probes for private state and actions. Window checks live in the `PlayerWindowController`
+extensions `+NavigationBench`, `+VRBench`, `+VirtualCutBench`, `+WebOpenBench` and
+`+LifecycleBench`. The latter two are debug-only. The compact playback controls check also
+exercises prompt reuse and dismissal through the window's export coordinator.
+
 ### Highlights
 
-`PlayerWindowController` owns one reversible `HighlightsSession` per open window. The session keeps the
-entry source identity, frame PTS, focus and transport. Browsing the contact sheet parks playback.
-`GridPreviewScheduler` owns one replaceable utility batch. `GridPreviewDecoder` reads through a cancellable
-cursor on the existing byte cache, reuses ready posters, and collects each moving tile in one sequential
-decode. The first ready sequence starts one finite timer. Subsequent tiles join its elapsed time and
-cannot restart a completed wave. Layout changes, focus and visibility changes,
-and file replacement invalidate pending deliveries. Closing the view releases picture sequences and timers.
+`ReviewCoordinator` owns the window's idle, visiting and returning phases. One reversible
+`HighlightsSession` retains the entry identity, exact index, frame PTS, focus and transport.
+`PlayerWindowController+ReviewNavigation` handles pending frame requests, confirmation and transport.
+`PlayerWindowController+ReviewBrowsers` mounts the grid, Mosaic and Atlas over the same video area.
+The coordinator parks the reusable views on focus loss. A return to a source waits for presentation.
+Window scenarios live in `PlayerWindowController+ReviewBench` and `PlayerWindowController+AtlasBench`.
+
+`PreviewWorkQueue` admits jobs from Grid, Conveyor, Atlas, Mosaic and activity measurement.
+Each scheduler can replace its own waiting job. One job at a time may use a particular ReadCache,
+with a single network reader across this queue. A visible request interrupts competing analysis.
+Interrupted analysis retries its window after foreground readiness. Cancelling an admitted request
+preserves the reservation until it unwinds. Catalog restoration uses a separate utility slot.
+Filmstrip and pointer previews retain their foreground scheduling. They share the player's
+`PreviewImagePool` with these browsers. `GridPreviewDecoder` checks source and rotation, fits
+oversize posters on the worker, and collects each moving tile in one sequential decode.
+The first ready sequence starts one finite timer. Subsequent tiles join its elapsed time and
+cannot restart a completed wave. Changing the view, visibility or file invalidates pending deliveries.
+
+`SceneAtlas` plans up to sixty exact-index samples. `SceneAtlasView` requests twelve at a time through
+`GridPreviewScheduler`. Its worker compares scene signatures against stable representatives and
+publishes a snapshot with each accepted frame. Drilling into a group freezes its chronological members.
+On closing, both pictures and signatures are released. No persistent similarity index is created.
 
 `HighlightPlan` uses `VirtualCutTimeline` for source and program time. The review reuses the active
 `PlayerCore` for all same-source fragments. `VirtualCutPlayback` identifies the latest request, and the window
@@ -590,24 +627,29 @@ Each bounded window compares actual timestamps. A per-window utility slot and sh
 changes on mounted media. `ActivityProjection` preserves visible peaks and measured coverage. Flow takes a
 snapshot of the map and returns a plan. Published excerpts stay fixed until the user applies a new draft.
 
-`PlayerWindowController` discovers a requested pair from the shared folder read. One pending discovery waits
+`CameraWorkspace` owns discovery, the active director and the pending return. It uses the shared folder read. One pending discovery waits
 alongside folder navigation, and navigation takes priority if it opens a different file. Switch Camera requests
 the alternate at the displayed source time on first discovery and reuses the pair on subsequent presses.
 `DirectorSession` verifies file versions and keeps one replaceable preparation. An automatic change can consume
 only a ready exact landing at the requested
 fragment boundary. The destination uses the normal native open, exact index and a seeded decoded frame. There
 is one playback clock and audio output, and a manual choice invalidates the outstanding auto decision. The
-entry camera is reverified before restoring its visit. A source change, Home or window close discards pending
+entry camera is reverified before restoring its visit. `PlayerWindowController+InstantReplay` plays
+a single bounded span ending at the entry time. `DirectorMedia.restore` reopens the entry source
+on the camera worker, checks its identity and version and reuses the saved exact index and picture.
+Escape cancels preparation or returns to the original. Occlusion suspends an unfinished return. A source change, Home or window close discards pending
 work. The optional components allocate workers on demand.
 
 `PlayerWindowController+CameraMosaic` uses that same pair and visit for two rows of synchronized previews.
 `CameraMosaicView` keeps a reusable hidden overlay and releases its images, timer and observers on close.
 `CameraMosaicLayout` maps the common instant to a covering PTS on each exact index. The latest-only
 `CameraMosaicScheduler` owns the temporary alternate open and `CameraMosaicMedia` decoders per viewport.
+The two cursors advance by common time and deliver the first pair before decoding the rest of the loop.
 Moving the viewport cancels the previous batch. Foreground readiness resumes deferred work.
 On selection the director verifies the alternate version and pictured PTS before the controller installs it.
 Cancel restores the previous mode and source. See `CameraMosaicTests`, `ActivityMapCacheTests` and the
-[window checks](bench/2026-12-12-camera-mosaic.md).
+[window checks](bench/2026-12-12-camera-mosaic.md). See also `PreviewWorkQueueTests`, `SceneAtlasTests`,
+`InstantReplayTests`, `DirectorReturnTests` and [review verification](bench/2026-12-13-review.md).
 
 The UI, `AppDelegate`, app icon presentation, `PlayerCore` and its delegate are main-actor owned; isolated teardown closes the player on that actor.
 `FolderColors`, `FolderSorts` and `ColorMemory` enforce their existing main-thread contract with `@MainActor`.

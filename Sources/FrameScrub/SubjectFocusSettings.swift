@@ -1,6 +1,6 @@
 import Foundation
 
-/// Subject Focus's settings beyond the style (spike): the custom look, the edge's colour, the mask (RVM or Vision, its
+/// Subject Focus's shared settings include the last style, the custom look, the edge's colour, the mask (RVM or Vision, its
 /// quality and steadiness, the sharper still frame), who is the subject and the mask overlay. One set for every window,
 /// kept in `UserDefaults` (the spike stays out of framescrub.conf, so other builds never meet its keys there); a change
 /// posts `changed`, and the windows redraw, or make their masks again when the mask's settings changed.
@@ -16,6 +16,11 @@ import Foundation
 
     private let defaults = UserDefaults.standard
     private static let prefix = "SubjectFocus."
+
+    /// The last choice is shared. Only the window applying it changes its current style.
+    var lastStyle: SubjectFocusStyle {
+        didSet { defaults.set(lastStyle.rawValue, forKey: Self.prefix + "style") }
+    }
 
     /// The custom style's look.
     var custom: SubjectFocusStyle.Look { didSet { save(custom, "custom"); post(masks: false) } }
@@ -66,6 +71,7 @@ import Foundation
         let env = ProcessInfo.processInfo.environment
         let d = UserDefaults.standard
         func bool(_ key: String, _ fallback: Bool) -> Bool { d.object(forKey: Self.prefix + key) as? Bool ?? fallback }
+        lastStyle = d.string(forKey: Self.prefix + "style").flatMap(SubjectFocusStyle.init(rawValue:)) ?? .studio
         custom = (d.data(forKey: Self.prefix + "custom")).flatMap { try? JSONDecoder().decode(SubjectFocusStyle.Look.self, from: $0) }
             ?? SubjectFocusStyle.studio.preset
         presets = d.data(forKey: Self.prefix + "presets").flatMap { try? JSONDecoder().decode([Preset].self, from: $0) } ?? []

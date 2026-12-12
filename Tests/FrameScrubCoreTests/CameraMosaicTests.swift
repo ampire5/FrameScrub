@@ -70,7 +70,16 @@ import Testing
             _ = try CameraMosaicMedia(primary: primary, identity: identity, duration: source.durationSeconds,
                 current: 1, alternate: prepared, expectedVersion: "changed", cancellation: cancellation)
         }
-        cancellation.cancel()
+        // The short row still yields a partial poster instantly. Cancelling
+        // there must interrupt the other row before it can finish its loop.
+        var partial: CameraMosaicFrame?
+        #expect(throws: CancellationError.self) {
+            _ = try mosaic.column(at: other.durationSeconds, animated: true) { poster in
+                partial = poster
+                cancellation.cancel()
+            }
+        }
+        #expect(partial?.samples[0] == nil && partial?.samples[1] != nil)
         #expect(throws: CancellationError.self) {
             _ = try mosaic.column(at: 0, animated: false) { _ in }
         }

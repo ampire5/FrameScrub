@@ -50,13 +50,21 @@ final class HighlightsStatusBar: NSView {
 
     private var display: (second: Int, remaining: Int, span: Int, count: Int, note: String?)?
 
-    func update(seconds: Double, remaining: Double, span: Int, count: Int, note: String?) {
+    func update(seconds: Double, remaining: Double, span: Int, count: Int, note: String?, replayCamera: String? = nil) {
+        let replay = replayCamera != nil
+        if settings.isHidden != replay {
+            settings.isHidden = replay
+            watch.isHidden = replay
+            close.toolTip = replay ? "Return to the original camera (Esc)" : "Cancel review (Esc)"
+            display = nil
+        }
         let value = (Int(max(0, seconds)), Int(max(0, remaining).rounded(.up)), span, count, note)
         if let display, display == value { return }
         display = value
         let time = TimelinePositionText.clock(Double(value.0))
         let left = TimelinePositionText.clock(Double(value.1))
-        text.stringValue = ["\(time) source", "\(left) left", "\(span)/\(count)", note].compactMap { $0 }
+        text.stringValue = [replayCamera.map { "Replay · \($0)" } ?? "\(time) source", "\(left) left",
+                            replay ? "Esc to return" : "\(span)/\(count)", note].compactMap { $0 }
             .joined(separator: "  ·  ")
     }
 

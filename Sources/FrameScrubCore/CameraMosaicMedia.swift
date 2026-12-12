@@ -55,16 +55,19 @@ public final class CameraMosaicMedia {
         guard !requests.isEmpty else { throw DirectorMedia.Failure.noCoverage }
         let width = animated ? 208 : 176
         let limit = animated ? 3 << 20 : 160 << 10
-        let first = try decoders[0].mosaicSamples(at: requests, duration: durations[0], width: width,
-                                                maximumBytes: limit, onPoster: { _ in })
-        let second = try decoders[1].mosaicSamples(at: requests, duration: durations[1], width: width,
-                                                  maximumBytes: limit) { sample in
-            if requests.count > 1 {
-                onPoster(CameraMosaicFrame(time: start, samples: [first[0], sample], pixelAspects: aspects))
+        var cursors = decoders.indices.map { row in
+            GridPreviewDecoder.MosaicCursor(owner: decoders[row], duration: durations[row],
+                                            width: width, single: requests.count == 1, remainingBytes: limit)
+        }
+        var frames: [CameraMosaicFrame] = []
+        for time in requests {
+            let samples = try cursors.indices.map { row in
+                try autoreleasepool { try cursors[row].sample(at: time) }
             }
+            let frame = CameraMosaicFrame(time: time, samples: samples, pixelAspects: aspects)
+            if frames.isEmpty, requests.count > 1 { onPoster(frame) }
+            frames.append(frame)
         }
-        return requests.indices.map {
-            CameraMosaicFrame(time: requests[$0], samples: [first[$0], second[$0]], pixelAspects: aspects)
-        }
+        return frames
     }
 }

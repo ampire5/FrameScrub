@@ -46,6 +46,7 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
         var director: DirectorState = .unavailable
         var problem: String?
         var isReviewing = false
+        var canReplay = false
     }
 
     enum Action {
@@ -56,6 +57,8 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
         case analyzeMore
         case autoAnalyze(Bool)
         case openMosaic
+        case instantReplay
+        case openAtlas
         case discoverCameras
         case chooseCamera(CameraSelection)
     }
@@ -84,6 +87,8 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
     private let start = NSButton(title: "Start Review", target: nil, action: nil)
     private let heatmap = NSButton(checkboxWithTitle: "Activity on Timeline", target: nil, action: nil)
     private let analyze = NSButton(title: "Analyze More", target: nil, action: nil)
+    private let replay = NSButton(title: "Instant Replay", target: nil, action: nil)
+    private let atlas = NSButton(title: "Scene Atlas", target: nil, action: nil)
     private let mosaic = NSButton(title: "Camera Mosaic", target: nil, action: nil)
     private let automatic = NSButton(checkboxWithTitle: "Analyze while paused", target: nil, action: nil)
     private let discover = NSButton(title: "Find Pair…", target: nil, action: nil)
@@ -119,7 +124,8 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
             field.widthAnchor.constraint(equalToConstant: 64).isActive = true
         }
 
-        for (button, action) in [(grid, #selector(openGrid)), (start, #selector(startReview)),
+        for (button, action) in [(atlas, #selector(openAtlas)), (replay, #selector(instantReplay)),
+                                 (grid, #selector(openGrid)), (start, #selector(startReview)),
                                  (heatmap, #selector(toggleHeatmap)), (analyze, #selector(analyzeMore)),
                                  (automatic, #selector(toggleAutomatic)), (mosaic, #selector(openMosaic)),
                                  (discover, #selector(discoverCameras))] {
@@ -127,6 +133,8 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
             button.action = action
             button.controlSize = .small
         }
+        atlas.toolTip = "Browse visually similar moments in this file (⌃⇧A)"
+        replay.toolTip = "Replay up to five seconds from the other camera and return (⌃⇧R)"
         mosaic.toolTip = "Compare two synchronized camera files in this folder"
         automatic.toolTip = "Measure more of this video while paused and visible. Stops when the file closes."
         start.keyEquivalent = "\r"
@@ -145,7 +153,7 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
         let separator = NSBox()
         separator.boxType = .separator
         let rows: [NSView] = [
-            Self.row([heading, NSView(), grid]),
+            Self.row([heading, NSView(), atlas, grid]),
             Self.row([Self.label("Program"), NSView(), mode]),
             Self.row([Self.label("View"), NSView(), presentation]),
             Self.row([Self.label("Sampling"), NSView(), sampling]),
@@ -156,7 +164,7 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
             Self.row([automatic, NSView()]),
             directorRow,
             notice,
-            Self.row([mosaic, NSView(), start]),
+            Self.row([mosaic, replay, NSView(), start]),
         ]
         let stack = NSStackView(views: rows)
         stack.orientation = .vertical
@@ -223,6 +231,10 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
         automatic.state = status.autoAnalyze ? .on : .off
         mosaic.isHidden = status.director == .unavailable || status.isReviewing
         mosaic.isEnabled = available && status.director != .checking
+        atlas.isHidden = status.isReviewing
+        atlas.isEnabled = available
+        replay.isHidden = mosaic.isHidden || !status.canReplay
+        replay.isEnabled = mosaic.isEnabled
         grid.isEnabled = available
         start.title = status.isReviewing ? "Apply Plan" : "Start Review"
         start.isEnabled = available && proposedConfiguration() != nil && status.problem == nil
@@ -378,6 +390,8 @@ final class HighlightsControls: NSViewController, NSTextFieldDelegate {
     @objc private func openGrid() { onAction?(.openGrid) }
     @objc private func toggleHeatmap() { onAction?(.setHeatmap(heatmap.state == .on)) }
     @objc private func toggleAutomatic() { onAction?(.autoAnalyze(automatic.state == .on)) }
+    @objc private func openAtlas() { onAction?(.openAtlas) }
+    @objc private func instantReplay() { onAction?(.instantReplay) }
     @objc private func openMosaic() { onAction?(.openMosaic) }
     @objc private func analyzeMore() { onAction?(.analyzeMore) }
     @objc private func discoverCameras() { onAction?(.discoverCameras) }

@@ -785,15 +785,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @objc func setSubjectMainPeople(_ sender: NSMenuItem) {
-        controller?.setSubjectMainPeople(sender.tag == 1)
+        controller?.subjectFocus.setMainPeople(sender.tag == 1)
     }
 
     @objc func setSubjectFocusStyle(_ sender: NSMenuItem) {
-        controller?.setSubjectFocus(SubjectFocusStyle.allCases[sender.tag])
+        controller?.subjectFocus.setStyle(SubjectFocusStyle.allCases[sender.tag])
     }
 
     @objc func setSubjectMatting(_ sender: NSMenuItem) {
-        controller?.setSubjectMatting(sender.tag == 1)
+        controller?.subjectFocus.setMatting(sender.tag == 1)
     }
 
     @objc private func toggleTemporalNoise(_ sender: NSMenuItem) {
@@ -950,7 +950,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if let box = item.representedObject as? CommandBox, box.command == .deleteFile,
            NSApp.keyWindow?.firstResponder is NSText { return false }
         if item.action == #selector(setSubjectFocusStyle(_:)) {
-            item.state = controller?.subjectFocus == SubjectFocusStyle.allCases[item.tag] ? .on : .off
+            item.state = controller?.subjectFocus.currentStyle == SubjectFocusStyle.allCases[item.tag] ? .on : .off
             return controller?.hasOpenFile == true && controller?.showsHome != true
         }
         if item.action == #selector(setSubjectMainPeople(_:)) {
@@ -961,7 +961,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return item.tag == 0 || SubjectMatting.isAvailable
         }
         if let box = item.representedObject as? CommandBox, box.command == .toggleSubjectFocus {
-            item.state = controller?.subjectFocus != nil ? .on : .off
+            item.state = controller?.subjectFocus.currentStyle != nil ? .on : .off
         }
         if let box = item.representedObject as? CommandBox, box.command == .toggleUpscaler, let config = preferences?.config {
             item.state = config.lowLatency.scale != .off ? .on : .off
@@ -1186,7 +1186,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             ("Play / Pause", .cyclePause), ("Shuttle Back", .shuttleBack), ("Stop", .shuttleStop),
             ("Shuttle Forward", .shuttleForward), nil,
             ("Highlights…", .highlights), ("Living Contact Sheet", .livingGrid),
-            ("Camera Mosaic", .cameraMosaic), ("Show Activity Map", .activityMap),
+            ("Scene Atlas", .sceneAtlas), ("Camera Mosaic", .cameraMosaic),
+            ("Instant Replay", .instantReplay), ("Show Activity Map", .activityMap),
             ("Next Activity Peak", .nextActivity), ("Previous Activity Peak", .previousActivity),
             ("Switch Camera", .switchCamera), nil,
             ("Next Frame", .frameStep), ("Previous Frame", .frameBackStep),

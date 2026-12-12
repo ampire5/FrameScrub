@@ -624,6 +624,17 @@ export or clear the active playback restriction to use the review.
 - **Conveyor** keeps the current excerpt on the video surface, with one poster on each available side.
   Click a poster, use the arrows or scroll horizontally to move between excerpts. Change the presentation
   to Video, Grid or Conveyor in Highlights.
+- **Scene Atlas** opens with `Ctrl+Shift+A` or **Playback → Scene Atlas**. It groups visually similar
+  samples from the current file. The first pass takes up to twelve pictures across the recording.
+  **Sample More** fills gaps in batches up to sixty pictures. Brief events can fall between samples.
+  Click a group or press Return for its frames in time order. Choose a picture to open its actual
+  frame. Arrows select, Page Up and Page Down change pages and Esc goes back one level.
+- **Instant Replay** opens with `Ctrl+Shift+R` or **Playback → Instant Replay** on a directly opened
+  synchronized pair. Watch the preceding five seconds from the other camera at normal speed.
+  Near the beginning it uses the available interval. The other camera must cover the whole interval.
+  At the end or on Esc, the player returns to the original picture and restores play or pause.
+  Space pauses and resumes the replay. If the original file changes during replay, the player
+  reports a failed return and lets you stay on the other camera.
 - **Camera Mosaic** opens with `Ctrl+Shift+M` or **Playback → Camera Mosaic** on a directly opened file.
   It uses the same synchronized pair as Smart Director. Filenames such as `Scene first camera.mp4` and
   `Scene second camera.mp4` also work. Each column represents one time relative to the start of both files.
@@ -643,7 +654,7 @@ Play / Pause works during the review. Return or **Watch from Here** plays the or
 seconds of context. Esc restores the entry frame and transport. When a review ends, Play / Pause starts
 it again. The active review pauses when the window is hidden and waits for input before playing again.
 
-Use `show-highlights`, `living-contact-sheet`, `camera-mosaic`, `toggle-activity-map`, `previous-activity`,
+Use `show-highlights`, `living-contact-sheet`, `camera-mosaic`, `scene-atlas`, `instant-replay`, `toggle-activity-map`, `previous-activity`,
 `next-activity` and `switch-camera` to assign these actions in `input.conf`. **Keys and Gestures** shows
 the bindings in use.
 

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import FrameScrubCore
@@ -39,6 +40,51 @@ import Testing
             var cursor = ReadCursor()
             #expect(try shared.read(at: 4, count: 4, into: address, cached: true, cursor: &cursor) == 4)
         }
+    }
+
+    @Test func retinaFilmstripImagesServeStaticPreviewsWithoutReadingOrChangingPTS() throws {
+        let url = URL(fileURLWithPath: "/preview-test.mp4")
+        let token = GridPreviewCancellation()
+        let bytes = CancellingBytes(token: token)
+        let cache = try ReadCache(url: url, budgetBytes: 0, source: bytes)
+        let index = FrameIndex(pts: [100, 110, 150, 200], keyframePTS: [100], timeBase: 0.01)
+        let pool = PreviewImagePool(url: url, rotationClockwise: 90)
+        let context = try #require(CGContext(data: nil, width: 180, height: 320, bitsPerComponent: 8, bytesPerRow: 720,
+                                             space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try #require(context.makeImage())
+        func source(rotation: Int = 90, mediaURL: URL) -> GridPreviewSource {
+            GridPreviewSource(url: mediaURL, index: index, rotationClockwise: rotation, sampleAspect: 1,
+                              readCache: cache, policy: .local, imagePool: pool, frameCache: nil)
+        }
+        let primary = source(mediaURL: url)
+        let decoder = GridPreviewDecoder(source: primary, cancellation: token)
+        let cell = LivingGridLayout.Cell(range: 0.1..<1, target: 0.5, spanID: nil, canZoom: true)
+        let budget = 160 << 10
+        pool.set(image, pts: 120, widthPixels: 320) // Off-index PTS.
+        pool.set(image, pts: 200, widthPixels: 320) // End of the half-open cell.
+        #expect(primary.readyPoster(for: cell, maximumBytes: .max) == nil)
+        pool.set(image, pts: 110, widthPixels: 320)
+        #expect(primary.readyPoster(for: cell, maximumBytes: .max, requiresExactTarget: true) == nil)
+        let nearby = try decoder.samples(for: cell, width: 160, duration: 0, frequency: 6,
+                                         maximumBytes: budget, requiresExactTarget: false)
+        #expect(nearby.first?.pts == 110 && nearby.first?.seconds == 0.1)
+
+        pool.set(image, pts: 150, widthPixels: 320)
+        #expect(source(rotation: 0, mediaURL: url).readyPoster(for: cell, maximumBytes: .max) == nil)
+        #expect(source(mediaURL: url.appendingPathExtension("new")).readyPoster(for: cell, maximumBytes: .max) == nil)
+        #expect(primary.readyPoster(for: cell, maximumBytes: budget) == nil)
+        let exact = try decoder.samples(for: cell, width: 160, duration: 0, frequency: 6, maximumBytes: budget)
+        let hit = try #require(exact.first)
+        #expect(hit.pts == 150 && hit.seconds == 0.5)
+        #expect(hit.image.width == 90 && hit.image.height == 160 && hit.bytes <= budget)
+
+        var cursor = GridPreviewDecoder.MosaicCursor(owner: decoder, duration: 2, width: 176,
+                                                     single: true, remainingBytes: budget)
+        let covering = try #require(try cursor.sample(at: 0.49))
+        #expect(covering.pts == 110 && covering.bytes <= budget)
+        #expect(pool.image(pts: 110, widthPixels: 320) === image)
+        #expect(bytes.reads.value == 0)
     }
 
     @Test func sequentialPreviewKeepsExactInRangePresentationTimes() throws {

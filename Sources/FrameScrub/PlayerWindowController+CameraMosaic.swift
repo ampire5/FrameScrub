@@ -20,17 +20,10 @@ extension PlayerWindowController {
         let source = CameraMosaicSource(group: director.group, current: current, duration: core.durationSeconds,
             identity: visit.source, primary: primary, expectedVersion: director.knownVersion(of: other),
             open: { [core] cancellation in core.preparation(for: alternate, cancellation: cancellation) })
-        let view = mosaicOverlay ?? CameraMosaicView(frame: visibleArea.frame)
-        if mosaicOverlay == nil {
-            mosaicOverlay = view
-            view.translatesAutoresizingMaskIntoConstraints = false
-            insertReviewOverlay(view, in: host)
-            NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: visibleArea.leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: visibleArea.trailingAnchor),
-                view.topAnchor.constraint(equalTo: visibleArea.topAnchor),
-                view.bottomAnchor.constraint(equalTo: visibleArea.bottomAnchor)
-            ])
+        let view = reviews.mosaic ?? CameraMosaicView(frame: visibleArea.frame)
+        if reviews.mosaic == nil {
+            reviews.mosaic = view
+            mountBrowser(view, in: host)
         }
         view.onCancel = { [weak self] in self?.leaveHighlights() }
         view.onAlternateVersion = { [weak director] in director?.rememberMosaicVersion($0, camera: other) }
@@ -43,10 +36,7 @@ extension PlayerWindowController {
             }
         }
         view.open(source: source, at: visit.seconds, allowWork: allowsHighlightsPictures)
-        window?.makeFirstResponder(view)
-        showCursorAfterScrub()
-        stopViewingCursorHide()
-        updatePrecisionWheel()
+        focusBrowser(view)
     }
 
     /// Keep the original open until the *pictured* timestamp has been verified in the other file.
@@ -96,75 +86,5 @@ extension PlayerWindowController {
         view.onCancel = nil
         view.onAlternateVersion = nil
         cancelMosaicLanding()
-    }
-}
-
-extension PlayerWindowController {
-    func measureCameraMosaic(window: NSWindow) async {
-        guard let entry = core.sourceIdentity, let index = core.index else { exit(EXIT_FAILURE) }
-        let frame = index.frameNumber(forSeconds: 7.6)
-        core.seekReviewFrame(frame)
-        let settled = await HighlightsBench.wait { core.displayedFrame == frame }
-        HighlightsBench.require(settled, "initial mosaic frame")
-        focusVideo()
-        let start = HighlightsBench.now
-        pressHighlightsShortcut("M", keyCode: 46, in: window)
-        let paired = await HighlightsBench.wait(15) { cameraMosaic?.selectedSample != nil }
-        guard paired, let grid = cameraMosaic else {
-            HighlightsBench.require(false, cameraMosaic?.benchState ?? "no paired mosaic")
-            return
-        }
-        let first = HighlightsBench.now - start
-        let current = grid.selectedCamera
-        let other = 1 - current
-        let initialTime = grid.selectedTime
-        let ready = await HighlightsBench.wait(12) {
-            grid.readyTileCount >= 4 && (grid.motionTransitions > 0 || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-        }
-        HighlightsBench.require(ready, grid.benchState)
-        print(String(format: "mosaic first_ms=%.1f elapsed_ms=%.1f ", first * 1000, (HighlightsBench.now-start)*1000) + grid.benchState)
-        await HighlightsBench.screenshot("mosaic", window: window)
-        grid.select(camera: other)
-        HighlightsBench.require(grid.selectedTime == initialTime && grid.selectedSample != nil, "camera selection changed column")
-        grid.setComparing(true)
-        await HighlightsBench.screenshot("mosaic-compare", window: window)
-        grid.setComparing(false)
-        grid.move(by: 1)
-        grid.move(by: -1)
-        grid.move(by: 1)
-        let updated = await HighlightsBench.wait { grid.selectedSample != nil && grid.selectedTime > initialTime }
-        HighlightsBench.require(updated, grid.benchState)
-        window.setContentSize(NSSize(width: 520, height: 380))
-        window.contentView?.layoutSubtreeIfNeeded()
-        let narrow = await HighlightsBench.wait { grid.readyTileCount >= 6 }
-        HighlightsBench.require(narrow, grid.benchState)
-        await HighlightsBench.screenshot("mosaic-small", window: window)
-        grid.confirmSelected()
-        guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53) else { exit(EXIT_FAILURE) }
-        window.sendEvent(escape)
-        let canceled = await HighlightsBench.wait { highlightsLanding == nil && highlights == nil }
-        HighlightsBench.require(canceled && cameraMosaic == nil && core.sourceIdentity == entry &&
-                                core.position == frame && core.isPaused, "cancel restored wrong source or frame")
-        window.setContentSize(NSSize(width: 960, height: 640))
-        let cpu = StartupTrace.threadCPU()
-        openCameraMosaic()
-        window.contentView?.layoutSubtreeIfNeeded()
-        print(String(format: "mosaic return_cpu_ms=%.3f", StartupTrace.threadCPU() - cpu))
-        guard let second = cameraMosaic, second === grid else { exit(EXIT_FAILURE) }
-        second.select(camera: other)
-        let loaded = await HighlightsBench.wait(12) { second.selectedSample != nil }
-        guard loaded, let selected = second.selectedSample else {
-            HighlightsBench.require(false, second.benchState)
-            return
-        }
-        second.confirmSelected()
-        let landed = await HighlightsBench.wait(12) {
-            self.cameraMosaic == nil && self.highlightsLanding == nil && self.core.sourceIdentity != entry
-        }
-        HighlightsBench.require(landed && core.isPaused && lastFrame?.pts == selected.pts,
-                                "selection did not land on the pictured PTS: \(second.benchState)")
-        print("mosaic verified cancellation, short window and alternate PTS \(selected.pts)")
     }
 }

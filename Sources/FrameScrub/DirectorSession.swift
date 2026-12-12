@@ -68,7 +68,7 @@ import FrameScrubCore
     }
 
     func prepareBoundary(_ bounds: Range<Double>, requiredCoverageEnd: Double? = nil, player: PlayerCore) {
-        guard policy.mode == .automatic, bounds.upperBound - bounds.lowerBound >= 0.6,
+        guard !hasManualPreparation, policy.mode == .automatic, bounds.upperBound - bounds.lowerBound >= 0.6,
               player.allowsBackgroundPreview, let source = source(from: player),
               let current = group.index(of: source.url) else { return }
         let boundary = Boundary(bounds: bounds, source: source.identity)
@@ -77,6 +77,35 @@ import FrameScrubCore
         guard let request = policy.begin(camera: current == 0 ? 1 : 0, at: bounds.lowerBound, automatic: true) else { return }
         attemptedBoundary = boundary
         submit(request, source: source, bounds: bounds, requiredCoverageEnd: requiredCoverageEnd, player: player)
+    }
+
+    func prepareReturn(camera: Int, visit: HighlightsSession, player: PlayerCore,
+                       completion: @escaping ManualCompletion) {
+        cancelPending()
+        guard let version = versions[camera] else {
+            completion(.failure(DirectorMedia.Failure.changed))
+            return
+        }
+        let token = OpenCancellation()
+        let identity = visit.source, index = visit.entryIndex, picture = visit.picture
+        let open = player.preparation(for: URL(fileURLWithPath: identity.path), cancellation: token)
+        cancellation = token
+        manualCompletion = completion
+        Self.worker.submit(cancellation: token, automatic: false) { [weak self] in
+            let result = Result {
+                try DirectorMedia.restore(camera: camera, identity: identity, version: version,
+                                          index: index, picture: picture, cancellation: token, open: open)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, cancellation === token, !token.isCancelled, let complete = manualCompletion else {
+                    (try? result.get())?.prepared.discard()
+                    return
+                }
+                cancellation = nil
+                manualCompletion = nil
+                complete(result)
+            }
+        }
     }
 
     func takeBoundary(_ bounds: Range<Double>, source: MediaFileIdentity) -> Destination? {
@@ -102,6 +131,8 @@ import FrameScrubCore
         let url = group.cameras[request.camera].url
         let cancellation = OpenCancellation()
         let expectedVersion = versions[request.camera]
+        let departure = group.index(of: source.url)
+        let recordDeparture = (bounds != nil || requiredCoverageEnd != nil) && departure.flatMap { versions[$0] } == nil
         let shouldYield = player.previewShouldYield
         let open = player.preparation(for: url, cancellation: cancellation)
         self.cancellation = cancellation
@@ -110,7 +141,8 @@ import FrameScrubCore
             let result = Result {
                 try DirectorMedia.prepare(camera: request.camera, url: url, seconds: request.sourceTime, bounds: bounds,
                     requiredCoverageEnd: requiredCoverageEnd, expectedVersion: expectedVersion, current: source,
-                    automatic: request.automatic, cancellation: cancellation, shouldYield: shouldYield, open: open)
+                    automatic: request.automatic, cancellation: cancellation, shouldYield: shouldYield,
+                    recordDeparture: recordDeparture, open: open)
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, policy.accepts(request), !cancellation.isCancelled else {
@@ -118,7 +150,10 @@ import FrameScrubCore
                     return
                 }
                 self.cancellation = nil
-                if let destination = try? result.get() { versions[request.camera] = destination.version }
+                if let destination = try? result.get() {
+                    versions[request.camera] = destination.version
+                    if let departure, let version = destination.departureVersion { versions[departure] = version }
+                }
                 if request.automatic {
                     if let boundary = attemptedBoundary, let destination = try? result.get() {
                         ready = (request, boundary, destination)

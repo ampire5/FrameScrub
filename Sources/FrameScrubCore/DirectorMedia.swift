@@ -25,8 +25,33 @@ public enum DirectorMedia {
         public let prepared: PreparedOpen
         public let index: FrameIndex
         public let frame: DecodedFrame
+        public let departureVersion: String?
         public var seconds: Double { index.seconds(forPTS: frame.pts) }
         public var duration: Double { prepared.source.durationSeconds }
+    }
+
+    /// Reopen only the entry file. Its index may have come from a full scan,
+    /// and the temporary camera may have disappeared during the visit.
+    public static func restore(camera: Int, identity: MediaFileIdentity, version: String,
+                               index: FrameIndex, picture: DecodedFrame, cancellation: OpenCancellation,
+                               open: @Sendable () throws -> PreparedOpen) throws -> Destination {
+        guard !cancellation.isCancelled else { throw CancellationError() }
+        guard index.isExact, (0..<index.frameCount).contains(picture.number),
+              index.pts(forFrame: picture.number) == picture.pts else { throw Failure.pictureUnavailable }
+        guard identity.isCurrent else { throw Failure.changed }
+        guard !cancellation.isCancelled else { throw CancellationError() }
+        let prepared = try open()
+        var accepted = false
+        defer { if !accepted { prepared.discard() } }
+        guard !cancellation.isCancelled else { throw CancellationError() }
+        guard prepared.identity == identity, let cache = prepared.readCache,
+              prepared.source.timeBase == index.timeBase, prepared.source.startPTS == index.zeroPTS,
+              try VirtualCutMediaVersion.read(from: cache) == version else { throw Failure.changed }
+        guard !cancellation.isCancelled else { throw CancellationError() }
+        guard identity.isCurrent else { throw Failure.changed }
+        accepted = true
+        return Destination(cameraIndex: camera, identity: identity, version: version, prepared: prepared,
+                           index: index, frame: picture, departureVersion: nil)
     }
 
     public enum Failure: LocalizedError {
@@ -45,6 +70,7 @@ public enum DirectorMedia {
     public static func prepare(camera: Int, url: URL, seconds: Double, bounds: Range<Double>?,
                                requiredCoverageEnd: Double?, expectedVersion: String?, current: Source, automatic: Bool,
                                cancellation: OpenCancellation, shouldYield: @escaping @Sendable () -> Bool,
+                               recordDeparture: Bool = false,
                                open: @Sendable () throws -> PreparedOpen) throws -> Destination? {
         let obsolete: @Sendable () -> Bool = { cancellation.isCancelled || (automatic && shouldYield()) }
         guard !obsolete() else { throw CancellationError() }
@@ -82,13 +108,15 @@ public enum DirectorMedia {
             guard CameraDecisionPolicy.prefers(result.quality, over: existing.quality) else { return nil }
         }
         guard !obsolete() else { throw CancellationError() }
+        let departureVersion = recordDeparture ? try VirtualCutMediaVersion.read(from: current.cache) : nil
+        guard !obsolete() else { throw CancellationError() }
         guard identity.isCurrent else { throw Failure.changed }
         guard !obsolete() else { throw CancellationError() }
         guard current.identity.isCurrent else { throw Failure.changed }
         guard !obsolete() else { throw CancellationError() }
         keepPrepared = true
         return Destination(cameraIndex: camera, identity: identity, version: version, prepared: prepared,
-                           index: alternate.index, frame: result.frame)
+                           index: alternate.index, frame: result.frame, departureVersion: departureVersion)
     }
 
     /// The Mosaic preview and the final handoff must agree on media version and the PTS origin.

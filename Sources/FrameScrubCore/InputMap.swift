@@ -171,7 +171,7 @@ public enum Command: Equatable, Sendable {
     case goTo
     case holdSpeed
     case showKeys
-    case highlights, livingGrid, cameraMosaic, activityMap, nextActivity, previousActivity, switchCamera
+    case highlights, livingGrid, cameraMosaic, instantReplay, sceneAtlas, activityMap, nextActivity, previousActivity, switchCamera
     case quit
     /// `plugin-action <name>`: runs the plugin page's declared action `name` (see `PluginAction`).
     case pluginAction(String)
@@ -313,6 +313,8 @@ public enum Command: Equatable, Sendable {
         case .highlights: return "show-highlights"
         case .livingGrid: return "living-contact-sheet"
         case .cameraMosaic: return "camera-mosaic"
+        case .instantReplay: return "instant-replay"
+        case .sceneAtlas: return "scene-atlas"
         case .activityMap: return "toggle-activity-map"
         case .switchCamera: return "switch-camera"
         case .nextActivity: return "next-activity"
@@ -430,6 +432,8 @@ public enum Command: Equatable, Sendable {
         case ("show-highlights", nil): return .highlights
         case ("living-contact-sheet", nil): return .livingGrid
         case ("camera-mosaic", nil): return .cameraMosaic
+        case ("instant-replay", nil): return .instantReplay
+        case ("scene-atlas", nil): return .sceneAtlas
         case ("toggle-activity-map", nil): return .activityMap
         case ("switch-camera", nil): return .switchCamera
         case ("next-activity", nil): return .nextActivity
@@ -621,6 +625,8 @@ public struct InputMap: Equatable {
     Meta+g go-to
     Ctrl+Shift+g living-contact-sheet
     Ctrl+Shift+m camera-mosaic
+    Ctrl+Shift+r instant-replay
+    Ctrl+Shift+a scene-atlas
     Ctrl+Shift+h toggle-activity-map
     Ctrl+Shift+c switch-camera
     / hold-speed
@@ -713,6 +719,8 @@ public struct InputMap: Equatable {
     Meta+g go-to
     Ctrl+Shift+g living-contact-sheet
     Ctrl+Shift+m camera-mosaic
+    Ctrl+Shift+r instant-replay
+    Ctrl+Shift+a scene-atlas
     Ctrl+Shift+h toggle-activity-map
     Ctrl+Shift+c switch-camera
     Meta+1 set window-scale 0.5

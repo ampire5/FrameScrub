@@ -22,6 +22,7 @@ final class GridPreviewScheduler: @unchecked Sendable {
         let animated: Bool
         let detail: Bool
         let hasPoster: Bool
+        var requiresExactTarget = false
     }
 
     enum Update: Sendable {
@@ -42,33 +43,37 @@ final class GridPreviewScheduler: @unchecked Sendable {
         let source: GridPreviewSource
         let jobs: [Job]
         let ticket: GridPreviewGeneration.Ticket
+        let onPoster: (@Sendable (Int, GridPreviewSample) -> Void)?
         let deliver: @MainActor @Sendable (GridPreviewGeneration.Ticket, Update) -> Void
     }
 
     private let lock = NSLock()
     private var pending: Batch?
     private var active: GridPreviewGeneration.Ticket?
-    private var worker: LatestOnlyWorker<UUID>!
+    private let owner = UUID()
 
     var status: String {
         lock.withLock { "active=\(active != nil) pending=\(pending?.jobs.count ?? 0)" }
     }
 
-    init() {
-        worker = LatestOnlyWorker(label: "framescrub.highlights.grid", qos: .utility) { [weak self] id in
-            self?.run(id: id)
-        }
-    }
+    deinit { cancel() }
 
+    /// Atlas submits static jobs (animated: false, hasPoster: false, requiresExactTarget: true). Its optional
+    /// onPoster runs once per successful job on the utility worker, before delivery.
+    /// Keep signatures generation-local and publish via the ticket-checked update.
     func submit(source: GridPreviewSource, jobs: [Job], ticket: GridPreviewGeneration.Ticket,
+                onPoster: (@Sendable (Int, GridPreviewSample) -> Void)? = nil,
                 deliver: @escaping @MainActor @Sendable (GridPreviewGeneration.Ticket, Update) -> Void) {
         let id = UUID()
         lock.withLock {
             active?.cancellation.cancel()
             pending?.ticket.cancellation.cancel()
-            pending = Batch(id: id, source: source, jobs: jobs, ticket: ticket, deliver: deliver)
+            pending = Batch(id: id, source: source, jobs: jobs, ticket: ticket, onPoster: onPoster, deliver: deliver)
+            PreviewWorkQueue.shared.submit(owner: owner, cache: source.readCache, policy: source.policy,
+                                           priority: .visible) { [weak self] _ in
+                self?.run(id: id)
+            }
         }
-        worker.submit(id)
     }
 
     func cancel() {
@@ -76,6 +81,7 @@ final class GridPreviewScheduler: @unchecked Sendable {
             active?.cancellation.cancel()
             pending?.ticket.cancellation.cancel()
             pending = nil
+            PreviewWorkQueue.shared.cancel(owner: owner)
         }
     }
 
@@ -110,12 +116,16 @@ final class GridPreviewScheduler: @unchecked Sendable {
                                         duration: job.animated ? Self.loopSeconds : 0,
                                         frequency: job.detail ? 12 : 6,
                                         maximumBytes: job.detail ? Self.detailBytes : job.animated ? Self.sequenceBytes : Self.posterBytes,
+                                        requiresExactTarget: job.requiresExactTarget,
                                         onPoster: { sample in
-                                            if !job.hasPoster { send(.pictures(slot: job.slot, [sample], isDetail: job.detail)) }
+                                            if batch.onPoster == nil, !job.hasPoster { send(.pictures(slot: job.slot, [sample], isDetail: job.detail)) }
                                         })
                 }
-                if !images.isEmpty { send(.pictures(slot: job.slot, images, isDetail: job.detail)) }
-                else if !job.hasPoster {
+                if let poster = images.first {
+                    guard !batch.ticket.cancellation.isCancelled else { return }
+                    if let onPoster = batch.onPoster { onPoster(job.slot, poster) }
+                    else { send(.pictures(slot: job.slot, images, isDetail: job.detail)) }
+                } else if !job.hasPoster {
                     failed = true
                     if diagnostic == nil { diagnostic = "no picture for cell \(job.slot) at \(job.cell.target)" }
                 }

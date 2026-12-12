@@ -95,6 +95,8 @@ public enum KeyHelp {
         case .highlights: return (.navigation, 100_010, "Open Highlights")
         case .livingGrid: return (.navigation, 100_011, "Living Contact Sheet")
         case .cameraMosaic: return (.navigation, 100_016, "Camera Mosaic")
+        case .instantReplay: return (.navigation, 100_017, "Instant Replay")
+        case .sceneAtlas: return (.navigation, 100_018, "Scene Atlas")
         case .activityMap: return (.navigation, 100_012, "Show or hide Activity Map")
         case .previousActivity: return (.navigation, 100_013, "Previous Activity Peak")
         case .nextActivity: return (.navigation, 100_014, "Next Activity Peak")

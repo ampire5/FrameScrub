@@ -1,19 +1,15 @@
 import AppKit
 import FrameScrubCore
-import Synchronization
 
 /// A per-window utility slot stays bounded even if an old mounted-file read is still unwinding.
 @MainActor
 final class ActivityAnalysis {
-    private final class Token: Sendable {
-        private let invalid = Mutex(false)
-        var isCancelled: Bool { invalid.withLock { $0 } }
-        func cancel() { invalid.withLock { $0 = true } }
-    }
+    private typealias Token = CancellationFlag
 
     private struct Source: Sendable {
         let url: URL
         let cache: ReadCache
+        let policy: NetworkPolicy
         let identity: MediaFileIdentity?
         let duration: Double
         let shouldYield: @Sendable () -> Bool
@@ -24,11 +20,6 @@ final class ActivityAnalysis {
         let range: Range<Double>
         let previous: [ActivitySample]
         let token: Token
-    }
-
-    private enum Job: Sendable {
-        case restore(Source, Token)
-        case measure(Request)
     }
 
     private static let windowLength = ActivityMapCache.windowLength
@@ -60,33 +51,40 @@ final class ActivityAnalysis {
         }
     }
 
-    private lazy var worker = LatestOnlyWorker<Job>(label: "framescrub.highlights.activity", qos: .utility) {
-        [weak self, cache = ActivityMapCache(catalog: CommandLine.arguments.contains("--bench-highlights") ? MediaCatalog(url: nil) : .shared)] job in
-        let request: Request
-        switch job {
-        case let .restore(source, token):
-            guard !token.isCancelled, let identity = source.identity else { return }
-            let snapshot = cache.load(for: identity, duration: source.duration) { token.isCancelled }
-            DispatchQueue.main.async { [weak self] in self?.restored(snapshot, token: token) }
-            return
-        case let .measure(measurement):
-            request = measurement
-        }
-        guard !request.token.isCancelled else { return }
-        let interruption = Token()
-        let shouldCancel: @Sendable () -> Bool = {
-            if request.token.isCancelled || request.source.shouldYield() { interruption.cancel() }
-            return interruption.isCancelled
-        }
-        let result = try? ActivityMediaAnalysis.collect(in: request.range, url: request.source.url,
-                                                        sharedCache: request.source.cache, isCancelled: shouldCancel)
-        if let result, let identity = request.source.identity, !shouldCancel() {
-            cache.store(result.samples, in: request.range, for: identity, duration: request.source.duration)
-        }
-        let updated = result.map { ActivityMap(duration: request.source.duration, samples: request.previous + $0.samples) }
-        let yielded = shouldCancel()
-        DispatchQueue.main.async { [weak self] in
-            self?.finished(request, result: result, updated: updated, yielded: yielded)
+    private let owner = UUID()
+    private lazy var cache = ActivityMapCache(catalog: CommandLine.arguments.contains("--bench-highlights")
+                                                ? MediaCatalog(url: nil) : .shared)
+    // Catalog reads do not touch media. Show saved ranges even while a cold
+    // network preview occupies the shared decode slot.
+    private lazy var restoreWorker = LatestOnlyWorker<(Source, Token)>(
+        label: "framescrub.highlights.restore", qos: .utility
+    ) { [weak self, cache] job in
+        let (source, token) = job
+        guard !token.isCancelled, let identity = source.identity else { return }
+        let snapshot = cache.load(for: identity, duration: source.duration) { token.isCancelled }
+        DispatchQueue.main.async { [weak self] in self?.restored(snapshot, token: token) }
+    }
+
+    isolated deinit { stop() }
+
+    private func measure(_ request: Request) {
+        PreviewWorkQueue.shared.submit(owner: owner, cache: request.source.cache,
+                                       policy: request.source.policy, priority: .analysis) { [weak self, cache] interruption in
+            guard !request.token.isCancelled else { return }
+            let shouldCancel: @Sendable () -> Bool = {
+                if request.token.isCancelled || request.source.shouldYield() { interruption.cancel() }
+                return interruption.isCancelled
+            }
+            let result = try? ActivityMediaAnalysis.collect(in: request.range, url: request.source.url,
+                                                            sharedCache: request.source.cache, isCancelled: shouldCancel)
+            if let result, let identity = request.source.identity, !shouldCancel() {
+                cache.store(result.samples, in: request.range, for: identity, duration: request.source.duration)
+            }
+            let updated = result.map { ActivityMap(duration: request.source.duration, samples: request.previous + $0.samples) }
+            let yielded = shouldCancel()
+            DispatchQueue.main.async { [weak self] in
+                self?.finished(request, result: result, updated: updated, yielded: yielded)
+            }
         }
     }
 
@@ -96,15 +94,15 @@ final class ActivityAnalysis {
     var onFailure: (() -> Void)?
 
     func configure(url: URL, cache: ReadCache, duration: Double, identity: MediaFileIdentity? = nil,
-                   shouldYield: @escaping @Sendable () -> Bool) {
+                   policy: NetworkPolicy = .local, shouldYield: @escaping @Sendable () -> Bool) {
         stop()
-        let source = Source(url: url, cache: cache, identity: identity, duration: duration, shouldYield: shouldYield)
+        let source = Source(url: url, cache: cache, policy: policy, identity: identity, duration: duration, shouldYield: shouldYield)
         self.source = source
         map = ActivityMap(duration: duration, samples: [])
         if identity != nil {
             let token = Token()
             restoring = token
-            worker.submit(.restore(source, token))
+            restoreWorker.submit((source, token))
         }
     }
 
@@ -175,7 +173,7 @@ final class ActivityAnalysis {
             autoStart = nil
             let token = Token()
             active = token
-            worker.submit(.measure(Request(source: source, range: range, previous: map.samples, token: token)))
+            measure(Request(source: source, range: range, previous: map.samples, token: token))
         } else if automaticallyExpands, autoStart == nil {
             // One opportunity per sampling interval. Never poll for visibility
             // or readiness: the window already wakes the worker for both.
@@ -201,8 +199,7 @@ final class ActivityAnalysis {
         autoStart = nil
         if let autoWindow {
             if pending.first == autoWindow {
-                active?.cancel()
-                active = nil
+                cancelMeasurement()
             }
             pending.removeAll { $0 == autoWindow }
             self.autoWindow = nil
@@ -211,6 +208,11 @@ final class ActivityAnalysis {
 
     func suspend() {
         cancelAutoWindow()
+        cancelMeasurement()
+    }
+
+    private func cancelMeasurement() {
+        PreviewWorkQueue.shared.cancel(owner: owner)
         active?.cancel()
         active = nil
     }

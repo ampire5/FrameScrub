@@ -41,10 +41,13 @@ struct CameraMosaicSource: Sendable {
 
         func run() {
             guard !cancelPreview.isCancelled else { return }
+            let primary = source.primary.trackingInterruptions(CancellationFlag())
             do {
+                guard !primary.foregroundIsBusy else { throw CancellationError() }
                 let prepared = try open()
                 defer { prepared.discard() }
-                let media = try CameraMosaicMedia(primary: source.primary, identity: source.identity,
+                guard !primary.foregroundIsBusy else { throw CancellationError() }
+                let media = try CameraMosaicMedia(primary: primary, identity: source.identity,
                     duration: source.duration, current: source.current, alternate: prepared,
                     expectedVersion: expectedVersion, cancellation: cancelPreview)
                 send(.alternateVersion(media.version))
@@ -64,12 +67,12 @@ struct CameraMosaicSource: Sendable {
             } catch is CancellationError {
                 send(.deferred)
             } catch {
-                send(.finished(error.localizedDescription))
+                send(primary.foregroundIsBusy ? .deferred : .finished(error.localizedDescription))
             }
         }
     }
 
-    private let worker = LatestOnlyWorker<Batch>(label: "framescrub.mosaic", qos: .utility) { $0.run() }
+    private let owner = UUID()
     private var active: (OpenCancellation, GridPreviewCancellation)?
 
     isolated deinit { cancel() }
@@ -89,15 +92,19 @@ struct CameraMosaicSource: Sendable {
         let opening = OpenCancellation()
         let preview = GridPreviewCancellation()
         active = (opening, preview)
-        worker.submit(Batch(source: source, times: times, focus: focus, animate: animate,
-                            readyColumns: readyColumns, expectedVersion: expectedVersion ?? source.expectedVersion,
-                            cancelPreview: preview,
-                            open: source.open(opening), deliver: deliver))
+        let batch = Batch(source: source, times: times, focus: focus, animate: animate,
+                          readyColumns: readyColumns, expectedVersion: expectedVersion ?? source.expectedVersion,
+                          cancelPreview: preview, open: source.open(opening), deliver: deliver)
+        PreviewWorkQueue.shared.submit(owner: owner, cache: source.primary.readCache,
+                                       policy: source.primary.policy, priority: .visible) { _ in
+            batch.run()
+        }
     }
 
     func cancel() {
         active?.1.cancel()
         active?.0.cancel()
         active = nil
+        PreviewWorkQueue.shared.cancel(owner: owner)
     }
 }
