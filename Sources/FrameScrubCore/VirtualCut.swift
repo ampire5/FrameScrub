@@ -222,8 +222,11 @@ public struct VirtualCutTimeline: Equatable, Sendable {
         return Anchor(rangeID: rangeID, sourceTime: range.start)
     }
 
-    public func resume(at anchor: Anchor, fallback: Double = 0) -> Double {
-        guard let index = authoredIndex[anchor.rangeID], anchor.sourceTime.isFinite else {
+    /// An editor can reuse a row ID for a different source. Its former source
+    /// timestamp is only meaningful if the complete fingerprint still matches.
+    public func resume(at anchor: Anchor, source: VirtualCutSource? = nil, fallback: Double = 0) -> Double {
+        guard let index = authoredIndex[anchor.rangeID], anchor.sourceTime.isFinite,
+              source == nil || ranges[index].source == source else {
             return fallback.isFinite ? min(max(0, fallback), duration) : 0
         }
         let range = ranges[index]

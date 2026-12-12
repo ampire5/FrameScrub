@@ -18,6 +18,7 @@ extension PlayerWindowController {
                 WindowLifecycleBench.fail("window never became visible on a display")
             }
             switch bench.mode {
+            case .localCut: await benchLocalCut(bench.urls)
             case .home: await benchHomeReturn(bench)
             case .picture:
                 var firstPicture: Double?
@@ -786,7 +787,61 @@ extension PlayerWindowController {
         return Int((size.height * min(1, thumbnails.maxSide / max(size.width, size.height))).rounded())
     }
 
+    /// Exercise actual source opens without requiring an external catalog or credentials.
+    private func benchLocalCut(_ urls: [URL]) async {
+        guard urls.count >= 2, urls[0] != urls[1] else {
+            WindowLifecycleBench.fail("local-cut requires two distinct fixture paths")
+        }
+        let ranges = try? await Task.detached(priority: .utility) {
+            try urls.prefix(2).enumerated().map { id, url in
+                let cache = try ReadCache(url: url, budgetBytes: 0)
+                let version = try VirtualCutMediaVersion.read(from: cache)
+                let source = VirtualCutSource(kind: .file, locator: url.path, version: version)
+                return VirtualCutRange(id: String(id), source: source, start: 1, end: 5)
+            }
+        }.value
+        guard let ranges else { WindowLifecycleBench.fail("could not fingerprint cut fixtures") }
+        let cut = VirtualCut(id: "local", title: "Local cut", revision: "1", ranges: ranges)
+        guard let timeline = cut.timeline else { WindowLifecycleBench.fail("invalid local timeline") }
+        windowBench.isVirtualCutBench = true
+        startVirtualCut(cut, timeline: timeline, key: "local", catalog: ("local", "local"))
+        guard let session = virtualCut, await benchWait({
+            session.playback.activeSpan == 0 && core.url == urls[0] && core.displayedFrame != nil
+        }) else { WindowLifecycleBench.fail("first cut source did not open") }
+        runInput(.cyclePause, from: .menu)
+        guard !session.playback.wantsPlayback else { WindowLifecycleBench.fail("cut did not pause") }
+        let before = windowBench.cutBenchOpenStarts
+        for i in 0..<20 { seekVirtualCut(to: 4.5 + Double(i) / 20, continuous: true) }
+        flushVirtualScrubOpen()
+        guard await benchWait({
+            session.playback.activeSpan == 1 && session.playback.pending == nil && core.url == urls[1]
+                && core.displayedFrame == core.position && core.position == core.index?.frameNumber(forSeconds: 2.45)
+        }), windowBench.cutBenchOpenStarts == before + 1 else {
+            WindowLifecycleBench.fail("cross-source scrub did not coalesce or land on the final target")
+        }
+        seekVirtualCut(to: 1, continuous: true)
+        await benchOpenPicture(urls[0])
+        try? await Task.sleep(for: .milliseconds(100))
+        guard virtualCut == nil, session.deferredScrub == nil, session.warm == nil,
+              session.openingSource == nil, core.url == urls[0], windowBench.cutBenchOpenStarts == before + 1 else {
+            WindowLifecycleBench.fail("obsolete virtual work survived a plain file open")
+        }
+        print("local-cut: pause, 20 seeks, one source open, exact landing and pending scrub cancellation passed")
+    }
+
     private func benchOpenRequests(_ bench: WindowLifecycleBench) async {
+        // A path is not a request ID. A late handoff for an identical URL
+        // must leave the replacement live, and a completed reader stays usable.
+        var ended = 0
+        let lifecycle = FileOpenCoordinator(showProgress: { _ in
+            WindowLifecycleBench.fail("a synchronous handoff showed progress")
+        }, didEnd: { _ in ended += 1 })
+        let first = lifecycle.begin(bench.urls[0])
+        let second = lifecycle.begin(bench.urls[0])
+        guard first.isCancelled, !lifecycle.finish(first), lifecycle.cancellation === second,
+              lifecycle.finish(second), lifecycle.url == nil, !second.isCancelled, ended == 2 else {
+            WindowLifecycleBench.fail("same-file supersession broke reader ownership")
+        }
         var results: [URL: [String]] = [:]
         var latestAt: Double?
         func request(_ url: URL) {
@@ -824,7 +879,7 @@ extension PlayerWindowController {
         print(String(format: "open mode=%@ active=%d started=%d metadata_reads=%d cancelled_metadata=%d J=%@ J_ms=%.1f J_before_release=%@ completions=%d superseded=%d exactly_once=%@",
             bench.mode.rawValue, work.peakActive, work.started.count, work.metadataReads, work.cancelledMetadata, latest.joined(separator: ","),
             ((latestAt ?? latestStart) - latestStart) * 1000, String(latestBeforeRelease), results.count, superseded, String(exactlyOnce)))
-        guard exactlyOnce, aCompletedBeforeRelease, superseded == (bench.mode == .close ? 10 : 9),
+        guard openingURL == nil, exactlyOnce, aCompletedBeforeRelease, superseded == (bench.mode == .close ? 10 : 9),
               latest == (bench.mode == .close ? ["superseded"] : ["opened"])
         else { WindowLifecycleBench.fail("unexpected open completion") }
         guard work.peakActive <= bench.openLimit, work.cancelledMetadata == 0 else {

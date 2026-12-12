@@ -1,8 +1,8 @@
 import Foundation
 import FrameScrubCore
 
-/// Owns the blocking preparations for a window's ordinary opens. The controller owns cancellation
-/// and decides whether to apply each answer on the main actor.
+/// Owns blocking preparation slots. FileOpenCoordinator owns cancellation
+/// and admits only the current answer to the window on the main actor.
 @MainActor final class FileOpenPreparation {
     typealias Answer = (result: Result<PreparedOpen, Error>, facts: URL?)
 

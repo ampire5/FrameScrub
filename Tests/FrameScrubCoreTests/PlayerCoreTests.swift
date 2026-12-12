@@ -30,7 +30,7 @@ final class HapticLog {
 
 @Suite(.serialized) @MainActor struct PlayerCoreTests {
     private func makePlayer(now: @escaping () -> Double = CACurrentMediaTime,
-                            configure: (inout Config) -> Void = { _ in },
+                            cacheCompression: Bool = true, configure: (inout Config) -> Void = { _ in },
                             resumeStore: ResumeStore? = nil, fixture: String = Fixtures.h264,
                             beforeOpen: (PlayerCore) -> Void = { _ in }) throws -> (PlayerCore, RecordingDelegate, URL) {
         let root = makeTemporaryDirectory()
@@ -38,7 +38,7 @@ final class HapticLog {
         config.cacheSizeMiB = 400
         config.frameDirectory = root.path + "/%{video-name}"
         configure(&config)
-        let player = PlayerCore(config: config, enableAudio: false,
+        let player = PlayerCore(config: config, enableAudio: false, cacheCompression: cacheCompression,
                                 fallbackRoot: root.appendingPathComponent("fallback"), now: now,
                                 resumeStore: resumeStore)
         let delegate = RecordingDelegate()
@@ -1018,7 +1018,10 @@ final class HapticLog {
 
     @Test func countsFramesBypassedByPlaybackWithoutCountingSeeks() async throws {
         var now = 1000.0
-        let (player, _, _) = try makePlayer(now: { now }, configure: { $0.hwdec = .no })
+        // A simulated tick must find all three pictures ready simultaneously.
+        // Tier migration may pack 12 and 14 while the paused focus is still at 0.
+        // PackedFrameCacheTests exercise that migration separately.
+        let (player, _, _) = try makePlayer(now: { now }, cacheCompression: false, configure: { $0.hwdec = .no })
         defer { player.close() }
         try #require(await ready(player))
         let index = try #require(player.index)

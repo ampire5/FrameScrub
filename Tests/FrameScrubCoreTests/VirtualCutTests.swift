@@ -68,6 +68,15 @@ import Testing
         #expect(timeline.resume(at: .init(rangeID: "removed", sourceTime: 16), fallback: 7) == 7)
     }
 
+    @Test func editorReturnRequiresTheOriginalSourceVersionForAnAuthoredRow() throws {
+        let changed = VirtualCutSource(kind: a.kind, locator: a.locator, version: "replacement")
+        let timeline = try #require(VirtualCutTimeline(ranges: [range("same-row", changed, 10, 20)]))
+        let anchor = VirtualCutTimeline.Anchor(rangeID: "same-row", sourceTime: 13)
+        #expect(timeline.resume(at: anchor, source: changed, fallback: 7) == 3)
+        #expect(timeline.resume(at: anchor, source: a, fallback: 7) == 7)
+        #expect(timeline.resume(at: anchor, source: b, fallback: 22) == 10)
+    }
+
     @Test func sourceEdgeSnapsToVFRFramesWithoutCrossingItsOwnOppositeEdge() throws {
         let index = FrameIndex(pts: [0, 2, 5, 9], keyframePTS: [0], timeBase: 0.1)
         let edges = try #require(VirtualCutFragmentEdges(rangeID: "chosen", start: 0.2, end: 0.9))

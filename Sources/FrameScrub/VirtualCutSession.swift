@@ -24,12 +24,12 @@ import FrameScrubCore
     let key: String
     let cut: VirtualCut
     var playback: VirtualCutPlayback
-    var openingSource: VirtualCutSource?
-    var openTicket: UUID?
+    private(set) var openingSource: VirtualCutSource?
+    private var openTicket: UUID?
     var loadedSource: VirtualCutSource?
     var direction = 1
-    var scrubOpen: DispatchWorkItem?
-    var deferredScrub: VirtualCutPlayback.Request?
+    private var scrubOpen: DispatchWorkItem?
+    private(set) var deferredScrub: VirtualCutPlayback.Request?
     var warm: Warm?
     var warmedForSpan: Int?
     var filmSamples: [Double: [Double]] = [:]
@@ -37,6 +37,64 @@ import FrameScrubCore
     var awaitingPicture: VirtualCutPlayback.Request?
     var retryPictureAfterIndex: VirtualCutPlayback.Request?
     private var indexes: [(source: VirtualCutSource, index: FrameIndex)] = []
+
+    /// Home pauses the debounce but keeps its destination for the return gesture.
+    func suspend() {
+        playback.wantsPlayback = false
+        waitingForFirstPicture = false
+        scrubOpen?.cancel()
+        scrubOpen = nil
+        stopWarming()
+    }
+
+    /// The editor may retain this session. Old opens must stay invalid even if
+    /// that same instance later becomes active again.
+    func stop() {
+        resetMove()
+        cancelOpen()
+        stopWarming()
+    }
+
+    func resetMove() {
+        scrubOpen?.cancel()
+        scrubOpen = nil
+        deferredScrub = nil
+        awaitingPicture = nil
+        retryPictureAfterIndex = nil
+    }
+
+    func deferScrub(_ request: VirtualCutPlayback.Request, flush: @escaping @MainActor () -> Void) {
+        resetMove()
+        deferredScrub = request
+        let work = DispatchWorkItem { [weak self] in
+            guard self?.deferredScrub == request else { return }
+            flush()
+        }
+        scrubOpen = work
+        // A 12 ms cross-join burst opened once per pulse on the 4K SMB bench.
+        // Allow two 60 Hz frame periods. Pointer-up flushes immediately.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(33), execute: work)
+    }
+
+    func beginOpen(_ source: VirtualCutSource) -> UUID {
+        let ticket = UUID()
+        openingSource = source
+        openTicket = ticket
+        return ticket
+    }
+
+    func target(for ticket: UUID) -> VirtualCutPlayback.Request? {
+        guard openTicket == ticket, let target = playback.pending,
+              playback.timeline.spans[target.location.spanIndex].source == openingSource else { return nil }
+        return target
+    }
+
+    @discardableResult func cancelOpen() -> Bool {
+        guard openingSource != nil else { return false }
+        openingSource = nil
+        openTicket = nil
+        return true
+    }
 
     func rememberIndex(_ index: FrameIndex, for source: VirtualCutSource) {
         guard index.isExact else { return }

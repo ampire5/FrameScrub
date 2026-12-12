@@ -524,7 +524,11 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   image and cut requests. File View uses its ordinary collection cards and cancels image work when leaving.
   Registration is scoped to the live configured page. The host checks limits, origins, source open policy and
   file fingerprints before playback. `VirtualCutTimeline` resolves overlaps while retaining authored IDs for
-  resume. `VirtualCutPlayback` owns pending seek generations and cross-source transitions; the window
+  resume. `VirtualCutLifecycle` owns the window's current cut, catalog request, bounded resume anchors and
+  original-file edit context. A revised cut reuses a saved source time only when both row ID and source
+  fingerprint match. `VirtualCutSession` owns the source-open ticket, deferred scrub and warm reader.
+  A replacement or shutdown invalidates the ticket and cancels pending work. Home keeps the pending
+  gesture target while suspending its timer. `VirtualCutPlayback` owns seek generations and transitions. The window
   routes the virtual timeline to its existing `PlayerCore`. Core holds the active file's frame and audio
   bounds, and suppresses source resume writes. One upcoming source may be prepared on a utility queue
   when foreground reads are ready. Closing or changing target cancels obsolete preparation. The provider
@@ -569,6 +573,12 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
 ## Concurrency and cancellation
 
 ### Window responsibilities
+
+`WindowKeyRouter` owns the local event monitor and routes help, playback-control focus and key releases.
+`PlayerKeyRouting` in Core decides repeat handling, delayed plugin key responses and mutually exclusive
+keyboard and TourBox speed holds. The window handles modal precedence, command execution and feedback.
+Closing removes the monitor and ends any active hold. See `PlayerKeyRoutingTests`, `--bench-key-help`
+and [integrated lifecycle checks](bench/2026-12-13-window-routing.md).
 
 `SceneNavigation` in Core owns a lazy `SceneSearch` per open file. It coalesces same-direction
 presses, delays progress feedback and applies `SceneJumpPolicy` if playback passes a result.
@@ -666,11 +676,15 @@ implementation rather than assuming all Core methods are safe on arbitrary threa
 selection, cancels superseded jobs, and suppresses their completion. Open/close must cancel obsolete media work.
 Do not add parallel probes or per-frame filesystem operations to the controller.
 
-`FileOpenPreparation` owns ordinary file preparation per player window. Two dispatch workers allow a new open past
+`FileOpenCoordinator` owns the active request, cancellation token, generation, delayed progress and
+metadata warmup. A successful handoff detaches the token without cancelling the adopted reader.
+A repeated URL still creates a new token. Web resolution shares the generation. The window owns
+destination selection, user feedback and applying prepared media to the player.
+`FileOpenPreparation` runs the blocking part per window. Two dispatch workers allow a new open past
 one stuck filesystem call. One replaceable request waits for a slot. A displaced request completes once on the main
 actor even while its worker is still blocked. The worker retains its slot until it returns and discards any stale
-result. Cancellation stops further metadata warmup after a blocked call returns. The controller still checks the
-generation before applying the answer. A prepared virtual fragment goes directly to playback. Web stream selection
+result. Cancellation stops further metadata warmup after a blocked call returns. The coordinator checks the
+request token before delivery. A prepared virtual fragment goes directly to playback. Web stream selection
 and preparation keep the current playback until a replacement is ready.
 
 Closing the sole player window requests termination through the run loop. Do not enter AppKit's async termination
