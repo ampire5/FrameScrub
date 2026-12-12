@@ -26,7 +26,11 @@ echo "$weights_sha  $work/weights/rvm_mobilenetv3.pth" | shasum -a 256 -c - >/de
     || { echo "error: the weights' checksum does not match" >&2; exit 1; }
 cp "$here/export.py" "$work/"
 uv venv -q -p 3.12 "$work/.venv"
-uv pip install -q -p "$work/.venv/bin/python" torch==2.7.0 torchvision==0.22.0 coremltools==8.3 numpy
+# TorchVision 0.29.2 distributes its macOS wheel through the PyTorch CPU index.
+torchvision_wheel=https://download-r2.pytorch.org/whl/cpu/torchvision-0.29.2-py3-none-macosx_14_0_arm64.whl
+torchvision_sha=d412494ff011f24c884a3cffd33eba1cb45a0299d4e26c1e175113f9d3b3ebc7
+uv pip install -q -p "$work/.venv/bin/python" torch==2.15.0 \
+    "torchvision @ $torchvision_wheel#sha256=$torchvision_sha" coremltools==9.0 numpy
 
 mkdir -p "$dest"
 # Playback (landscape, portrait) and the still frame on pause (finer), MobileNetV3: measured on M4 Max 3.5 / 7 ms a frame

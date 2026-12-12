@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Pin the development branch by commit so the prebuilt archive still identifies an exact build.
-ffmpeg_revision=05c674c9132eb13e65e3fb6e9b4cf1cad1219fd5
+ffmpeg_revision=5846b863c809e37b3493732008e1917b3678c792
 ffmpeg_version=master-${ffmpeg_revision:0:12}
 # renovate: datasource=github-tags depName=videolan/dav1d
 dav1d_version=1.5.5
