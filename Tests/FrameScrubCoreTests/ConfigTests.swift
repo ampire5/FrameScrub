@@ -93,6 +93,39 @@ import Testing
         #expect(Config.keys.contains("stash-stream"))
     }
 
+    @Test func cutEditorIsIndependentOfPluginLoading() {
+        #expect(Config().cutEditor)
+        let (config, warnings) = Config.parse("cut-editor=no\nplugin-startup=on-demand")
+        #expect(warnings.isEmpty)
+        #expect(!config.cutEditor)
+        #expect(config.text(forKey: "cut-editor") == "no")
+        #expect(config.pluginStartup == .onDemand)
+        #expect(Config.parse("cut-editor=yes\nplugin-startup=disabled").0.cutEditor)
+        #expect(Config.parse("cut-editor=invalid").1.count == 1)
+    }
+
+    @Test func pluginStartupPreservesConfiguredTabs() throws {
+        let url = makeTemporaryDirectory().appendingPathComponent("framescrub.conf")
+        let original = """
+        plugin=Notes | https://example.com/notes
+        plugin=Stats | https://example.com/stats
+        slot-left=plugin:Notes + plugin:Stats, overlay, glass, mouse-leaves, 560, hidden, at-once
+        """
+        try original.write(to: url, atomically: true, encoding: .utf8)
+        let (initial, warnings) = Config.parse(original)
+        #expect(warnings.isEmpty)
+        #expect(initial.pluginStartup == .background)
+        #expect(Config.parse("plugin-startup=invalid").1.count == 1)
+        for mode in [PluginStartup.disabled, .onDemand, .background] {
+            var updated = initial
+            updated.pluginStartup = mode
+            try updated.write(keys: ["plugin-startup"], to: url)
+            let (read, errors) = Config.parse(try String(contentsOf: url, encoding: .utf8))
+            #expect(errors.isEmpty)
+            #expect(read == updated)
+        }
+    }
+
     @Test func parsesPluginKeys() {
         let (c, warnings) = Config.parse("""
         plugin-open-allowed=http://host:8000,file://

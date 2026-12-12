@@ -804,12 +804,28 @@ extension PlayerWindowController {
         let cut = VirtualCut(id: "local", title: "Local cut", revision: "1", ranges: ranges)
         guard let timeline = cut.timeline else { WindowLifecycleBench.fail("invalid local timeline") }
         windowBench.isVirtualCutBench = true
-        startVirtualCut(cut, timeline: timeline, key: "local", catalog: ("local", "local"))
+        let endpoint = URL(string: "https://fixture.invalid/catalog")!
+        let origin = PluginOrigin(url: endpoint)!
+        let catalog = PluginCatalogSource(descriptor: PluginCutCatalog(id: "local", title: "Local", endpoint: endpoint)!,
+                                          origin: origin, page: 42)
+        var config = globalConfig
+        config.cutEditor = false
+        config.pluginStartup = .onDemand
+        config.plugins = [PluginEntry(name: "Fixture", url: endpoint)]
+        config.pluginOpenAllowed = origin.description
+        applyConfig(config)
+        restoreBenchCatalog(catalog)
+        let request = PluginRequest(page: 42, message: .openOriginalFragment(rangeID: "0"))
+        startVirtualCut(cut, timeline: timeline, key: "local", catalog: (catalog.locationID, "local"))
         guard let session = virtualCut, await benchWait({
             session.playback.activeSpan == 0 && core.url == urls[0] && core.displayedFrame != nil
         }) else { WindowLifecycleBench.fail("first cut source did not open") }
         runInput(.cyclePause, from: .menu)
         guard !session.playback.wantsPlayback else { WindowLifecycleBench.fail("cut did not pause") }
+        pluginMessage(request, from: origin)
+        guard !benchEditorLoaded, seekBar.onEditFragment == nil, virtualCut === session else {
+            WindowLifecycleBench.fail("disabled editor intercepted playback")
+        }
         let before = windowBench.cutBenchOpenStarts
         for i in 0..<20 { seekVirtualCut(to: 4.5 + Double(i) / 20, continuous: true) }
         flushVirtualScrubOpen()
@@ -827,6 +843,32 @@ extension PlayerWindowController {
             WindowLifecycleBench.fail("obsolete virtual work survived a plain file open")
         }
         print("local-cut: pause, 20 seeks, one source open, exact landing and pending scrub cancellation passed")
+#if !FRAMESCRUB_NO_CUT_EDITOR
+        config.cutEditor = true
+        applyConfig(config)
+        startVirtualCut(cut, timeline: timeline, key: "local", catalog: (catalog.locationID, "local"))
+        guard await benchWait({ virtualCut?.playback.activeSpan == 0 && core.displayedFrame != nil }),
+              !benchEditorLoaded else { WindowLifecycleBench.fail("editor loaded during playback") }
+        pluginMessage(request, from: PluginOrigin(string: "https://other.invalid")!)
+        guard virtualCut != nil else { WindowLifecycleBench.fail("wrong origin opened an original") }
+        pluginMessage(request, from: origin)
+        guard await benchWait({ benchOriginalReady && virtualCut == nil && core.url == urls[0] }) else {
+            WindowLifecycleBench.fail("editor failed to open the original")
+        }
+        pluginMessage(PluginRequest(page: 42, message: .returnToVirtualCut(revision: nil)), from: origin)
+        guard await benchWait({ virtualCut?.playback.activeSpan == 0 && virtualCut?.playback.pending == nil && core.isPaused }) else {
+            WindowLifecycleBench.fail("editor failed to return")
+        }
+        pluginMessage(request, from: origin)
+        guard virtualCut == nil else { WindowLifecycleBench.fail("second original was refused") }
+        config.cutEditor = false
+        applyConfig(config)
+        try? await Task.sleep(for: .milliseconds(150))
+        guard openingURL == nil, !benchEditorLoaded, seekBar.onEditFragment == nil else {
+            WindowLifecycleBench.fail("disabling editing retained an open or editor")
+        }
+        print("local-cut: disabled playback, lazy editor, origin, return and cancellation passed")
+#endif
     }
 
     private func benchOpenRequests(_ bench: WindowLifecycleBench) async {

@@ -1,10 +1,12 @@
 import Foundation
 
-/// Shared admission for Highlights. Reserve the player's ReadCache, *before* a
+/// Shared admission for timeline and Highlights. Reserve the player's ReadCache before a
 /// decoder wraps it in its own cancellable PreviewByteSource. A mounted read can
 /// finish late, so even a cancelled job owns its slot until its closure returns.
 package final class PreviewWorkQueue: @unchecked Sendable {
-    package enum Priority: Sendable { case visible, analysis }
+    package enum Priority: Int, Sendable {
+        case prewarm, analysis, visible, filmstrip, hover
+    }
 
     // Same physical-core share and single network reader as the measured poster
     // worker pool (docs/bench/2026-10-26-posters.md). Each job decodes serially.
@@ -12,14 +14,14 @@ package final class PreviewWorkQueue: @unchecked Sendable {
 
     private struct Job: Sendable {
         let owner: UUID
-        let cache: ObjectIdentifier
+        let cache: ObjectIdentifier?
         let network: Bool
         let priority: Priority
         let run: @Sendable (CancellationFlag) -> Void
         let interrupted = CancellationFlag()
 
         func conflicts(with other: Job) -> Bool {
-            owner == other.owner || cache == other.cache || (network && other.network)
+            owner == other.owner || (cache != nil && cache == other.cache) || (network && other.network)
         }
     }
 
@@ -31,18 +33,15 @@ package final class PreviewWorkQueue: @unchecked Sendable {
     init(limit: Int) { self.limit = max(1, limit) }
 
     /// Keep one pending job per scheduler. The scheduler owns its generation's
-    /// cancellation; the separate interruption flag asks analysis to retry later.
-    package func submit(owner: UUID, cache: ReadCache, policy: NetworkPolicy, priority: Priority,
+    /// cancellation; the separate interruption flag asks lower-priority work to yield.
+    package func submit(owner: UUID, cache: ReadCache?, policy: NetworkPolicy, priority: Priority,
                         run: @escaping @Sendable (CancellationFlag) -> Void) {
-        let job = Job(owner: owner, cache: ObjectIdentifier(cache), network: policy.isNetwork,
+        let job = Job(owner: owner, cache: cache.map(ObjectIdentifier.init), network: policy.isNetwork,
                       priority: priority, run: run)
         let previous = lock.withLock {
             let previous = removePending(owner)
-            if priority == .visible {
-                waiting.insert(job, at: waiting.firstIndex { $0.priority == .analysis } ?? waiting.endIndex)
-            } else {
-                waiting.append(job)
-            }
+            let slot = waiting.firstIndex { $0.priority.rawValue < priority.rawValue } ?? waiting.endIndex
+            waiting.insert(job, at: slot)
             schedule()
             return previous
         }
@@ -50,9 +49,10 @@ package final class PreviewWorkQueue: @unchecked Sendable {
         withExtendedLifetime(previous) {}
     }
 
-    package func cancel(owner: UUID) {
+    /// True only when a waiting job was removed and thus cannot send a completion.
+    @discardableResult package func cancel(owner: UUID) -> Bool {
         let removed = lock.withLock { removePending(owner) }
-        withExtendedLifetime(removed) {}
+        return removed != nil
     }
 
     private func removePending(_ owner: UUID) -> Job? {
@@ -65,21 +65,24 @@ package final class PreviewWorkQueue: @unchecked Sendable {
         while index < waiting.count {
             let job = waiting[index]
             if let blocker = running.first(where: { $0.conflicts(with: job) }) {
-                if job.priority == .visible, blocker.priority == .analysis {
+                if job.priority.rawValue > blocker.priority.rawValue {
                     blocker.interrupted.cancel()
                 }
                 index += 1
                 continue
             }
             if running.count >= limit {
-                if job.priority == .visible {
+                // At the global cap, only interrupt an unrelated analysis pass.
+                // A different window's finite preview can finish its current job
+                // without losing progress to repeated pointer movement.
+                if job.priority.rawValue > Priority.analysis.rawValue {
                     running.first { $0.priority == .analysis }?.interrupted.cancel()
                 }
                 break
             }
             waiting.remove(at: index)
             running.append(job)
-            DispatchQueue.global(qos: .utility).async { [self] in
+            DispatchQueue.global(qos: job.priority == .hover ? .userInitiated : .utility).async { [self] in
                 autoreleasepool { job.run(job.interrupted) }
                 lock.withLock {
                     running.removeAll { $0.owner == job.owner }

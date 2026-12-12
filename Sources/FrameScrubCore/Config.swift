@@ -16,6 +16,10 @@ public enum SeekMode: String, Sendable { case keyframe, exact }
 public enum ExportMode: String, Sendable { case all, every, fps }
 public enum ScaleMode: String, Sendable { case auto, metalfx, lanczos, bilinear }
 public enum Upscaler: String, Sendable { case lanczos }
+/// Background keeps actions and catalogs available before a configured panel is first opened.
+public enum PluginStartup: String, CaseIterable, Sendable {
+    case background, onDemand = "on-demand", disabled
+}
 
 /// What `c` makes of the cut marks (`clip-mode`, cut marks spec §4).
 public enum ClipMode: String, CaseIterable, Sendable {
@@ -184,6 +188,9 @@ public struct Config: Equatable, Sendable {
     public var stashEnabled: Bool { URL(string: stashURL)?.host != nil }
     /// `plugin=Name | URL` lines, in file order; a name given twice keeps its first page.
     public var plugins: [PluginEntry] = []
+    public var pluginStartup = PluginStartup.background
+    /// Editing alone is optional. Playback of existing virtual cuts remains available.
+    public var cutEditor = true
     /// `slot-left` / `slot-right` / `slot-bottom`; a slot without its key keeps `SlotDefaults.standard`'s.
     public var slots = SlotDefaults.standard
     /// `slot-reveal-distance`: how near a side edge (points) the pointer brings a hidden slot (`EdgeReveal.isAt`).
@@ -305,7 +312,7 @@ public struct Config: Equatable, Sendable {
         "tourbox-scroll-invert",
         "tourbox-knob-modifiers-swap",
         "d100h", "d100h-mute-detents", "d100h-edge-offset",
-        "cache-size", "read-cache", "volume", "resume-playback", "playlist-autoadvance", "autoplay", "activate-on-open", "playlist-sort", "playlist-font-size", "playlist-view", "playlist-strip-return", "home-card-size", "recent-count", "home-sidebar", "session-restore", "icon-set", "single-instance", "home-tab", "stash-url", "stash-api-key", "stash-path-map", "stash-stream", "plugin-open-allowed", "slot-left", "slot-right", "slot-bottom", "slot-reveal-distance", "slot-flash", "mouse-profile", "seek-mode", "scene-threshold", "scene-lookahead", "scene-check-time", "scene-search-time", "hwdec", "network-mode",
+        "cache-size", "read-cache", "volume", "resume-playback", "playlist-autoadvance", "autoplay", "activate-on-open", "playlist-sort", "playlist-font-size", "playlist-view", "playlist-strip-return", "home-card-size", "recent-count", "home-sidebar", "session-restore", "icon-set", "single-instance", "home-tab", "stash-url", "stash-api-key", "stash-path-map", "stash-stream", "cut-editor", "plugin-startup", "plugin-open-allowed", "slot-left", "slot-right", "slot-bottom", "slot-reveal-distance", "slot-flash", "mouse-profile", "seek-mode", "scene-threshold", "scene-lookahead", "scene-check-time", "scene-search-time", "hwdec", "network-mode",
         "scrub-px-per-frame", "scrub-accel-from", "scrub-accel-max", "scrub-invert", "scrub-fast-multiplier", "scrub-accel",
         "scrub-sequential",
         "mouse-scrub-auto", "mouse-scrub-sensitivity",
@@ -349,6 +356,8 @@ public struct Config: Equatable, Sendable {
         case "stash-api-key": return stashAPIKey
         case "stash-path-map": return stashPathMap
         case "stash-stream": return stashStream.rawValue
+        case "cut-editor": return yesNo(cutEditor)
+        case "plugin-startup": return pluginStartup.rawValue
         case "plugin-open-allowed": return pluginOpenAllowed
         case _ where SlotEdge.allCases.contains(where: { $0.key == key }):
             return slots[SlotEdge.allCases.first { $0.key == key }!]?.text
@@ -592,6 +601,8 @@ public struct Config: Equatable, Sendable {
         case "stash-api-key": stashAPIKey = value
         case "stash-path-map": stashPathMap = value
         case "stash-stream": guard let v = StashStreaming(rawValue: value.lowercased()) else { return false }; stashStream = v
+        case "cut-editor": guard let v = bool() else { return false }; cutEditor = v
+        case "plugin-startup": guard let v = PluginStartup(rawValue: value.lowercased()) else { return false }; pluginStartup = v
         case "plugin-open-allowed": pluginOpenAllowed = value
         case "plugin":
             guard let entry = PluginEntry(line: value) else { return false }

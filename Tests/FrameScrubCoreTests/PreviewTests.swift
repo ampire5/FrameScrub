@@ -244,6 +244,54 @@ import Testing
         #expect(pool.seekPreview(url: source.url, rotationClockwise: 90, index: index, frames: 225...259) == nil)
     }
 
+    @Test @MainActor func hoverWaitsForPlaybackAndResumesOnlyTheLatestRequest() async throws {
+        let (source, index) = try openIndexed(Fixtures.h264)
+        let busy = Locked(true)
+        let probes = Locked(0)
+        let provider = PreviewProvider(url: source.url, index: index, rotationClockwise: 0, widthPixels: 160,
+                                       foregroundNeedsFrame: {
+            probes.mutate { $0 += 1 }
+            return busy.value
+        })
+        defer { provider.stop() }
+        let images = collect(provider)
+        provider.request(seconds: 0)
+        #expect(await eventually { probes.value > 0 })
+        provider.cancelPending()
+        let before = probes.value
+        provider.request(seconds: 12)
+        #expect(await eventually { probes.value > before })
+        #expect(provider.decodeCount == 0)
+        busy.mutate { $0 = false }
+        provider.resumeAfterPlayback()
+        provider.resumeAfterPlayback()
+        #expect(await eventually { images.value.count == 1 })
+        #expect(images.value.first?.requestedSeconds == 12)
+        #expect(provider.decodeCount == 1)
+    }
+
+    @Test @MainActor func hoverDoesNotResubmitWhileOneOfItsReadinessChecksStillBlocks() async throws {
+        let (source, index) = try openIndexed(Fixtures.h264)
+        let busy = Locked(true)
+        let probes = Locked(0)
+        let provider = PreviewProvider(url: source.url, index: index, rotationClockwise: 0, widthPixels: 160,
+                                       foregroundNeedsFrame: { false }, shouldYield: {
+            probes.mutate { $0 += 1 }
+            return busy.value
+        })
+        defer { provider.stop() }
+        let images = collect(provider)
+        provider.request(seconds: 12)
+        // The worker and the immediate missed-wakeup check both see the
+        // blocker. Neither may start a retry before an explicit wake.
+        #expect(await eventually { probes.value >= 2 })
+        #expect(probes.value == 2)
+        #expect(provider.decodeCount == 0)
+        busy.mutate { $0 = false }
+        provider.resumeAfterPlayback()
+        #expect(await eventually { images.value.count == 1 })
+    }
+
     @Test func utilityPreviewDefersColdWorkAndCanRetry() async throws {
         let (source, index) = try openIndexed(Fixtures.h264)
         let availablePolls = Locked(0)

@@ -39,6 +39,7 @@ import HomeScreenModel
 
     weak var view: HomeBrowserView?
     var catalogs: [String: PluginCatalogSource] = [:]
+    var canEditCuts = false
     var onCut: ((PluginCatalogSource, String, Bool) -> Void)?
     var onCatalogNavigation: (() -> Void)?
     var onSidebarChange: (() -> Void)?
@@ -650,7 +651,7 @@ import HomeScreenModel
     // MARK: Cards
 
     func menu(for entry: BrowserEntry, in location: BrowserLocation) -> [HomeMenuItem] {
-        if catalog(location) != nil { return [HomeMenuItem(id: "edit-virtual-cut", title: "Edit Cut…")] }
+        if catalog(location) != nil { return canEditCuts ? [HomeMenuItem(id: "edit-virtual-cut", title: "Edit Cut…")] : [] }
         let selection = menuSelection(for: entry)
         let fileItems = FileViewClipboard.folder(in: location) == nil ? [] : fileMenu(for: selection)
         if fileItems.count > 0, selection.count > 1 { return fileItems }
@@ -664,7 +665,7 @@ import HomeScreenModel
 
     func perform(_ item: String, on entry: BrowserEntry, in location: BrowserLocation) {
         if let catalog = catalog(location) {
-            if item == "edit-virtual-cut" { onCut?(catalog, entry.id, true) }
+            if canEditCuts, item == "edit-virtual-cut" { onCut?(catalog, entry.id, true) }
             return
         }
         if entry.kind == .folder || entry.kind == .place, performFavoriteMenu(item, for: entry.url) { return }

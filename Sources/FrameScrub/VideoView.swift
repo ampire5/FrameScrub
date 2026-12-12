@@ -245,6 +245,7 @@ final class VideoView: NSView {
     /// The custom look, the mask's settings and the overlay (`SubjectFocusSettings`), shared by the windows.
     private var settingsObserver: NSObjectProtocol?
     private var focusMask: SubjectMask?
+    private var currentStillMaskFrame: Int?
     private var frameShownAt: CFTimeInterval = 0
     private var stillToken = 0
     private var framePlaying = true                 // the frame on screen came while playing (not stepped, scrubbed)
@@ -302,6 +303,8 @@ final class VideoView: NSView {
 
     /// Stops the display link (it retains its target) so the view can be released.
     func stop() {
+        invalidateFocus(releaseResources: true)
+        focusMask = nil
         cancelFilmSeekPreview()
         filmSeekRenderSample = nil
         artifactPreparation?.cancel(); artifactPreparation = nil
@@ -360,9 +363,8 @@ final class VideoView: NSView {
         if !active { frameLink?.isPaused = isParkedOnHome }
         lowLatency.clear()
         zoomPan.reset()
-        stillToken += 1
+        invalidateFocus(releaseResources: active)
         focusMask = nil
-        masker.reset()
         rebuildImage()
         if !active, let frame = currentFrame, subjectFocus != nil { requestMask(for: frame, accurate: false) }
         if currentFrame == nil { needsRender = pendingRender }
@@ -409,8 +411,8 @@ final class VideoView: NSView {
         tracksCaptureAfterVR = false
         retainingOldDrawable = keepingPicture && !blank && (retainingOldDrawable || vrActive)
         presentedCapture = nil
+        invalidateFocus(releaseResources: blank)
         focusMask = nil
-        masker.reset()
         skipCounter.reset()
         presentationLedger.reset(); presentationTicket = nil; lastPresentationAt = nil
         lastArrivalNumber = nil; diagnosticEpoch = UUID()
@@ -603,6 +605,14 @@ final class VideoView: NSView {
 
     // MARK: Subject Focus
 
+    private func invalidateFocus(releaseResources: Bool = false) {
+        stillToken += 1
+        // A retained mask may still be fading or waiting for the new settings.
+        // Its old still-frame priority must not reject the first replacement.
+        currentStillMaskFrame = nil
+        masker.reset(releaseResources: releaseResources)
+    }
+
     /// Turns the effect on (fading in once the first mask is there), to another style (a cross-fade) or off (a fade
     /// out). Off costs nothing: no Vision, no extra Core Image work.
     func setSubjectFocus(_ style: SubjectFocusStyle?) {
@@ -622,6 +632,9 @@ final class VideoView: NSView {
             focusFadeIn = true
             if !wasOn, let frame = currentFrame { requestMask(for: frame, accurate: false) }
         } else {
+            // Fade only the already rendered mask. An in-flight inference
+            // cannot change the fade or repopulate the next activation.
+            invalidateFocus(releaseResources: true)
             focusFrom = nil
             focusFadeIn = false
             focusFadeStart = now - (1 - focusAmount(at: now)) * Self.focusFade
@@ -641,7 +654,7 @@ final class VideoView: NSView {
         guard subjectFocus != nil || focusDrawn != nil else { return }
         needsRender = true
         guard masks, subjectFocus != nil else { return }
-        masker.reset()
+        invalidateFocus()
         if let frame = currentFrame { requestMask(for: frame, accurate: false) }
     }
 
@@ -673,10 +686,11 @@ final class VideoView: NSView {
     }
 
     private func maskArrived(_ mask: SubjectMask, visionMs: Double) {
-        guard subjectFocus != nil || focusDrawn != nil else { return }
+        guard subjectFocus != nil, !vrActive else { return }
         // a playback mask after the accurate one of the same frame does not replace it; a still's mask only for its frame
         if mask.accurate, mask.frame != currentFrame?.number { return }
-        if let shown = focusMask, shown.accurate, shown.frame == mask.frame, !mask.accurate { return }
+        if currentStillMaskFrame == mask.frame, !mask.accurate { return }
+        currentStillMaskFrame = mask.accurate ? mask.frame : nil
         if focusMask == nil, focusFadeStart == nil, focusFadeIn { focusFadeStart = CACurrentMediaTime() }
         focusMask = mask
         if PlaybackDiagnostics.enabled {
@@ -1007,7 +1021,6 @@ final class VideoView: NSView {
                 focusDrawn = nil
                 focusFadeStart = nil
                 focusMask = nil
-                masker.reset()
             }
         }
         func focused(_ full: CIImage) -> CIImage {

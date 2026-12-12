@@ -3,6 +3,30 @@ import Testing
 @testable import FrameScrubCore
 
 @Suite struct PreviewWorkQueueTests {
+    @Test func hoverAndVisibleFilmPrecedeReviewAndSpeculativeWork() throws {
+        let queue = PreviewWorkQueue(limit: 2)
+        let cache = try ReadCache(url: Fixtures.url(Fixtures.h264), budgetBytes: 0)
+        let release = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        let order = Locked<[PreviewWorkQueue.Priority]>([])
+        let yielded = Locked(false)
+        queue.submit(owner: UUID(), cache: cache, policy: .local, priority: .visible) { flag in
+            _ = release.wait(timeout: .now() + 5)
+            yielded.mutate { $0 = flag.isCancelled }
+        }
+        let priorities: [PreviewWorkQueue.Priority] = [.prewarm, .analysis, .visible, .filmstrip, .hover]
+        for priority in priorities {
+            queue.submit(owner: UUID(), cache: cache, policy: .local, priority: priority) { _ in
+                order.mutate { $0.append(priority) }
+                if priority == .prewarm { finished.signal() }
+            }
+        }
+        release.signal()
+        #expect(finished.wait(timeout: .now() + 5) == .success)
+        #expect(yielded.value)
+        #expect(order.value == [.hover, .filmstrip, .visible, .analysis, .prewarm])
+    }
+
     @Test func priorityCoalescingAndCancellationAtCapacity() throws {
         let queue = PreviewWorkQueue(limit: 1)
         let first = try ReadCache(url: Fixtures.url(Fixtures.h264), budgetBytes: 0)
@@ -25,7 +49,8 @@ import Testing
                 order.mutate { $0.append("obsolete") }
             }
         }
-        queue.cancel(owner: closed)
+        #expect(queue.cancel(owner: closed))
+        #expect(!queue.cancel(owner: closed))
         queue.submit(owner: grid, cache: second, policy: .local, priority: .visible) { _ in
             order.mutate { $0.append("latest") }
         }

@@ -82,23 +82,74 @@ final class SubjectMasker: @unchecked Sendable {
     }
 
     var onMask: ((SubjectMask, _ visionMs: Double) -> Void)?
-    private let queue = DispatchQueue(label: "subject-focus.mask", qos: .userInitiated)
+    private lazy var queue = DispatchQueue(label: "subject-focus.mask", qos: .userInitiated)
     private var busy = false            // main
     private var waiting: Job?           // main: the one slot
-    private var generation = 0          // main: `reset` drops results of before
+    private var session: CancellationFlag?  // main, shared by frames until reset
+    private var engine: SubjectMaskEngine?  // queue only, including teardown
 
-    // queue only
-    private let fast = VNGeneratePersonSegmentationRequest()
-    private let balanced = VNGeneratePersonSegmentationRequest()
-    private let accurate = VNGeneratePersonSegmentationRequest()
-    private let sequence = VNSequenceRequestHandler()
+    func submit(_ job: Job) {
+        if busy { waiting = job; return }
+        start(job)
+    }
+
+    /// File and settings changes invalidate temporal history. Switching the
+    /// effect off also drops the models, Vision requests and rendering context.
+    /// No worker is started for a window that has never requested a mask.
+    func reset(releaseResources: Bool = false) {
+        waiting = nil
+        guard let session else { return }
+        if !releaseResources && session.isCancelled { return }
+        session.cancel()
+        if releaseResources { self.session = nil }
+        queue.async { [self] in
+            if releaseResources { engine = nil }
+            else { engine?.reset() }
+        }
+    }
+
+    private func start(_ job: Job) {
+        busy = true
+        let token = session.flatMap { $0.isCancelled ? nil : $0 } ?? CancellationFlag()
+        session = token
+        queue.async { [self] in
+            let started = DispatchTime.now().uptimeNanoseconds
+            let queueMilliseconds = PlaybackDiagnostics.enabled ? (PlaybackDiagnostics.now() - job.submittedAt) * 1000 : nil
+            var mask = autoreleasepool { () -> SubjectMask? in
+                guard !token.isCancelled else { return nil }
+                if engine == nil { engine = SubjectMaskEngine() }
+                return engine?.make(job)
+            }
+            mask?.queueMilliseconds = queueMilliseconds
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
+            DispatchQueue.main.async { [self] in
+                busy = false
+                if !token.isCancelled, let mask { onMask?(mask, ms) }
+                if let next = waiting {
+                    waiting = nil
+                    start(next)
+                }
+            }
+        }
+    }
+}
+
+/// Confined to SubjectMasker's serial queue. Vision and user-supplied matting
+/// have separate first-use costs. The latter can fall back to Vision.
+private final class SubjectMaskEngine {
+    typealias Job = SubjectMasker.Job
+    private lazy var sequence = VNSequenceRequestHandler()
+    private lazy var neuralEngine = MLModel.availableComputeDevices.first {
+        if case .neuralEngine = $0 { true } else { false }
+    }
+    private var requests: [SubjectFocusSettings.VisionQuality: VNGeneratePersonSegmentationRequest] = [:]
     private var smooth: [Float] = []
     private var state: [Bool] = []
     private var size = (0, 0)
     private var lastFrame = Int.min
     private var previous: [UInt8] = []
     private var previousLuma: [UInt8] = []
-    private let matting = SubjectMatting()
+    private var matting: SubjectMatting?
     private var selection = SubjectSelection()
     /// The picture's own change (of 255) taken as motion, when the frame's luma can be read: a mask change where the
     /// picture stands still is flicker and is smoothed hard (`stillKeep`); where the picture moved it follows at once.
@@ -111,48 +162,29 @@ final class SubjectMasker: @unchecked Sendable {
     /// moving person): the prototype's live values (flicker 0.129 → 0.025 with the hysteresis, static 1080p clip).
     private static let keep: Float = 0.5, motion: Float = 48
 
-    init() {
-        for (request, quality) in [(fast, VNGeneratePersonSegmentationRequest.QualityLevel.fast), (balanced, .balanced),
-                                   (accurate, .accurate)] {
-            request.qualityLevel = quality
-            request.outputPixelFormat = kCVPixelFormatType_OneComponent8
-            // The neural engine: 3× faster than the GPU for balanced here, and it leaves the GPU to the picture.
-            if let ane = MLModel.availableComputeDevices.first(where: { if case .neuralEngine = $0 { true } else { false } }) {
-                request.setComputeDevice(ane, for: .main)
-            }
+    private func request(for quality: SubjectFocusSettings.VisionQuality) -> VNGeneratePersonSegmentationRequest {
+        if let existing = requests[quality] { return existing }
+        let request = VNGeneratePersonSegmentationRequest()
+        request.qualityLevel = switch quality {
+        case .fast: .fast
+        case .balanced: .balanced
+        case .accurate: .accurate
         }
+        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        // Measured 3× faster than GPU for balanced, leaving GPU for display.
+        if let neuralEngine { request.setComputeDevice(neuralEngine, for: .main) }
+        requests[quality] = request
+        return request
     }
 
-    func submit(_ job: Job) {
-        if busy { waiting = job; return }
-        start(job)
-    }
-
-    /// Off, or another file: nothing in flight is shown, the smoothing starts over.
     func reset() {
-        generation += 1
-        waiting = nil
-        queue.async { [self] in smooth = []; lastFrame = .min; matting.reset(); selection.reset() }
-    }
-
-    private func start(_ job: Job) {
-        busy = true
-        let generation = generation
-        queue.async { [self] in
-            let started = DispatchTime.now().uptimeNanoseconds
-            let queueMilliseconds = PlaybackDiagnostics.enabled ? (PlaybackDiagnostics.now() - job.submittedAt) * 1000 : nil
-            var mask = autoreleasepool { make(job) }
-            mask?.queueMilliseconds = queueMilliseconds
-            let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
-            DispatchQueue.main.async { [self] in
-                busy = false
-                if generation == self.generation, let mask { onMask?(mask, ms) }
-                if let next = waiting {
-                    waiting = nil
-                    start(next)
-                }
-            }
-        }
+        smooth = []
+        state = []
+        lastFrame = .min
+        previous = []
+        previousLuma = []
+        matting?.reset()
+        selection.reset()
     }
 
     /// The frame's luma at `w`×`h` (nearest sample of an 8-bit Y plane), nil for other formats.
@@ -172,14 +204,14 @@ final class SubjectMasker: @unchecked Sendable {
         return out
     }
 
-    private func make(_ job: Job) -> SubjectMask? {
-        if job.rvm, let mask = makeMatte(job) { return mask }
-        let live = switch job.vision {
-        case .fast: fast
-        case .balanced: balanced
-        case .accurate: accurate
+    func make(_ job: Job) -> SubjectMask? {
+        if job.rvm {
+            if matting == nil { matting = SubjectMatting() }
+            if let mask = makeMatte(job) { return mask }
+        } else {
+            matting = nil
         }
-        let request = job.accurate ? accurate : live
+        let request = self.request(for: job.accurate ? .accurate : job.vision)
         do {
             if let image = job.image {
                 try sequence.perform([request], on: image)
@@ -268,7 +300,7 @@ final class SubjectMasker: @unchecked Sendable {
     }
 }
 
-extension SubjectMasker {
+extension SubjectMaskEngine {
     /// Only the main people of `bytes`: playback carries the choice from frame to frame, a still frame chooses afresh.
     fileprivate func select(_ bytes: Data, _ w: Int, _ h: Int, job: Job, continuous: Bool) -> Data {
         var mask = [UInt8](bytes)
@@ -285,7 +317,7 @@ extension SubjectMasker {
     fileprivate func makeMatte(_ job: Job) -> SubjectMask? {
         let continuous = lastFrame != .min && abs(job.frame - lastFrame) <= 4
         let picture = job.image ?? CIImage(cvPixelBuffer: job.pixelBuffer)
-        guard var (bytes, w, h) = matting.alpha(of: picture, still: job.accurate, scrub: job.scrub, continuous: continuous) else { return nil }
+        guard var (bytes, w, h) = matting?.alpha(of: picture, still: job.accurate, scrub: job.scrub, continuous: continuous) else { return nil }
         if job.mainPeople { bytes = select(bytes, w, h, job: job, continuous: continuous) }
         if !job.accurate { lastFrame = job.frame }
         var change: Double?

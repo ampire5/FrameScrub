@@ -456,6 +456,10 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   `Sources/FrameScrub/PluginPanel.swift`), and may hand it a playlist. ⌥⌘P shows the first slot holding a page; **Focus
   Plugin Panel** (⌃⌥⌘P) gives the page the keyboard, and the page's `focusPlayer()` returns it. A page may open local
   videos only after you allow its origin once (`plugin-open-allowed`).
+  In Settings → Advanced, choose **On demand** to defer hidden plugin pages until first use.
+  Their catalogs and actions become available after the page loads. Visited pages stay alive
+  when hidden. **Disabled** closes web plugins, including catalog providers. To keep browsing
+  saved cuts, leave the provider enabled and turn off **Enable the virtual cut editor** instead.
   What the page knows about an item it opens or lists (`info: {title, studio, performers, date, code, url}`) titles the
   window and the OSD as a Stash scene's details do, and names a stream's exported frames and clips:
   `%{video-name}` becomes `<date> [<code>] <title> (<performers>)` (a local file keeps its own name). `frames:
@@ -731,6 +735,8 @@ stash-url=                      # Stash server, e.g. http://localhost:9999; empt
 stash-api-key=                  # Stash API key when Stash has a login
 stash-path-map=                 # extra path rules stashPrefix=localPrefix;… tried before the mounted shares
 stash-stream=auto               # auto | never | always — play Stash's stream when the file is on no share this Mac can reach (always: the stream even then)
+plugin-startup=background       # background | on-demand | disabled
+cut-editor=yes                  # no hides fragment editing and keeps saved cuts playable
 plugin-open-allowed=            # origins (http://host:port, comma-separated) whose plugin pages may open local videos
 slot-left=empty, overlay, glass, mouse-leaves, 400, hidden, at-once      # left slot: views as tabs, the shown one first, joined by " + " (empty, playlist, plugin:<name>; e.g. playlist + plugin:Notes), pinned|overlay, dark|glass|clear, mouse-leaves|after-choice|manual, size, shown|hidden, at-once|tongue (how it comes from its edge)
 slot-right=playlist, overlay, glass, mouse-leaves, 400, hidden, at-once  # right slot, as slot-left (the default keeps the playlist there)

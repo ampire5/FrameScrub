@@ -1,24 +1,12 @@
 import Foundation
 import FrameScrubCore
 
-/// One window's choice of cut or original. An editor may keep the immutable
-/// snapshot alive while the active media and its outstanding work are replaced.
+/// Playback, catalog requests and resume positions remain available without an editor.
 @MainActor final class VirtualCutLifecycle {
     typealias Catalog = (source: String, card: String)
 
-    struct EditContext {
-        let token = UUID()
-        let session: VirtualCutSession
-        let catalog: Catalog
-        let anchor: VirtualCutTimeline.Anchor
-        let source: VirtualCutSource
-        let time: Double
-        var originalReady = false
-    }
-
     private(set) var session: VirtualCutSession?
     private(set) var catalog: Catalog?
-    private(set) var original: EditContext?
     private var catalogOpen: Task<Void, Never>?
     private lazy var anchors: [String: VirtualCutTimeline.Anchor] = {
         guard let data = UserDefaults.standard.data(forKey: "virtual-cut.resume") else { return [:] }
@@ -31,7 +19,6 @@ import FrameScrubCore
     /// keeping the last position available until the window saves it.
     func shutdown() {
         cancelCatalogOpen()
-        original = nil
         session?.stop()
     }
 
@@ -46,7 +33,6 @@ import FrameScrubCore
     }
 
     func activate(_ session: VirtualCutSession, catalog: Catalog) {
-        original = nil
         self.session = session
         self.catalog = catalog
     }
@@ -71,28 +57,5 @@ import FrameScrubCore
         session?.stop()
         session = nil
         catalog = nil
-    }
-
-    func forgetOriginal() { original = nil }
-
-    func editContext(rangeID: String?) -> EditContext? {
-        guard let session = session ?? original?.session, let catalog = catalog ?? original?.catalog,
-              session.playback.pending == nil else { return nil }
-        let timeline = session.playback.timeline
-        let time = original?.time ?? session.playback.position
-        let anchor = rangeID.map { timeline.editAnchor(rangeID: $0, currentTime: time) } ?? timeline.anchor(at: time)
-        guard let anchor, let range = session.cut.ranges.first(where: { $0.id == anchor.rangeID }) else { return nil }
-        return EditContext(session: session, catalog: catalog, anchor: anchor,
-                           source: range.source, time: timeline.resume(at: anchor))
-    }
-
-    func beginOriginal(_ context: EditContext) {
-        cancelCatalogOpen()
-        original = context
-    }
-
-    func markOriginalReady(_ context: EditContext) {
-        guard original?.token == context.token else { return }
-        original?.originalReady = true
     }
 }

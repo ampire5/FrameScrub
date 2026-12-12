@@ -4,6 +4,7 @@ import FrameScrubCore
 StartupTrace.mark("main")
 
 #if DEBUG
+if CommandLine.arguments.contains("--bench-plugin-startup") { MainActor.assumeIsolated { PluginStartupBench.run() } }
 if CommandLine.arguments.contains("--verify-sequential-scrub-coordinator") {
     MainActor.assumeIsolated { SequentialScrubCoordinator.verify() }
     exit(EXIT_SUCCESS)

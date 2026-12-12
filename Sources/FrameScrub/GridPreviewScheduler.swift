@@ -70,8 +70,8 @@ final class GridPreviewScheduler: @unchecked Sendable {
             pending?.ticket.cancellation.cancel()
             pending = Batch(id: id, source: source, jobs: jobs, ticket: ticket, onPoster: onPoster, deliver: deliver)
             PreviewWorkQueue.shared.submit(owner: owner, cache: source.readCache, policy: source.policy,
-                                           priority: .visible) { [weak self] _ in
-                self?.run(id: id)
+                                           priority: .visible) { [weak self] interrupted in
+                self?.run(id: id, interrupted: interrupted)
             }
         }
     }
@@ -85,7 +85,7 @@ final class GridPreviewScheduler: @unchecked Sendable {
         }
     }
 
-    private func run(id: UUID) {
+    private func run(id: UUID, interrupted: CancellationFlag) {
         let batch = lock.withLock { () -> Batch? in
             guard let batch = pending, batch.id == id else { return nil }
             pending = nil
@@ -94,7 +94,8 @@ final class GridPreviewScheduler: @unchecked Sendable {
         }
         guard let batch else { return }
         defer { lock.withLock { active = nil } }
-        let decoder = GridPreviewDecoder(source: batch.source, cancellation: batch.ticket.cancellation)
+        let decoder = GridPreviewDecoder(source: batch.source.trackingInterruptions(interrupted),
+                                         cancellation: batch.ticket.cancellation)
         var deferred = false
         var failed = false
         var diagnostic: String?

@@ -1699,7 +1699,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             cancelFilmstripRequests()
             return
         }
-        if wantsFilm, point.y >= film.maxY - 18,
+        if onEditFragment != nil, wantsFilm, point.y >= film.maxY - 18,
            let marker = cutMarkers(in: filmLayout).first(where: { $0.rect.contains(point) }) {
             clearHover()
             onEditFragment?(marker.span)
@@ -2080,7 +2080,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         menu.delegate = self
         let point = convert(event.locationInWindow, from: nil)
         let seconds = wantsFilm ? filmTarget(at: point.x, in: filmLayout) : fraction(point.x) * duration
-        if let span = cutTimeline?.location(at: seconds)?.spanIndex {
+        if onEditFragment != nil, let span = cutTimeline?.location(at: seconds)?.spanIndex {
             let item = NSMenuItem(title: "Edit This Fragment", action: #selector(editFragment(_:)), keyEquivalent: "")
             item.target = self; item.tag = span; menu.addItem(item)
             menu.addItem(.separator())

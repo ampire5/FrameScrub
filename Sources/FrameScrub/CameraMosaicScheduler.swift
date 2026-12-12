@@ -39,9 +39,9 @@ struct CameraMosaicSource: Sendable {
             }
         }
 
-        func run() {
+        func run(interrupted: CancellationFlag) {
             guard !cancelPreview.isCancelled else { return }
-            let primary = source.primary.trackingInterruptions(CancellationFlag())
+            let primary = source.primary.trackingInterruptions(interrupted)
             do {
                 guard !primary.foregroundIsBusy else { throw CancellationError() }
                 let prepared = try open()
@@ -96,8 +96,8 @@ struct CameraMosaicSource: Sendable {
                           readyColumns: readyColumns, expectedVersion: expectedVersion ?? source.expectedVersion,
                           cancelPreview: preview, open: source.open(opening), deliver: deliver)
         PreviewWorkQueue.shared.submit(owner: owner, cache: source.primary.readCache,
-                                       policy: source.primary.policy, priority: .visible) { _ in
-            batch.run()
+                                       policy: source.primary.policy, priority: .visible) { interrupted in
+            batch.run(interrupted: interrupted)
         }
     }
 

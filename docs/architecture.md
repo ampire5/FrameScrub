@@ -355,6 +355,9 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   Each window's `SubjectFocusController` connects menu actions, style selection, the panel and diagnostics
   to its video view. `SubjectFocusSettings` stores the shared last style. The controller reads the optional
   launch style once and consumes it on the first eligible picture.
+  SubjectMasker creates SubjectMaskEngine on its serial worker at first use. Disabling the effect,
+  entering VR, clearing to blank or closing the view invalidates old results and releases the engine
+  on the worker. A fade can reuse the last mask without starting another inference.
   `SubjectFocusPanelView` is a transient singleton native tab registered by the app's `SlotsController` adapter;
   the shared Slots host owns its capsule, width, pinning, backdrop and visibility. No second slot implementation is used.
 - Opt-in `PlaybackDiagnostics` (Core) bounds recent samples and configuration groups, writes local JSON on a utility
@@ -524,14 +527,25 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   updates and new filesystem events preserve a user pause of thumbnail generation.
 - Plugin page → `PluginPanel` / bridge → core plugin messages/policies/actions → application/player commands.
   Keep external page data separate from trusted application configuration.
+  SlotsController separates page descriptors from live WebKit views. Background startup preserves
+  catalog and action registration. On-demand startup creates a page on reveal (including a shown
+  pinned tab) and retains visited tabs. Switching to disabled detaches pages and their bridge,
+  drops catalog registrations and preserves configured tab choices. See PluginStartupBench.
   An open link registers its plugin as a session-only tab choice. It does not reveal a slot, switch tabs,
   or navigate a configured page.
 - A configured plugin can register a same-origin HTTP cut catalog. `PluginCatalogSource` owns the listing,
   image and cut requests. File View uses its ordinary collection cards and cancels image work when leaving.
   Registration is scoped to the live configured page. The host checks limits, origins, source open policy and
   file fingerprints before playback. `VirtualCutTimeline` resolves overlaps while retaining authored IDs for
-  resume. `VirtualCutLifecycle` owns the window's current cut, catalog request, bounded resume anchors and
-  original-file edit context. A revised cut reuses a saved source time only when both row ID and source
+  resume. `VirtualCutLifecycle` owns the window's current cut, catalog request and bounded resume anchors.
+  CutEditorRegistration supplies a per-window CutEditing instance on the first editing command.
+  Plugins/CutEditorPlugin owns original-file context and revision reloads. CutEditorHost keeps the
+  media open, authorization and transport operations in the window. Disabling the editor drops
+  handles, cancels revision work and invalidates outstanding editor opens. Catalog removal also
+  invalidates the corresponding context. Saved cut playback, Highlights and Replay remain in core.
+  This is a built-in Swift plugin. Define FRAMESCRUB_NO_CUT_EDITOR to omit its implementation.
+  Export coordination is also lazy and independent of cut editing. See the local-cut lifecycle bench.
+  A revised cut reuses a saved source time only when both row ID and source
   fingerprint match. `VirtualCutSession` owns the source-open ticket, deferred scrub and warm reader.
   A replacement or shutdown invalidates the ticket and cancels pending work. Home keeps the pending
   gesture target while suspending its timer. `VirtualCutPlayback` owns seek generations and transitions. The window
@@ -608,13 +622,17 @@ exercises prompt reuse and dismissal through the window's export coordinator.
 The coordinator parks the reusable views on focus loss. A return to a source waits for presentation.
 Window scenarios live in `PlayerWindowController+ReviewBench` and `PlayerWindowController+AtlasBench`.
 
-`PreviewWorkQueue` admits jobs from Grid, Conveyor, Atlas, Mosaic and activity measurement.
-Each scheduler can replace its own waiting job. One job at a time may use a particular ReadCache,
-with a single network reader across this queue. A visible request interrupts competing analysis.
-Interrupted analysis retries its window after foreground readiness. Cancelling an admitted request
-preserves the reservation until it unwinds. Catalog restoration uses a separate utility slot.
-Filmstrip and pointer previews retain their foreground scheduling. They share the player's
-`PreviewImagePool` with these browsers. `GridPreviewDecoder` checks source and rotation, fits
+`PreviewWorkQueue` coordinates timeline and review work across windows. Playback retains its own
+decoder and signals when cold preview reads should yield and resume. Priority descends from pointer
+preview through visible film, visible Grid/Conveyor/Atlas/Mosaic tiles, activity analysis and film
+prewarm. One job per owner may wait. Only one admitted job can use a given ReadCache and only one
+network preview runs across this queue. Cancellation is cooperative. A slot stays occupied until
+the worker returns, even if an underlying read takes longer. Catalog restoration uses a separate slot.
+`PreviewProvider` waits out read throttling outside the queue and parks the latest pointer request
+until playback is ready. Leaving the pointer target cancels it. FilmstripPreviewLoader withdraws
+queued prewarm for visible cells. These views share the player's `PreviewImagePool`.
+See [resource measurements](bench/2026-12-13-resource-management.md).
+`GridPreviewDecoder` checks source and rotation, fits
 oversize posters on the worker, and collects each moving tile in one sequential decode.
 The first ready sequence starts one finite timer. Subsequent tiles join its elapsed time and
 cannot restart a completed wave. Changing the view, visibility or file invalidates pending deliveries.
