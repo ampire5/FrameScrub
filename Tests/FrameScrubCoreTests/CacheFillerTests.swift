@@ -155,6 +155,39 @@ import Testing
         #expect(cache.usedBytes <= budget)
     }
 
+    @Test func pacedLocalReverseDeliversTheLatestColdFocusAndLetsTheNextTurnProceed() async throws {
+        let (source, index) = try openIndexed(Fixtures.h264)
+        let decoder = try VideoDecoder(source: source, index: index)
+        try decoder.seek(toFrame: 300)
+        let focus = try #require(try decoder.nextFrame())
+        let budget = focus.byteSize * 12
+        let cache = FrameCache(budgetBytes: budget)
+        cache.insert(focus)
+        let filler = CacheFiller(url: source.url, index: index, cache: cache,
+                                 estimatedFrameBytes: focus.byteSize, playbackLookahead: 30)
+        filler.setFocus(301, mode: .paused)
+        filler.setFocus(300, mode: .paused, direction: -1)
+        filler.start()
+        defer { filler.stop() }
+        try #require(await eventually { cache.hasReadyFrame(299) })
+
+        // The backward worker has measured a chunk. These quick inputs move past its ready run.
+        try #require(!cache.isResolved(277))
+        for target in [280, 278, 277] { filler.setFocus(target, mode: .paused, direction: -1) }
+        // A 12-frame budget normally plans seven frames behind the focus.
+        // The forecast can take up the two forward slots and reach frame 268.
+        try #require(await eventually { cache.hasReadyFrame(277) && cache.hasReadyFrame(268) })
+        let reached = try #require(cache.frame(277))
+        #expect(readFrameNumber(reached.pixelBuffer) == 277)
+
+        try #require(!cache.isResolved(284))
+        filler.setFocus(284, mode: .paused, direction: 1)
+        try #require(await eventually { cache.hasReadyFrame(284) })
+        let turned = try #require(cache.frame(284))
+        #expect(readFrameNumber(turned.pixelBuffer) == 284)
+        #expect(cache.usedBytes <= budget)
+    }
+
     // The h264 fixture has keyframes at 0, 250 and 500; 400 MiB holds ~130 frames, a paused window ~70 behind the focus
     // and ~46 ahead of it.
 

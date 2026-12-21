@@ -139,7 +139,7 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
 - The seek bar exposes the timeline as a separate accessibility slider alongside its transport controls.
   Slider adjustments use the existing time-based seek path for source files and virtual cuts. The window
   observes VoiceOver state changes to keep playback controls available even while paused.
-  The transport exposes its visible buttons as an accessibility group. When the full row cannot fit, Play/Pause
+  The transport groups navigation, audio and speed, and viewing actions on three adjacent surfaces. It exposes its visible buttons as an accessibility group. When the full row cannot fit, Play/Pause
   and ±10 seconds keep their targets and the More menu reuses the secondary actions. Focus follows controls into
   the menu button and back to the original action when it fits again.
   When a paused source seek waits for its picture, the timeline labels the target until `VideoView` confirms
@@ -207,8 +207,8 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   presentation clips an aspect-sized row to the available width. Narrow images use more closely spaced samples, within
   the same screenful limit as the full strip. `SeekBarView` chooses the samples and interpolates the actual
   position between their times. The view repositions retained thumbnail layers and the row together beneath a fixed
-  playhead, drawing only new pictures. A shared Filmstrip popover controls side crop and stretch for both
-  strips. Its Mini Strip tab changes only the compact width and height. Fit changes reuse the existing pictures.
+  playhead, drawing only new pictures. The retained settings popover groups scale, image fit, motion and mini dimensions
+  on separate pages. Crop & Fit applies to both strips, including both rows of Playhead Focus. Fit changes reuse the existing pictures.
   Both strips place whole-file progress under the thumbnails. The full strip's larger progress rail shows its own
   hover time and seeks on that same linear scale.
   Passive native glass backdrops share the over-media palette and leave timeline hit testing with the owning views. Hover
@@ -236,9 +236,20 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   Its detail row shows the virtual-cut fragment. Virtual-cut hover maps the target to source time,
   with a frame index when the session already has the exact source index.
 - Filmstrip clicks capture the time under the pointer at mouse-down and seek on release through the normal player path.
-  After a paused Whole File Lens click lands on the requested frame, `SeekBarView` keeps that projection until
-  playback resumes or the position changes. The playhead coasts within that projection on the existing finite
-  main-run-loop transition timer. Elsewhere distant clicks can briefly blend the old and destination geometry.
+  For source Playhead Focus, `TimelineFilmLayout` combines whole-file anchors and nearby time samples.
+  `TimelineProjection` interpolates the painted sample centers for continuous dragging and edit marks.
+  `SeekBarView` enlarges ready pictures immediately, interpolating the visible cells and their hit areas
+  together for 115 ms unless Reduce Motion is enabled. Only the new hover requests wait 150 ms.
+  The wheel refines the target without seeking. Leaving, folding, changing mode or replacing the
+  source clears the inline lens. The linear rail and the other modes retain the separate pointer preview.
+  Playhead Focus draws bottom-aligned thumbnails directly over the video. The crop setting trims the sides
+  to use more of the available height. `FilmstripGrip` resizes the strip and toggles `FilmstripExpansion`
+  above it. The extra row samples half intervals around playback. It interleaves its center-first requests
+  with those of the main strip after resizing. Both rows draw nearby cached pictures or keyframes until
+  exact indexed frames arrive. Temporary pictures never populate the exact destination cache key. Only spare
+  slots in the bounded batch may request additional fallback keyframes through the existing utility loader. Coarse and mini tiles retain keyframe timestamps. See `TimelineFilmLayoutTests`, `PreviewTests`
+  and `SeekBarBench` with `--offscreen --shots DIR`. See [timings and fixture checks](bench/2026-12-13-double-lens.md).
+  Distant clicks can briefly blend the old and destination geometry on the finite transition timer.
   Thumbnail requests resume for the settled view; intermediate positions never
   reach the decoder. File changes, other position input and hiding cancel the coast.
   The optional frame preview uses `VideoView`'s existing display link while paused. It checks for every ready
@@ -411,7 +422,11 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   The paused local cache keeps more history for a reversal from unit forward steps and leaves upcoming
   frames ready during coarse forward movement. During sustained local backward steps, it shifts the same byte
   budget toward upcoming frames so longer pieces of a GOP can finish before the cursor passes them. Locked
-  regions keep their normal window.
+  regions keep their normal window. For consecutive backward steps on a paused local file with an exact
+  index, CacheFiller estimates how many frames will pass while the decoder seeks and decodes the first
+  picture. The window borrows up to its existing forward allowance and eviction follows that shift.
+  Direction changes, jumps, region locks, index replacement and budget changes reset the prediction.
+  No speculative reads are added to the network or HLS paths.
   For distant, paused seeks deep inside a local GOP, the filler can retain the current and previous landing
   with their eight preceding frames. It reserves room in the fill window for the previous landing.
   FrameCache gives these ranges eviction priority within its existing byte budget, including packed entries.
@@ -479,7 +494,8 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   uses the latest available snapshot without waiting for the worker. A reversed frame step seeds a bounded
   velocity estimate with the new sign while the regular averaging span fills.
 - On the first video-to-Recent transition, `PlayerWindowController` takes the browser and toolbar from its
-  window's `HomeReturnPreparation`. While the player is visible, preparation builds the native controls and
+  window's `HomeReturnPreparation`. A new open pauses any unfinished preparation. The first
+  submitted video drawable lets it resume. While the player is visible, preparation builds the native controls and
   lays them out in an unordered window across main-run-loop turns. A return can consume partial progress.
   HomeScreenKit starts sidebar and listing requests when Home is presented. The player releases preparation on
   transfer or shutdown and reuses the installed Home on later visits. When Home covers a closed file,
@@ -668,6 +684,10 @@ the worker returns, even if an underlying read takes longer. Catalog restoration
 `PreviewProvider` waits out read throttling outside the queue and parks the latest pointer request
 until playback is ready. Leaving the pointer target cancels it. FilmstripPreviewLoader withdraws
 queued prewarm for visible cells. These views share the player's `PreviewImagePool`.
+PlayerCore weakly tracks the current pool. It applies the active memory pressure factor even when
+a pool arrives late. Hidden windows release pooled images during pressure. Eviction chooses speculative
+images first, then images of the inactive view, then the active view's least recently used images.
+A switch between review and timeline can reuse the entire pool without a flush.
 See [resource measurements](bench/2026-12-13-resource-management.md).
 `GridPreviewDecoder` checks source and rotation, fits
 oversize posters on the worker, and collects each moving tile in one sequential decode.
@@ -701,6 +721,13 @@ snapshot of the map and returns a plan. Published excerpts stay fixed until the 
 `CameraWorkspace` owns discovery, the active director and the pending return. It uses the shared folder read. One pending discovery waits
 alongside folder navigation, and navigation takes priority if it opens a different file. Switch Camera requests
 the alternate at the displayed source time on first discovery and reuses the pair on subsequent presses.
+Manual landing uses the prepared demuxer with read-ahead off. The worker verifies file identity
+and fingerprint on each switch. One inactive exact index (8 MiB combined PTS and keyframe payload)
+and one matching picture (up to 32 MiB) can survive a manual switch. A different target can reuse
+only the verified index. When no version is known, optional departure fingerprinting uses local
+files only. Occlusion, memory pressure and leaving the pair drop the inactive entry.
+See [the performance audit](bench/2026-12-13-viewing-performance.md) and
+`--bench-highlights 06-director-timing` for cold and repeated changes.
 `DirectorSession` verifies file versions and keeps one replaceable preparation. An automatic change can consume
 only a ready exact landing at the requested
 fragment boundary. The destination uses the normal native open, exact index and a seeded decoded frame. There

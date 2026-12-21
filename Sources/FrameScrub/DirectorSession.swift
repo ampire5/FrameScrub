@@ -18,6 +18,7 @@ import FrameScrubCore
     private var manualCompletion: ManualCompletion?
     private var ready: (CameraDecisionPolicy.Request, Boundary, Destination)?
     private var versions: [Int: String] = [:]
+    private var inactive: (camera: Int, angle: DirectorMedia.RetainedAngle)?
 
     // Share the slot even when a session is replaced during an already-entered mounted read.
     private static let worker = DirectorWorker()
@@ -32,6 +33,18 @@ import FrameScrubCore
         if versions[camera] == nil { versions[camera] = version }
     }
     var hasManualPreparation: Bool { manualCompletion != nil }
+
+    func rememberDeparture(_ visit: HighlightsSession) {
+        guard let camera = group.index(of: URL(fileURLWithPath: visit.source.path)), let version = versions[camera],
+              let angle = DirectorMedia.RetainedAngle(identity: visit.source, version: version,
+                                                      index: visit.entryIndex, picture: visit.picture) else {
+            inactive = nil
+            return
+        }
+        inactive = (camera, angle)
+    }
+
+    func discardInactiveCamera() { inactive = nil }
 
     func setMode(_ mode: CameraDecisionPolicy.Mode) {
         guard mode != policy.mode else { return }
@@ -53,7 +66,7 @@ import FrameScrubCore
     }
 
     func prepareManual(camera: Int, at seconds: Double, bounds: Range<Double>? = nil,
-                       requiredCoverageEnd: Double? = nil, player: PlayerCore,
+                       requiredCoverageEnd: Double? = nil, retainDeparture: Bool = false, player: PlayerCore,
                        completion: @escaping ManualCompletion) {
         cancelPending()
         policy.setMode(.pinned(camera))
@@ -64,7 +77,8 @@ import FrameScrubCore
         guard group.index(of: source.url) != camera,
               let request = policy.begin(camera: camera, at: seconds, automatic: false) else { return }
         manualCompletion = completion
-        submit(request, source: source, bounds: bounds, requiredCoverageEnd: requiredCoverageEnd, player: player)
+        submit(request, source: source, bounds: bounds, requiredCoverageEnd: requiredCoverageEnd,
+               retainDeparture: retainDeparture, player: player)
     }
 
     func prepareBoundary(_ bounds: Range<Double>, requiredCoverageEnd: Double? = nil, player: PlayerCore) {
@@ -127,14 +141,17 @@ import FrameScrubCore
     }
 
     private func submit(_ request: CameraDecisionPolicy.Request, source: DirectorMedia.Source, bounds: Range<Double>?,
-                        requiredCoverageEnd: Double?, player: PlayerCore) {
+                        requiredCoverageEnd: Double?, retainDeparture: Bool = false, player: PlayerCore) {
         let url = group.cameras[request.camera].url
         let cancellation = OpenCancellation()
         let expectedVersion = versions[request.camera]
         let departure = group.index(of: source.url)
-        let recordDeparture = (bounds != nil || requiredCoverageEnd != nil) && departure.flatMap { versions[$0] } == nil
+        let needsDepartureVersion = departure.flatMap { versions[$0] } == nil
+        let recordDeparture = needsDepartureVersion && (bounds != nil || requiredCoverageEnd != nil)
+        let retainDeparture = needsDepartureVersion && retainDeparture
+        let retained = !request.automatic && inactive?.camera == request.camera ? inactive?.angle : nil
         let shouldYield = player.previewShouldYield
-        let open = player.preparation(for: url, cancellation: cancellation)
+        let open = player.preparation(for: url, cancellation: cancellation, readAhead: request.automatic)
         self.cancellation = cancellation
         Self.worker.submit(cancellation: cancellation, automatic: request.automatic) { [weak self] in
             guard !cancellation.isCancelled else { return }
@@ -142,7 +159,7 @@ import FrameScrubCore
                 try DirectorMedia.prepare(camera: request.camera, url: url, seconds: request.sourceTime, bounds: bounds,
                     requiredCoverageEnd: requiredCoverageEnd, expectedVersion: expectedVersion, current: source,
                     automatic: request.automatic, cancellation: cancellation, shouldYield: shouldYield,
-                    recordDeparture: recordDeparture, open: open)
+                    recordDeparture: recordDeparture, retainDeparture: retainDeparture, retained: retained, open: open)
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, policy.accepts(request), !cancellation.isCancelled else {

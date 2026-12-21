@@ -44,7 +44,7 @@ import CoreGraphics
          storyboardSource: StashStoryboard.Source? = nil, shouldYield: (@Sendable () -> Bool)? = nil,
          renderThumbnail: PreviewProvider.ThumbnailRenderer? = nil,
          canRenderReadyThumbnail: (@Sendable (Double) -> Bool)? = nil,
-         renderReadyThumbnail: PreviewProvider.ThumbnailRenderer? = nil) {
+         renderReadyThumbnail: PreviewProvider.ThumbnailRenderer? = nil, exactIndexedTimes: Bool = false) {
         mountedOrLocalFile = url.isFileURL
         self.storyboardSource = storyboardSource
         self.width = width
@@ -59,7 +59,8 @@ import CoreGraphics
                                    readCache: cache, policy: settledPolicy, qos: .utility,
                                    imagePool: imagePool, frameCache: frameCache, exactSample: exactSample,
                                    shouldYield: self.shouldYield, renderThumbnail: renderThumbnail,
-                                   canRenderReadyThumbnail: canRenderReadyThumbnail, renderReadyThumbnail: renderReadyThumbnail)
+                                   canRenderReadyThumbnail: canRenderReadyThumbnail, renderReadyThumbnail: renderReadyThumbnail,
+                                   exactIndexedTimes: exactIndexedTimes)
         provider.onDeferred = { [weak self] in
             MainActor.assumeIsolated { self?.deferredForForeground = true }
         }

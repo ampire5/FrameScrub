@@ -818,6 +818,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         else if windowBench.isVirtualCutBench { windowBench.cutBenchOpenStarts += 1 }
         videoView.isParkedOnHome = false
         StartupTrace.beginOpen(url.lastPathComponent)
+        homePreparation?.pause()
         MetadataInspectionQueue.shared.cancel()
         abandonOpening()
         folderWait.cancel()   // a step or delete asked for the file before this one
@@ -834,6 +835,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if core.virtualPlaybackBounds == nil { saveThumbnail() }
         dropSceneSearch()
         lastFrame = nil
+        videoView.onNextPicture = nil
         videoView.clear(keepingPicture: virtualSource != nil)
         cropSampler?.cancel()
         cropSampler = nil
@@ -895,7 +897,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 done?(.failed(failure))
             }
         }
-        scheduleHomePreparation(startingFile: true)
     }
 
     /// Whatever opened or was shown next replaces a file still being read: its answer is dropped and its reads stop.
@@ -1544,14 +1545,16 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         return true
     }
 
-    private func scheduleHomePreparation(startingFile: Bool = false) {
+    private func scheduleHomePreparation() {
 #if DEBUG
         if lifecycleBench?.skipsHomePreparation == true { return }
 #endif
+        // AppKit toolbar layout can block the first video frame. Resume the
+        // detached browser only after submitting a picture for this open.
+        guard lastFrame != nil, videoView.onNextPicture == nil else { return }
         guard home == nil, returnTab == .recent, !isTerminating,
               let window, window.isVisible, !window.isMiniaturized else { return }
         if homePreparation == nil { homePreparation = HomeReturnPreparation(source: makeHomeSource()) }
-        if startingFile { homePreparation?.beginOpening(in: window) }
         homePreparation?.schedule(in: window)
     }
 
@@ -2802,6 +2805,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             }
             failVirtualCutMove(cut, request, reason: "The first frame could not be decoded.")
         }
+        core.onReleaseInactiveMedia = { [weak self] in self?.director?.discardInactiveCamera() }
         core.onColdPreviewMayResume = { [weak self] in
             self?.previewProvider?.resumeAfterPlayback()
             self?.filmstripLoader?.resume()
@@ -4621,6 +4625,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         seekBar.samplesFilmstripByTime = storyboard != nil
         previewKey = key   // set before the provider exists: an unavailable file is not retried until the key changes
         let imagePool = PreviewImagePool(url: info.url, rotationClockwise: rotation)
+        core.attachPreviewImages(imagePool)
         if vr == nil { seekPreviewPool = imagePool }
         if core.config.preview, virtualCut == nil {
             let width = Int(core.config.previewWidth * scale)
@@ -4682,7 +4687,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                                             exactSample: virtualCut != nil || (storyboard != nil && info.isHLS),
                                             storyboardSource: storyboard, shouldYield: core.previewShouldYield,
                                             renderThumbnail: renderThumbnail, canRenderReadyThumbnail: canRenderReadyThumbnail,
-                                            renderReadyThumbnail: renderReadyThumbnail)
+                                            renderReadyThumbnail: renderReadyThumbnail,
+                                            exactIndexedTimes: storyboard == nil && virtualCut == nil)
         loader.mayShowStoryboard = { [weak self] in
             guard let self else { return false }
             return permitsNavigationPictures || (seekBar.allowsVisibleFilmstripRequests && !showsHome && !isTerminating)

@@ -63,6 +63,7 @@ extension PlayerWindowController {
                 await controller.measureHighlightsProgram(scenario, window: window)
             case "05-conveyor-2": await controller.measureConveyor(window: window)
             case "06-director-2": await controller.measureDirector(window: window)
+            case "06-director-timing": await controller.measureDirectorTiming(window: window)
             case "06-director-auto": await controller.measureAutomaticDirector()
             default: HighlightsBench.require(false, "unknown scenario \(scenario)")
             }
@@ -388,6 +389,52 @@ extension PlayerWindowController {
         HighlightsBench.require(refused && core.sourceIdentity == entry, "short camera displaced the covered source")
         print(String(format: "director switch_ms=%.2f manual_pts_delta_ms=%.2f return_delta_ms=%.2f canceled=1 uncovered=1",
                      firstMilliseconds, delta * 1000, returnDelta * 1000))
+    }
+
+    private func measureDirectorTiming(window: NSWindow) async {
+        guard let entry = core.sourceIdentity, let index = core.index else {
+            HighlightsBench.require(false, "missing initial camera and index")
+            return
+        }
+        focusVideo()
+        let frame = index.frameNumber(forSeconds: 7.6)
+        core.seekReviewFrame(frame)
+        let initial = await HighlightsBench.wait { lastFrame?.pts == index.pts(forFrame: frame) }
+        HighlightsBench.require(initial, "initial camera picture unavailable")
+
+        for trial in 0..<8 {
+            guard let source = core.sourceIdentity, let sourceIndex = core.index else { return }
+            // Repeat at the visible time, then move to an unprepared point and repeat there.
+            if trial == 4 {
+                let moved = sourceIndex.frameNumber(forSeconds: 12.32)
+                core.seekReviewFrame(moved)
+                let ready = await HighlightsBench.wait { lastFrame?.pts == sourceIndex.pts(forFrame: moved) }
+                HighlightsBench.require(ready, "could not change the active camera time")
+            }
+            let sourceTime = sourceIndex.seconds(forPTS: lastFrame?.pts ?? sourceIndex.zeroPTS)
+            let started = HighlightsBench.now
+            let cpu = StartupTrace.threadCPU()
+            pressHighlightsShortcut("C", keyCode: 8, in: window)
+            let commandCPU = StartupTrace.threadCPU() - cpu
+            let adopted = await HighlightsBench.wait { core.sourceIdentity != source }
+            let adoption = (HighlightsBench.now - started) * 1000
+            let presented = await HighlightsBench.wait { highlightsLanding == nil && highlights == nil }
+            let presentation = (HighlightsBench.now - started) * 1000
+            guard adopted, presented, let alternate = core.sourceIdentity, let alternateIndex = core.index,
+                  let picture = lastFrame else {
+                HighlightsBench.require(false, "camera switch \(trial + 1) did not present a picture")
+                return
+            }
+            let expected = alternateIndex.frameNumber(before: sourceTime.nextUp)
+            let delta = abs(alternateIndex.seconds(forPTS: picture.pts) - sourceTime)
+            let nearestDelta = [expected, min(expected + 1, alternateIndex.frameCount - 1)].map {
+                abs(alternateIndex.seconds(forFrame: $0) - sourceTime)
+            }.min() ?? .infinity
+            HighlightsBench.require((alternate == entry) == (trial % 2 == 1) && core.isPaused && delta <= nearestDelta + 1e-9,
+                                    "camera switch \(trial + 1) landed at the wrong presentation time")
+            print(String(format: "director timing trial=%d command_cpu_ms=%.3f adoption_ms=%.2f presentation_ms=%.2f pts_delta_ms=%.2f",
+                         trial + 1, commandCPU, adoption, presentation, delta * 1000))
+        }
     }
 
     private func captureHighlightsBench(_ label: String, window: NSWindow) async {

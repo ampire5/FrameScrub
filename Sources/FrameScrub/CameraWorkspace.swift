@@ -155,7 +155,8 @@ extension PlayerWindowController {
         let time = review?.lastPictureTime ?? visit.seconds
         core.pause()
         director.prepareManual(camera: camera, at: time, bounds: span?.range,
-                               requiredCoverageEnd: review?.plan.spans.last?.end, player: core) { [weak self, weak director] result in
+                               requiredCoverageEnd: review?.plan.spans.last?.end, retainDeparture: review == nil && core.canRetainInactiveMedia,
+                               player: core) { [weak self, weak director] result in
             guard let self, let director, self.director === director, highlights === visit,
                   core.sourceIdentity == identity, !showsHome else {
                 (try? result.get())?.prepared.discard()
@@ -166,6 +167,7 @@ extension PlayerWindowController {
                 if let review, let request = review.playback.seek(review.playback.position, playing: review.playback.wantsPlayback) {
                     moveHighlights(review, request: request, angle: angle)
                 } else {
+                    if review == nil, visit.source == identity, core.canRetainInactiveMedia { director.rememberDeparture(visit) }
                     installCamera(angle, bounds: 0..<angle.duration)
                     leaveHighlights(frame: angle.frame.number)
                 }

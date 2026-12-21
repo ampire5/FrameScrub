@@ -29,10 +29,11 @@ final class TransportControls: NSView, NSPopoverDelegate {
     var onVRCommand: ((Command) -> Void)?
     var makeVRMenu: (() -> NSMenu?)?
     var onHold: (() -> Void)?
-    private static let width: CGFloat = 276
+    private static let width: CGFloat = 296
     static let compactWidth: CGFloat = 126
     private let plate = TransportControls.plate()
-    private let separator = NSView()
+    private let audioPlate = TransportControls.plate()
+    private let viewPlate = TransportControls.plate()
     private let play = TransportControls.button("play.fill", "Play / pause (Space)")
     private let back = TransportControls.button("gobackward.10", "Back 10 seconds")
     private let forward = TransportControls.button("goforward.10", "Forward 10 seconds")
@@ -72,7 +73,7 @@ final class TransportControls: NSView, NSPopoverDelegate {
     /// Actual capsule bounds in the timeline's coordinates.
     var occupiedRects: [NSRect] {
         guard let host = superview else { return [] }
-        return [plate.convert(plate.bounds, to: host)]
+        return [plate, audioPlate, viewPlate].filter { !$0.isHidden }.map { $0.convert($0.bounds, to: host) }
     }
 
     init() {
@@ -82,10 +83,9 @@ final class TransportControls: NSView, NSPopoverDelegate {
         setAccessibilityRole(.group)
         setAccessibilityLabel("Playback controls")
         addSubview(plate)
-        separator.wantsLayer = true
-        separator.layer?.backgroundColor = Chrome.Palette.overMedia.separator.cgColor
-        plate.addSubview(separator)
-        for button in buttons { plate.addSubview(button) }
+        addSubview(audioPlate)
+        addSubview(viewPlate)
+        for button in buttons { addSubview(button) }
         let actions: [(NSButton, Selector)] = [(back, #selector(backClicked)), (play, #selector(playClicked)),
             (forward, #selector(forwardClicked)), (mute, #selector(muteClicked)), (volume, #selector(volumeClicked)),
             (speed, #selector(speedClicked)), (vr, #selector(vrClicked)), (full, #selector(fullClicked)),
@@ -149,8 +149,9 @@ final class TransportControls: NSView, NSPopoverDelegate {
 
     override func layout() {
         super.layout()
-        plate.frame = bounds
-        separator.isHidden = !more.isHidden
+        audioPlate.isHidden = !more.isHidden
+        viewPlate.isHidden = !more.isHidden
+        plate.frame = more.isHidden ? NSRect(x: 0, y: 0, width: 98, height: bounds.height) : bounds
         if !more.isHidden {
             for (i, button) in [back, play, forward, more].enumerated() {
                 button.frame = NSRect(x: 4 + CGFloat(i * 30), y: 3, width: 28, height: 28)
@@ -161,11 +162,12 @@ final class TransportControls: NSView, NSPopoverDelegate {
             NSRect(x: x, y: 3, width: width, height: 28)
         }
         for (i, button) in [back, play, forward].enumerated() { button.frame = position(5 + CGFloat(i * 30), 28) }
-        separator.frame = NSRect(x: 98, y: 8, width: 1, height: 18)
-        mute.frame = position(105, 28)
-        volume.frame = position(133, 36)
-        speed.frame = position(172, 40)
-        var x: CGFloat = 213
+        audioPlate.frame = NSRect(x: 104, y: 0, width: 118, height: bounds.height)
+        viewPlate.frame = NSRect(x: 228, y: 0, width: bounds.width - 228, height: bounds.height)
+        mute.frame = position(109, 28)
+        volume.frame = position(137, 36)
+        speed.frame = position(177, 40)
+        var x: CGFloat = 233
         for (button, stride) in vrItems where !button.isHidden {
             button.frame = position(x, stride - 2)
             x += stride
@@ -384,7 +386,6 @@ final class TransportControls: NSView, NSPopoverDelegate {
     override func mouseDown(with event: NSEvent) {}
     override func mouseDragged(with event: NSEvent) {}
     private func isOverVolume(_ point: NSPoint) -> Bool {
-        let point = plate.convert(point, from: self)
         return !volume.isHidden && (mute.frame.contains(point) || volume.frame.contains(point))
     }
 
@@ -407,5 +408,5 @@ final class TransportControls: NSView, NSPopoverDelegate {
         return true
     }
 
-    override func scrollWheel(with event: NSEvent) { handleVolumeScroll(event) }
+    override func scrollWheel(with event: NSEvent) { _ = handleVolumeScroll(event) }
 }

@@ -81,6 +81,8 @@ public final class PlayerCore {
     private var baseBudget: Int
     /// 1, or less while the system is short of memory (`watchMemoryPressure`).
     private var pressureFactor = 1.0
+    package var onReleaseInactiveMedia: (() -> Void)?
+    package var canRetainInactiveMedia: Bool { viewingVisible && pressureFactor == 1 }
     public let cache: FrameCache
     public let clock: PlaybackClock
 
@@ -138,7 +140,21 @@ public final class PlayerCore {
     }
 
     /// Also covers the entry/exit seeks, when no fragment owns the playback bounds.
-    public var isHighlightReview = false
+    public var isHighlightReview = false {
+        didSet { if oldValue != isHighlightReview { adaptPreviewMemory() } }
+    }
+
+    private weak var previewImages: PreviewImagePool?
+    package func attachPreviewImages(_ pool: PreviewImagePool) {
+        previewImages = pool
+        adaptPreviewMemory()
+    }
+
+    private func adaptPreviewMemory() {
+        previewImages?.adapt(reviewing: isHighlightReview, visible: viewingVisible, pressure: pressureFactor)
+        if !canRetainInactiveMedia { onReleaseInactiveMedia?() }
+    }
+
 
     public var reviewTransport: ReviewTransport {
         ReviewTransport(paused: isPaused, speed: speed, direction: direction, shuttle: shuttleSpeed,
@@ -393,7 +409,8 @@ public final class PlayerCore {
     /// Making it touches nothing: even the volume's kind (a `statfs`, which waits for an SMB server) is asked when it
     /// runs. `cancellation` stops it while it reads.
     public func preparation(for url: URL, cancellation: OpenCancellation? = nil, expectedVersion: String? = nil,
-                            resolved: ResolvedVideo? = nil, webStream: Bool = false) -> @Sendable () throws -> PreparedOpen {
+                            resolved: ResolvedVideo? = nil, webStream: Bool = false,
+                            readAhead: Bool = true) -> @Sendable () throws -> PreparedOpen {
         let config = config, factor = pressureFactor, resumeStore = resumeStore
         let byteSource = byteSource
         return {
@@ -438,7 +455,7 @@ public final class PlayerCore {
             if let expectedVersion, try VirtualCutMediaVersion.read(from: readCache) != expectedVersion {
                 throw VirtualCutMediaVersion.Changed()
             }
-            let source = try MediaSource(url: mediaURL, readCache: readCache)
+            let source = try MediaSource(url: mediaURL, readCache: readCache, readAhead: readAhead)
             if let identity { FileFactsStore.shared.store(source.metadata, identity: identity) }
             readCache.mediaBytesPerSecond = source.bytesPerSecond
             readCache.probe = StreamProbe(source)
@@ -595,6 +612,7 @@ public final class PlayerCore {
         // Persist only an observed display date: Home may have hidden this paused video for hours.
         rememberPosition()
         nextReviewBounds = nil
+        previewImages = nil
         isHighlightReview = false
         virtualPlaybackBounds = nil
         exportFlag?.cancel()
@@ -1682,6 +1700,7 @@ public final class PlayerCore {
     public func setViewingVisible(_ visible: Bool) {
         guard viewingVisible != visible else { return }
         viewingVisible = visible
+        adaptPreviewMemory()
         if visible, displayedFrame != nil, url != nil { recordActualView(persistImmediately: true) }
     }
 
@@ -2767,6 +2786,7 @@ public final class PlayerCore {
     /// Scales the cache budget for memory pressure; stays in force across `apply`.
     func setMemoryPressureFactor(_ factor: Double) {
         pressureFactor = factor
+        adaptPreviewMemory()
         cache.budgetBytes = Int(Double(baseBudget) * factor)
         readCache?.budgetBytes = readCacheBudget(factor)
     }

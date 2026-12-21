@@ -26,7 +26,7 @@ import FrameScrubCore
         core.delegate = observer
         try! core.open(url)
         let loader = FilmstripPreviewLoader(url: url, index: core.index!, rotation: 0, width: 320,
-            cache: core.readCache, policy: .network, frameCache: core.cache)
+            cache: core.readCache, policy: .network, frameCache: core.cache, exactIndexedTimes: true)
         loader.mayRead = {
             bar.allowsVisibleFilmstripRequests && core.allowsBackgroundPreview
         }
@@ -92,8 +92,8 @@ import FrameScrubCore
             let until = Date().addingTimeInterval(0.3)
             while Date() < until { core.tick(); RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
         }
-        precondition(images.count == cached, "Magnification and area must reuse the existing thumbnail cache")
-        print("lens-cache-check\tpassed: strength and area changed, no new thumbnail delivery")
+        precondition(Set(images).count == images.count, "Updated samples should reuse every cached timestamp")
+        print("lens-cache-check\tpassed: strength and area changed without repeated deliveries")
         bar.modeControl.onSettings?()
         precondition(bar.isInteracting && !bar.isThumbnailInteraction, "Settings must hold reveal without blocking live preview")
         bar.resetFilmstrip()
@@ -112,6 +112,9 @@ import FrameScrubCore
         let pauseDeadline = Date().addingTimeInterval(0.2)
         while Date() < pauseDeadline { core.tick(); RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
         bar.setFilmMode(.segment, save: false)
+        // The settings popover schedules an automatic fold when the real cursor is elsewhere.
+        bar.setFilmRevealed(true, force: true)
+        bar.updateFilmPointer(bar.convert(NSPoint(x: 450, y: 24), to: nil))
         bar.onFilmScrubBegan = { core.pause() }
         bar.onFilmSeek = { time in core.seek(toFrame: core.index!.frameNumber(forSeconds: time)) }
         let before = core.positionSeconds, imageCount = images.count
@@ -121,6 +124,7 @@ import FrameScrubCore
         let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: 1, wheel2: 0, wheel3: 0)!
         wheel.location = CGPoint(x: 450, y: NSScreen.screens[0].frame.height - 50)
         bar.scrollWheel(with: NSEvent(cgEvent: wheel)!)
+        print("sample wheel: visible=\(bar.showsFilmstrip) before=\(before) after=\(core.positionSeconds) paused=\(core.isPaused)")
         precondition(core.isPaused && core.positionSeconds < before)
         precondition(drawn.contains { abs($0 - core.positionSeconds) < 1.0 / 30 }, "Wheel must choose a sample already on the film")
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))

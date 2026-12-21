@@ -21,17 +21,6 @@ import HomeScreenKit
         self.source = source
     }
 
-    // File probing is already on its worker. The detached browser and split can be reused even
-    // when Close arrives as soon as the first frame is decoded.
-    func beginOpening(in window: NSWindow) {
-        guard window.isVisible, !window.isMiniaturized, !NSApp.isHidden, step != .done else { return }
-        if step == .browser { advance(in: window) }
-        if browser != nil, home == nil {
-            home = HomeView(source: source)
-            home?.fileTabsEnabled = true
-        }
-    }
-
     func schedule(in window: NSWindow) {
         guard timer == nil, step != .done else { return }
         // One pending slice; default mode leaves mouse tracking and modal loops alone.

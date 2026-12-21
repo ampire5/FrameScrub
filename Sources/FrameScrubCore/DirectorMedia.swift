@@ -3,6 +3,9 @@ import Foundation
 
 /// Worker-only verification and picture preparation for a member of an explicitly chosen pair.
 public enum DirectorMedia {
+    private static let maximumIndexedFrames = (8 << 20) / MemoryLayout<Int64>.stride
+    private static let maximumPictureBytes = 32 << 20
+
     public struct Source: Sendable {
         public let identity: MediaFileIdentity
         let index: FrameIndex
@@ -28,6 +31,30 @@ public enum DirectorMedia {
         public let departureVersion: String?
         public var seconds: Double { index.seconds(forPTS: frame.pts) }
         public var duration: Double { prepared.source.durationSeconds }
+    }
+
+    /// One departing picture and its index. Reuse requires a fresh identity and version check.
+    public struct RetainedAngle: Sendable {
+        fileprivate let identity: MediaFileIdentity
+        fileprivate let version: String
+        fileprivate let index: FrameIndex
+        fileprivate let picture: DecodedFrame?
+
+        public init?(identity: MediaFileIdentity, version: String, index: FrameIndex, picture: DecodedFrame) {
+            // Bound the combined PTS and keyframe payload to the cut index allowance.
+            guard index.isExact, (1...DirectorMedia.maximumIndexedFrames).contains(index.frameCount),
+                  index.keyframes.count <= ((8 << 20) - index.frameCount * MemoryLayout<Int64>.stride)
+                    / MemoryLayout<Int>.stride else { return nil }
+            self.identity = identity
+            self.version = version
+            self.index = index
+            if (0..<index.frameCount).contains(picture.number), index.pts(forFrame: picture.number) == picture.pts,
+               picture.byteSize <= DirectorMedia.maximumPictureBytes {
+                self.picture = picture
+            } else {
+                self.picture = nil
+            }
+        }
     }
 
     /// Reopen only the entry file. Its index may have come from a full scan,
@@ -70,7 +97,7 @@ public enum DirectorMedia {
     public static func prepare(camera: Int, url: URL, seconds: Double, bounds: Range<Double>?,
                                requiredCoverageEnd: Double?, expectedVersion: String?, current: Source, automatic: Bool,
                                cancellation: OpenCancellation, shouldYield: @escaping @Sendable () -> Bool,
-                               recordDeparture: Bool = false,
+                               recordDeparture: Bool = false, retainDeparture: Bool = false, retained: RetainedAngle? = nil,
                                open: @Sendable () throws -> PreparedOpen) throws -> Destination? {
         let obsolete: @Sendable () -> Bool = { cancellation.isCancelled || (automatic && shouldYield()) }
         guard !obsolete() else { throw CancellationError() }
@@ -98,17 +125,34 @@ public enum DirectorMedia {
               requiredCoverageEnd.map({ $0 <= duration }) ?? true else {
             throw Failure.noCoverage
         }
-        let (version, alternate) = try verifiedSource(prepared, identity: identity, cache: cache,
-                                                      expectedVersion: expectedVersion, obsolete: obsolete)
+        let version = try verifiedVersion(cache, expected: expectedVersion, obsolete: obsolete)
+        let reuse = retained.flatMap { retained in
+            retained.identity == identity && retained.version == version
+                && retained.index.timeBase == prepared.source.timeBase && retained.index.zeroPTS == prepared.source.startPTS
+                ? retained : nil
+        }
+        let index = try reuse?.index ?? exactIndex(for: prepared, cache: cache, obsolete: obsolete)
+        let alternate = Source(identity: identity, index: index, cache: cache, rotation: prepared.source.rotationClockwise)
         let sampleEnd = automatic ? min(bounds?.upperBound ?? duration, seconds + 0.8) : nil
         if automatic, sampleEnd.map({ $0 - seconds < 0.6 }) ?? true { return nil }
-        let result = try inspect(alternate, at: seconds, bounds: bounds, sampleEnd: sampleEnd, obsolete: obsolete)
+        // The worker has sole use of the read-ahead-free manual demuxer until the prepared open is handed off.
+        let result = try inspect(alternate, at: seconds, bounds: bounds, sampleEnd: sampleEnd,
+                                 preparedSource: automatic ? nil : prepared.source,
+                                 retainedPicture: reuse?.picture, obsolete: obsolete)
         if automatic {
             let existing = try inspect(current, at: seconds, bounds: bounds, sampleEnd: sampleEnd, obsolete: obsolete)
             guard CameraDecisionPolicy.prefers(result.quality, over: existing.quality) else { return nil }
         }
         guard !obsolete() else { throw CancellationError() }
-        let departureVersion = recordDeparture ? try VirtualCutMediaVersion.read(from: current.cache) : nil
+        let departureVersion: String?
+        if recordDeparture {
+            departureVersion = try VirtualCutMediaVersion.read(from: current.cache)
+        } else if retainDeparture, !prepared.policy.isNetwork, !NetworkPolicy.isOnNetworkVolume(current.url) {
+            // Repeat-switch reuse is optional. Only the local switch may read an extra departure fingerprint.
+            departureVersion = try? VirtualCutMediaVersion.read(from: current.cache)
+        } else {
+            departureVersion = nil
+        }
         guard !obsolete() else { throw CancellationError() }
         guard identity.isCurrent else { throw Failure.changed }
         guard !obsolete() else { throw CancellationError() }
@@ -122,22 +166,31 @@ public enum DirectorMedia {
     /// The Mosaic preview and the final handoff must agree on media version and the PTS origin.
     static func verifiedSource(_ prepared: PreparedOpen, identity: MediaFileIdentity, cache: ReadCache,
                                expectedVersion: String?, obsolete: @escaping @Sendable () -> Bool) throws -> (String, Source) {
-        let version = try VirtualCutMediaVersion.read(from: cache)
-        guard expectedVersion.map({ $0 == version }) ?? true else { throw Failure.changed }
-        guard !obsolete() else { throw CancellationError() }
+        let version = try verifiedVersion(cache, expected: expectedVersion, obsolete: obsolete)
+        let index = try exactIndex(for: prepared, cache: cache, obsolete: obsolete)
+        return (version, Source(identity: identity, index: index, cache: cache, rotation: prepared.source.rotationClockwise))
+    }
 
-        // Keep only one exact angle index. Use header-only extraction and the existing 8 MiB cut-index limit.
-        let maxFrames = (8 << 20) / MemoryLayout<Int64>.stride
+    private static func verifiedVersion(_ cache: ReadCache, expected: String?,
+                                        obsolete: @Sendable () -> Bool) throws -> String {
+        let version = try VirtualCutMediaVersion.read(from: cache)
+        guard expected.map({ $0 == version }) ?? true else { throw Failure.changed }
+        guard !obsolete() else { throw CancellationError() }
+        return version
+    }
+
+    private static func exactIndex(for prepared: PreparedOpen, cache: ReadCache,
+                                   obsolete: @escaping @Sendable () -> Bool) throws -> FrameIndex {
+        // Use header-only extraction and the existing 8 MiB cut-index limit.
         let indexCache = try PreviewByteSource.makeCache(sharing: cache, isCancelled: obsolete)
-        guard prepared.source.approximateIndex().frameCount <= maxFrames,
+        guard prepared.source.approximateIndex().frameCount <= maximumIndexedFrames,
               let index = try MediaSource.containerIndex(url: prepared.url, readCache: indexCache, isCancelled: obsolete),
-              index.isExact, index.frameCount > 0, index.frameCount <= maxFrames,
+              index.isExact, (1...maximumIndexedFrames).contains(index.frameCount),
               index.timeBase == prepared.source.timeBase, index.zeroPTS == prepared.source.startPTS else {
             throw Failure.exactIndexUnavailable
         }
         guard !obsolete() else { throw CancellationError() }
-        let alternate = Source(identity: identity, index: index, cache: cache, rotation: prepared.source.rotationClockwise)
-        return (version, alternate)
+        return index
     }
 
     private struct Sample {
@@ -182,19 +235,29 @@ public enum DirectorMedia {
     }
 
     private static func inspect(_ source: Source, at seconds: Double, bounds: Range<Double>?, sampleEnd: Double?,
+                                preparedSource: MediaSource? = nil, retainedPicture: DecodedFrame? = nil,
                                 obsolete: @escaping @Sendable () -> Bool) throws -> (frame: DecodedFrame, quality: [CameraDecisionPolicy.Quality]) {
         let index = source.index
         guard let target = landingFrame(at: seconds, bounds: bounds, index: index) else { throw Failure.noCoverage }
-        let cache = try PreviewByteSource.makeCache(sharing: source.cache, isCancelled: obsolete)
-        let media = try MediaSource(url: source.url, readCache: cache, readAhead: false)
+        let pts = index.pts(forFrame: target)
+        if let retainedPicture, sampleEnd == nil, retainedPicture.number == target, retainedPicture.pts == pts {
+            return (retainedPicture, [])
+        }
+        let media: MediaSource
+        if let preparedSource {
+            media = preparedSource
+        } else {
+            let cache = try PreviewByteSource.makeCache(sharing: source.cache, isCancelled: obsolete)
+            media = try MediaSource(url: source.url, readCache: cache, readAhead: false)
+        }
         let decoder = try VideoDecoder(source: media, index: index, preferHardware: true,
                                        allowVideoToolboxBackend: true, softwareThreads: 1)
         decoder.diagnosticRole = "highlights-director"
         try decoder.seek(toFrame: target)
         decoder.skipNonReference(before: target)
         guard let landing = try decoder.nextFrame(keepingPrerollFrom: nil, isObsolete: obsolete, onPreroll: { _ in }),
-              landing.pts == index.pts(forFrame: target), landing.number == target,
-              landing.byteSize <= 32 << 20 else { throw Failure.pictureUnavailable }
+              landing.pts == pts, landing.number == target,
+              landing.byteSize <= maximumPictureBytes else { throw Failure.pictureUnavailable }
         decoder.skipNonReference(before: nil)
         guard let end = sampleEnd else { return (landing, []) }
         let renderer = FrameImageRenderer()

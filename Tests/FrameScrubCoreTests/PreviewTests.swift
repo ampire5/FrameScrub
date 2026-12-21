@@ -122,6 +122,24 @@ import Testing
         #expect(abs(try #require(second.value.first).frameSeconds - 250.0 / 30) < 0.00001)
     }
 
+    @Test func filmstripOptInCanRequestAnExactFrameBesideAnOrdinaryKeyframeSample() async throws {
+        let url = Fixtures.url(Fixtures.h264)
+        let (_, index) = try openIndexed(Fixtures.h264)
+        let provider = PreviewProvider(url: url, index: index, rotationClockwise: 0, widthPixels: 160,
+                                       exactIndexedTimes: true)
+        defer { provider.stop() }
+        let images = collect(provider)
+        let detail = index.seconds(forFrame: 252)
+        provider.request(seconds: detail)
+        try #require(await eventually { images.value.count == 1 })
+        #expect(images.value[0].frameSeconds == detail)
+        #expect(provider.canReuse(seconds: detail))
+
+        provider.request(seconds: detail + 0.0001)
+        try #require(await eventually { images.value.count == 2 })
+        #expect(images.value[1].frameSeconds == index.seconds(forFrame: 250))
+    }
+
     @Test func smallFilmImageDoesNotReduceHoverResolution() async throws {
         let url = Fixtures.url(Fixtures.h264)
         let (_, index) = try openIndexed(Fixtures.h264)
@@ -201,6 +219,37 @@ import Testing
         #expect(!approximate.canReuse(seconds: 251.0 / 30))
     }
 
+    @Test func previewMemoryFollowsDemandWithoutFlushingOtherViews() throws {
+        let (source, index) = try openIndexed(Fixtures.h264)
+        let frame = try #require(try VideoDecoder(source: source, index: index).nextFrame())
+        let image = try #require(FrameImageRenderer().thumbnail(for: frame, rotationClockwise: 0, width: 160))
+        let bytes = image.bytesPerRow * image.height
+        let pool = PreviewImagePool(url: source.url, rotationClockwise: 0, budgetBytes: 4 * bytes)
+        for pts in 0..<4 { pool.set(image, pts: Int64(pts), widthPixels: 160) }
+        pool.set(image, pts: 4, widthPixels: 160, use: .warmup)
+        #expect(pool.contains(pts: 0, widthPixels: 160))
+        #expect(!pool.contains(pts: 4, widthPixels: 160))
+        pool.adapt(reviewing: true, visible: true, pressure: 1)
+        #expect(pool.usedBytes == 4 * bytes)
+        // A shared timeline hit is now a wanted review picture.
+        #expect(pool.image(pts: 0, widthPixels: 160, use: .review) != nil)
+        // A late timeline lookup must not demote a visible review hit.
+        #expect(pool.image(pts: 0, widthPixels: 160, use: .timeline) != nil)
+        pool.set(image, pts: 5, widthPixels: 160, use: .review)
+        pool.adapt(reviewing: true, visible: true, pressure: 0.5)
+        #expect(pool.usedBytes == 2 * bytes)
+        #expect(pool.contains(pts: 0, widthPixels: 160) && pool.contains(pts: 5, widthPixels: 160))
+        pool.adapt(reviewing: false, visible: true, pressure: 0.5)
+        pool.set(image, pts: 6, widthPixels: 160)
+        pool.set(image, pts: 7, widthPixels: 160, use: .review)
+        #expect(pool.contains(pts: 6, widthPixels: 160))
+        pool.adapt(reviewing: false, visible: false, pressure: 0.25)
+        pool.set(image, pts: 8, widthPixels: 160)
+        #expect(pool.usedBytes == 0 && pool.count == 0)
+        pool.adapt(reviewing: false, visible: true, pressure: 1)
+        #expect(pool.budgetBytes == 4 * bytes && pool.count == 0)
+    }
+
     @Test func poolHonoursSourceRotationResolutionAndBounds() throws {
         let (source, index) = try openIndexed(Fixtures.h264)
         let frame = try #require(try VideoDecoder(source: source, index: index).nextFrame())
@@ -220,6 +269,7 @@ import Testing
         pool.set(image, pts: 500, widthPixels: 160)
         #expect(pool.image(pts: 0, widthPixels: 80) == nil)
         #expect(pool.count == 2)
+        #expect(pool.contains(pts: 250, widthPixels: 160) && pool.contains(pts: 500, widthPixels: 160))
         let tiny = PreviewImagePool(url: url, rotationClockwise: 0, budgetBytes: 1)
         tiny.set(image, pts: 0, widthPixels: 160)
         #expect(tiny.count == 0)

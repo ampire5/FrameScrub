@@ -58,6 +58,7 @@ public final class PreviewProvider: @unchecked Sendable {
     private var throttleWake: DispatchWorkItem?
     private var waitingForPlayback: Request?
     private let exactSample: Bool
+    private let exactIndexedTimes: Bool
     private let retainsSourceFrame: Bool
     private let renderThumbnail: ThumbnailRenderer?
     private let canRenderReadyThumbnail: (@Sendable (Double) -> Bool)?
@@ -70,7 +71,7 @@ public final class PreviewProvider: @unchecked Sendable {
                 retainsSourceFrame: Bool = false, foregroundNeedsFrame: (@Sendable () -> Bool)? = nil,
                 shouldYield: (@Sendable () -> Bool)? = nil, renderThumbnail: ThumbnailRenderer? = nil,
                 canRenderReadyThumbnail: (@Sendable (Double) -> Bool)? = nil,
-                renderReadyThumbnail: ThumbnailRenderer? = nil) {
+                renderReadyThumbnail: ThumbnailRenderer? = nil, exactIndexedTimes: Bool = false) {
         self.url = url
         self.readCache = readCache
         self.index = index
@@ -79,6 +80,7 @@ public final class PreviewProvider: @unchecked Sendable {
         self.frameCache = frameCache
         self.shouldYield = shouldYield
         self.exactSample = exactSample
+        self.exactIndexedTimes = exactIndexedTimes
         self.retainsSourceFrame = retainsSourceFrame
         self.renderThumbnail = renderThumbnail
         self.canRenderReadyThumbnail = canRenderReadyThumbnail
@@ -109,7 +111,7 @@ public final class PreviewProvider: @unchecked Sendable {
         // Shared ready images bypass a worker waiting on a cold-read deadline or decoding.
         if current.isExact || !HLSDemuxInput.matches(url) {
             let key = current.pts(forFrame: sampleFrame(seconds, index: current))
-            if let image = imagePool.image(pts: key, widthPixels: widthPixels) {
+            if let image = imagePool.image(pts: key, widthPixels: widthPixels, use: request.speculative ? .warmup : .timeline) {
                 if PlaybackDiagnostics.enabled { PlaybackDiagnostics.shared.record("cache_hit", 1, group: diagnosticGroup) }
                 deliver(image, request: request, frameSeconds: current.seconds(forPTS: key))
                 finishRequest()
@@ -181,7 +183,12 @@ public final class PreviewProvider: @unchecked Sendable {
 
     private func sampleFrame(_ seconds: Double, index: FrameIndex) -> Int {
         let frame = index.frameNumber(forSeconds: seconds)
-        return exactSample ? frame : index.keyframe(atOrBefore: frame)
+        // The filmstrip submits exact frame timestamps only for detail tiles. Its other
+        // samples arrive already bucketed to keyframes (or nominal time without an exact index).
+        if exactSample || (exactIndexedTimes && index.isExact && index.seconds(forFrame: frame) == seconds) {
+            return frame
+        }
+        return index.keyframe(atOrBefore: frame)
     }
 
     public func stop() {
@@ -227,7 +234,7 @@ public final class PreviewProvider: @unchecked Sendable {
         // Nominal indexes can still select an exact PTS hit. Verify actual decoded PTS before
         // reusing a playback frame, since the nominal frame number alone can match a different picture.
         let key: Int64? = hls && !current.isExact ? frameCache?.frame(sample)?.pts : current.pts(forFrame: sample)
-        if let key, let hit = imagePool.image(pts: key, widthPixels: widthPixels) {
+        if let key, let hit = imagePool.image(pts: key, widthPixels: widthPixels, use: request.speculative ? .warmup : .timeline) {
             if PlaybackDiagnostics.enabled { report.record("cache_hit", 1, group: diagnosticGroup) }
             deliver(hit, request: request, frameSeconds: current.seconds(forPTS: key))
             return
@@ -240,7 +247,7 @@ public final class PreviewProvider: @unchecked Sendable {
                 return
             }
             if let image = thumbnail(frame, seconds: frameSeconds, readyOnly: request.readyOnly) {
-                imagePool.set(image, pts: frame.pts, widthPixels: widthPixels)
+                imagePool.set(image, pts: frame.pts, widthPixels: widthPixels, use: request.speculative ? .warmup : .timeline)
                 deliver(image, request: request, frameSeconds: frameSeconds,
                         sourceFrame: retainsSourceFrame ? frame : nil)
                 return
@@ -303,7 +310,7 @@ public final class PreviewProvider: @unchecked Sendable {
             decoder.index = current
             if obsolete() { yieldColdRead(); return }
             let seekStart = PlaybackDiagnostics.now()
-            if exactSample { try decoder.seek(toFrame: n) }
+            if exactSample || sample != current.keyframe(atOrBefore: n) { try decoder.seek(toFrame: sample) }
             else { try decoder.seekToKeyframe(near: n) }
             guard let frame = try decoder.nextFrame(keepingPrerollFrom: nil, isObsolete: obsolete, onPreroll: { _ in })
             else {
@@ -316,7 +323,7 @@ public final class PreviewProvider: @unchecked Sendable {
             guard let image = thumbnail(frame, seconds: current.seconds(forPTS: frame.pts)) else { return }
             measure("thumbnail_render_ms", since: renderStart)
             lock.withLock { decodes += 1 }
-            imagePool.set(image, pts: frame.pts, widthPixels: widthPixels)
+            imagePool.set(image, pts: frame.pts, widthPixels: widthPixels, use: request.speculative ? .warmup : .timeline)
             deliver(image, request: request, frameSeconds: current.seconds(forPTS: frame.pts),
                     sourceFrame: retainsSourceFrame ? frame : nil)
         } catch is CancellationError {

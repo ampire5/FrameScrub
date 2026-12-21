@@ -438,6 +438,30 @@ final class HapticLog {
         #expect(announced?.isExact == true)
     }
 
+    @Test func latePreviewRegistrationHonoursCurrentPressureAndVisibility() throws {
+        let (player, _, _) = try makePlayer()
+        defer { player.close() }
+        var discarded = false
+        player.onReleaseInactiveMedia = { discarded = true }
+        #expect(player.canRetainInactiveMedia)
+        player.setMemoryPressureFactor(0.5)
+        #expect(discarded && !player.canRetainInactiveMedia)
+        let pool = PreviewImagePool(url: Fixtures.url(Fixtures.h264), rotationClockwise: 0)
+        player.attachPreviewImages(pool)
+        #expect(pool.budgetBytes == 16 << 20)
+        player.setViewingVisible(false)
+        #expect(pool.budgetBytes == 0)
+        player.setMemoryPressureFactor(0.25)
+        player.setViewingVisible(true)
+        #expect(pool.budgetBytes == 8 << 20)
+        player.setMemoryPressureFactor(1)
+        #expect(pool.budgetBytes == 32 << 20)
+        discarded = false
+        player.setViewingVisible(false)
+        #expect(discarded && !player.canRetainInactiveMedia)
+        #expect(pool.budgetBytes == 32 << 20)
+    }
+
     @Test func applyingAnUnrelatedChangeKeepsThePressureReducedCacheBudget() throws {
         let (player, _, _) = try makePlayer()
         defer { player.close() }

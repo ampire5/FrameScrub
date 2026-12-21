@@ -47,7 +47,7 @@ public struct GridPreviewSource: Sendable {
         let pts = index.pts(forFrame: target)
         let time = index.seconds(forPTS: pts)
         if cell.range.contains(time), !requiresExactTarget || time == cell.target,
-           let image = imagePool.image(pts: pts, widthPixels: 1),
+           let image = imagePool.image(pts: pts, widthPixels: 1, use: .review),
            image.bytesPerRow * image.height <= maximumBytes {
             return GridPreviewSample(image: image, pts: pts, seconds: time)
         }
@@ -111,7 +111,7 @@ public final class GridPreviewDecoder {
         if duration == 0, let ready = source.frameCache?.frame(targetNumber), ready.pts == targetPTS,
            cell.range.contains(index.seconds(forPTS: targetPTS)),
            let image = thumbnail(for: ready, width: width), image.bytesPerRow * image.height <= maximumBytes {
-            source.imagePool?.set(image, pts: ready.pts, widthPixels: width)
+            source.imagePool?.set(image, pts: ready.pts, widthPixels: width, use: .review)
             return [GridPreviewSample(image: image, pts: ready.pts, seconds: index.seconds(forPTS: ready.pts))]
         }
         let decoder = try admittedDecoder()
@@ -149,7 +149,7 @@ public final class GridPreviewDecoder {
                 guard bytes <= maximumBytes - sample.bytes else { return false }
                 bytes += sample.bytes
                 if results.isEmpty {
-                    source.imagePool?.set(image, pts: frame.pts, widthPixels: width)
+                    source.imagePool?.set(image, pts: frame.pts, widthPixels: width, use: .review)
                     if duration > 0 { onPoster(sample) }
                 }
                 results.append(sample)
@@ -181,12 +181,12 @@ public final class GridPreviewDecoder {
             let pts = index.pts(forFrame: target)
             if let previous, previous.pts == pts { return previous } // Long-held VFR picture.
             if single {
-                let image = source.imagePool?.image(pts: pts, widthPixels: width) ??
+                let image = source.imagePool?.image(pts: pts, widthPixels: width, use: .review) ??
                     source.frameCache?.frame(target).flatMap { frame in
                         frame.pts == pts ? owner.thumbnail(for: frame, width: width) : nil
                     }
                 if let image, let poster = GridPreviewDecoder.fittedPoster(image, width: width, maximumBytes: remainingBytes) {
-                    source.imagePool?.set(poster, pts: pts, widthPixels: width)
+                    source.imagePool?.set(poster, pts: pts, widthPixels: width, use: .review)
                     return GridPreviewSample(image: poster, pts: pts, seconds: index.seconds(forPTS: pts))
                 }
             }
@@ -211,7 +211,7 @@ public final class GridPreviewDecoder {
                 let picture = GridPreviewSample(image: image, pts: pts, seconds: index.seconds(forPTS: pts))
                 guard picture.bytes <= remainingBytes else { throw DirectorMedia.Failure.pictureUnavailable }
                 remainingBytes -= picture.bytes
-                if first { source.imagePool?.set(image, pts: pts, widthPixels: width) }
+                if first { source.imagePool?.set(image, pts: pts, widthPixels: width, use: .review) }
                 previous = picture
                 return picture
             }

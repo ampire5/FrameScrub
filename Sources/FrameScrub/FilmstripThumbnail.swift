@@ -3,6 +3,13 @@ import FrameScrubCore
 
 /// Draws the video frame inside a filmstrip cell.
 enum FilmstripThumbnail {
+    /// Mirror the source crop and final stretch so the outline follows the visible picture.
+    static func focusHeight(natural: CGFloat, available: CGFloat, crop: Double, stretch: Double) -> CGFloat {
+        guard natural > 0, available > natural else { return natural }
+        let fitted = natural / (1 - crop + crop * natural / available)
+        return fitted + (available - fitted) * stretch
+    }
+
     static func drawBackground(in bounds: NSRect) {
         NSColor(white: 1, alpha: 0.06).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
@@ -16,7 +23,7 @@ enum FilmstripThumbnail {
     }
 
     static func draw(_ image: NSImage, geometry: DisplayGeometry, in bounds: NSRect, opacity: CGFloat,
-                     cropSides: Bool = false, cropAmount: Double = 1, stretch: Double = 0) {
+                     cropSides: Bool = false, cropAmount: Double = 1, stretch: Double = 0, alignBottom: Bool = false) {
         let crop = geometry.crop
         var source = NSRect(x: image.size.width * crop.minX, y: image.size.height * crop.minY,
                             width: image.size.width * crop.width, height: image.size.height * crop.height)
@@ -33,8 +40,9 @@ enum FilmstripThumbnail {
         let fitted = fittedRect(aspect: source.width / source.height * geometry.pixelAspect, in: bounds)
         guard !fitted.isEmpty else { return }
         let amount = min(1, max(0, stretch))
-        let target = fitted.insetBy(dx: -amount * (bounds.width - fitted.width) / 2,
+        var target = fitted.insetBy(dx: -amount * (bounds.width - fitted.width) / 2,
                                     dy: -amount * (bounds.height - fitted.height) / 2)
+        if alignBottom { target.origin.y = bounds.minY }
         image.draw(in: target, from: source, operation: .sourceOver, fraction: opacity)
     }
 }
