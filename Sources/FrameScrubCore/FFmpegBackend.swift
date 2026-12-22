@@ -11,6 +11,9 @@ final class FFmpegBackend: DecoderBackend {
     private let frame: UnsafeMutablePointer<AVFrame>
     private let converter = SoftwareFrameConverter()
     private var draining = false
+    /// The codec already supplies pictures in bitstream presentation order. For damaged PTS,
+    /// keep the packet identity rather than FFmpeg's best-effort replacement from the DTS.
+    var usePacketPTS = false
 
     init(stream: UnsafeMutablePointer<AVStream>, hardware: Bool, softwareThreads: Int32 = 0) throws {
         frame = av_frame_alloc()!
@@ -109,8 +112,10 @@ final class FFmpegBackend: DecoderBackend {
     }
 
     private func makeFrame() throws -> BackendFrame {
-        var timestamp = frame.pointee.best_effort_timestamp
-        if timestamp == cff_nopts() { timestamp = frame.pointee.pts }
+        var timestamp = usePacketPTS ? frame.pointee.pts : frame.pointee.best_effort_timestamp
+        if timestamp == cff_nopts() {
+            timestamp = usePacketPTS ? frame.pointee.best_effort_timestamp : frame.pointee.pts
+        }
 
         let pixelBuffer: CVPixelBuffer
         if frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue,

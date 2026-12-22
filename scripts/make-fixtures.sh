@@ -20,6 +20,17 @@ ff -f lavfi -i testsrc2=s=1920x1080:r=30 -f lavfi -i "$(strip 30)" \
    -filter_complex "[0][1]overlay=0:0:shortest=1,format=yuv420p" -frames:v 600 \
    -c:v libx264 -threads 21 -g 250 -keyint_min 250 -sc_threshold 0 -bf 3 -crf 18 "$out/h264_cfr_gop250.mp4"
 
+# H.264 B-pictures with a repeatedly reversed pair of adjacent PTS values.
+# The burned-in frame numbers retain the codec's actual presentation order.
+ff -f lavfi -i testsrc2=s=1024x128:r=30 -f lavfi -i "$(strip 30)" \
+   -filter_complex "[0][1]overlay=0:0:shortest=1,format=yuv420p" -frames:v 64 \
+   -c:v libx264 -threads 4 -g 32 -keyint_min 32 -sc_threshold 0 -bf 3 -b_strategy 0 \
+   -video_track_timescale 15360 "$out/h264_collapsed_source.mp4"
+ff -i "$out/h264_collapsed_source.mp4" -map 0:v -c copy \
+   -bsf:v "setts=pts='if(eq(mod(PTS,2048),512),PTS+513,PTS)'" \
+   -video_track_timescale 15360 "$out/h264_collapsed_pts.mp4"
+rm "$out/h264_collapsed_source.mp4"
+
 # 4K HEVC 10-bit HLG, 120 frames, open GOP (x265 default); the seek back-off is exercised by seeking it through approximateIndex().
 ff -f lavfi -i testsrc2=s=3840x2160:r=30 -f lavfi -i "$(strip 30)" \
    -filter_complex "[0][1]overlay=0:0:shortest=1,format=yuv420p10le" -frames:v 120 \

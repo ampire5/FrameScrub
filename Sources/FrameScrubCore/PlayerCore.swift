@@ -1664,7 +1664,7 @@ public final class PlayerCore {
 
     private func primeScrubAudio() {
         guard let scrubAudio, let shown = displayedFrame, let index else { return }
-        scrubAudio.prime(seconds: index.seconds(forFrame: shown))
+        scrubAudio.prime(seconds: index.playbackSeconds(forFrame: shown))
     }
 
     /// Puts `frame` on screen; in pause it also gets its piece of scrub audio.
@@ -1691,7 +1691,7 @@ public final class PlayerCore {
         if viewingVisible { recordActualView() }
         delegate?.player(self, display: frame)
         if clockWaitsForPicture, !isPaused { restartClock() }
-        if withScrubAudio, isPaused, !isHighlightReview, let seconds = index?.seconds(forFrame: frame.number) {
+        if withScrubAudio, isPaused, !isHighlightReview, let seconds = index?.playbackSeconds(forFrame: frame.number) {
             scrubAudio?.frameShown(seconds: seconds)
         }
     }

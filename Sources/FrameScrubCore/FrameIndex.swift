@@ -15,6 +15,8 @@ public struct FrameIndex: Sendable {
     private let ticksPerFrame: Double
     private let recoveredTicksPerFrame: Double?
 
+    var hasCollapsedTimestampPairs: Bool { recoveredTicksPerFrame != nil }
+
     /// Cadence available to the playback clock, including repaired timestamp pairs.
     var playbackFrameDuration: Double? {
         recoveredTicksPerFrame.map { $0 * timeBase } ?? constantFrameDuration
@@ -191,6 +193,19 @@ public struct FrameIndex: Sendable {
         guard let step = recoveredTicksPerFrame else { return frameNumber(forSeconds: seconds) }
         let ticks = seconds / timeBase - Double(ptsList[0] - zeroPTS)
         return clamp(Int(((ticks + 0.5) / step).rounded(.down)))
+    }
+
+    /// Both pictures of a collapsed pair must be decoded together, even when the target is the second.
+    func collapsedPairStart(containing frame: Int) -> Int? {
+        guard let step = recoveredTicksPerFrame, ptsList.indices.contains(frame) else { return nil }
+        for first in [frame, frame - 1] where first >= 0 && first + 1 < frameCount {
+            let expected = Double(ptsList[0]) + Double(first) * step
+            if Double(ptsList[first]) - expected > 1,
+               ptsList[first + 1] - ptsList[first] == 1 {
+                return first
+            }
+        }
+        return nil
     }
 
     /// True when both indexes assign the same numbers to `other`'s frames (e.g. CFR video).

@@ -21,6 +21,37 @@ func makeDecoder(_ source: MediaSource, _ index: FrameIndex, _ path: Path) throw
 
 @Suite struct VideoDecoderTests {
     @Test(arguments: Path.testable)
+    func collapsedTimestampPairsDecodeInPictureOrderAndSeekExactly(_ path: Path) throws {
+        let (source, index) = try openIndexed(Fixtures.collapsedPTS)
+        #expect(index.hasCollapsedTimestampPairs)
+        let decoder = try makeDecoder(source, index, path)
+        for n in 0..<64 {
+            let frame = try #require(try decoder.nextFrame())
+            #expect(frame.number == n)
+            #expect(readFrameNumber(frame.pixelBuffer) == n)
+            #expect(frame.pts == index.pts(forFrame: n))
+        }
+        #expect(try decoder.nextFrame() == nil)
+
+        // Seek in both directions to either member of the pair, including a later GOP.
+        for n in [2, 1, 30, 29, 34, 33, 58, 57, 6, 5] {
+            try decoder.seek(toFrame: n)
+            let frame = try #require(try decoder.nextFrame())
+            #expect(frame.number == n)
+            #expect(readFrameNumber(frame.pixelBuffer) == n)
+        }
+
+        let reindexed = try makeDecoder(try MediaSource(url: source.url), source.approximateIndex(), path)
+        #expect(try reindexed.nextFrame()?.number == 0)
+        reindexed.index = index
+        reindexed.skipNonReference(before: 6)
+        try reindexed.seek(toFrame: 6)
+        let frame = try #require(try reindexed.nextFrame())
+        #expect(frame.number == 6)
+        #expect(readFrameNumber(frame.pixelBuffer) == 6)
+    }
+
+    @Test(arguments: Path.testable)
     func continuingWithinAGOPRetriesAnExhaustedCursor(_ path: Path) throws {
         let (source, index) = try openIndexed(Fixtures.h264)
         let decoder = try makeDecoder(source, index, path)

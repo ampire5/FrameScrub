@@ -1040,6 +1040,19 @@ final class HapticLog {
         #expect(player.position == 16)
     }
 
+    @Test func scrubsCollapsedTimestampPairsInBothDirections() async throws {
+        let (player, delegate, _) = try makePlayer(configure: { $0.autoplay = false },
+                                                    fixture: Fixtures.collapsedPTS)
+        defer { player.close() }
+        try #require(await ready(player))
+        for n in Array(1...14) + Array((0...13).reversed()) {
+            player.scrub(by: n - player.position)
+            try #require(await eventually { player.displayedFrame == n })
+            #expect(player.position == n)
+            #expect(shownNumber(delegate) == n)
+        }
+    }
+
     @Test func countsFramesBypassedByPlaybackWithoutCountingSeeks() async throws {
         var now = 1000.0
         // A simulated tick must find all three pictures ready simultaneously.

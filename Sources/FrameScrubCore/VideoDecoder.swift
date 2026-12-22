@@ -32,6 +32,7 @@ public final class VideoDecoder {
     /// Frames before this one are only decoded if others refer to them (`skipNonReference(before:)`).
     private var skipBefore: Int?
     private var outputs = OutputTracker()
+    private var firstCollapsedPairOutput: Int?
 
     /// Frames a hardware decoder has given out and that are gone now: its VideoToolbox session's output pool keeps
     /// as many buffers as were ever out at once, in VTDecoderXPCService, until the session goes (flushing the pool
@@ -60,9 +61,11 @@ public final class VideoDecoder {
         self.softwareThreads = softwareThreads
         source.selectStreams(video: true, audio: false)
         backend = try Self.makeBackend(source.videoStream, preferHardware: preferHardware,
-                                       allowVideoToolbox: allowVideoToolboxBackend, softwareThreads: softwareThreads,
+                                       allowVideoToolbox: allowVideoToolboxBackend && !index.hasCollapsedTimestampPairs,
+                                       softwareThreads: softwareThreads,
                                        prefersPackedOutput: prefersPackedOutput)
         packet = av_packet_alloc()!
+        (backend as? FFmpegBackend)?.usePacketPTS = index.hasCollapsedTimestampPairs
     }
 
     deinit {
@@ -129,9 +132,7 @@ public final class VideoDecoder {
             try seek(toFrame: direction > 0 ? index.frameCount - 1 : 0)
             return
         }
-        backend.flush()
-        inputEnded = false
-        lastFrameNumber = nil
+        try resetBackendAfterSeek()
     }
 
     /// Repositions at the keyframe at or before `pts`; the next `nextFrame()` is the first frame decoded there.
@@ -140,9 +141,7 @@ public final class VideoDecoder {
         seekAttempts = 0
         lastSeekFrame = index.frameNumber(forPTS: pts)
         try check(source.seek(stream: source.videoStreamIndex, toPTS: pts), "seek")
-        backend.flush()
-        inputEnded = false
-        lastFrameNumber = nil
+        try resetBackendAfterSeek()
     }
 
     /// The caller no longer wants frames before `frame` (its focus has moved past them): until it says otherwise,
@@ -163,6 +162,10 @@ public final class VideoDecoder {
     func nextFrame(keepingPrerollFrom start: Int?, previewPreroll: ClosedRange<Int>? = nil, continuingTo: Int? = nil,
                    isObsolete: (() -> Bool)? = nil,
                    onPreroll: (DecodedFrame) -> Void) throws -> DecodedFrame? {
+        if index.hasCollapsedTimestampPairs, backend is VTBackend
+            || (backend as? FFmpegBackend)?.usePacketPTS == false {
+            try seek(toFrame: seekTarget ?? lastFrameNumber.map { $0 + 1 } ?? 0)
+        }
         var retryFromKeyframe = continuingTo
         if let continuingTo {
             seekTarget = continuingTo
@@ -221,7 +224,19 @@ public final class VideoDecoder {
     private func seekDemuxer(toFrame n: Int) throws {
         lastSeekFrame = n
         try check(source.seek(stream: source.videoStreamIndex, toPTS: index.pts(forFrame: n)), "seek")
+        try resetBackendAfterSeek()
+    }
+
+    private func resetBackendAfterSeek() throws {
+        // The exact index may have arrived since the decoder was created. libavcodec can
+        // output in codec picture order while still using VideoToolbox for decompression.
+        if index.hasCollapsedTimestampPairs, backend is VTBackend {
+            backend = try FFmpegBackend(stream: source.videoStream, hardware: true, softwareThreads: softwareThreads)
+            outputs = OutputTracker()
+        }
+        (backend as? FFmpegBackend)?.usePacketPTS = index.hasCollapsedTimestampPairs
         backend.flush()
+        firstCollapsedPairOutput = nil
         inputEnded = false
         lastFrameNumber = nil
     }
@@ -297,7 +312,7 @@ public final class VideoDecoder {
     /// the work with B-frames (long GOPs over a NAS, fast scrubbing).
     private func skipsBeforeTarget(_ pts: Int64, seekLimit: Int?) -> Bool {
         guard pts != cff_nopts(), let limit = [seekLimit, skipBefore].compactMap({ $0 }).max() else { return false }
-        return pts < index.pts(forFrame: limit)
+        return pts < index.pts(forFrame: index.collapsedPairStart(containing: limit) ?? limit)
     }
 
     /// Corrupt data is skipped. A hardware decoder that fails before producing any frame, or
@@ -339,7 +354,16 @@ public final class VideoDecoder {
     }
 
     private func makeDecodedFrame(_ frame: BackendFrame) -> DecodedFrame {
-        let timestamp = frame.pts != cff_nopts() ? frame.pts : index.pts(forFrame: (lastFrameNumber ?? -1) + 1)
+        var timestamp = frame.pts != cff_nopts() ? frame.pts : index.pts(forFrame: (lastFrameNumber ?? -1) + 1)
+        if index.hasCollapsedTimestampPairs,
+           let pair = index.collapsedPairStart(containing: index.frameNumber(forPTS: timestamp)) {
+            // The bitstream decides which of the two pictures comes first. Use the ordered
+            // timestamp slots consistently regardless of which packet had each PTS.
+            timestamp = index.pts(forFrame: firstCollapsedPairOutput == pair ? pair + 1 : pair)
+            firstCollapsedPairOutput = firstCollapsedPairOutput == pair ? nil : pair
+        } else {
+            firstCollapsedPairOutput = nil
+        }
         if isHardware { outputs.track(frame.pixelBuffer) }
         return DecodedFrame(number: index.frameNumber(forPTS: timestamp), pts: timestamp,
                             pixelBuffer: frame.pixelBuffer, dynamicRange: frame.dynamicRange,

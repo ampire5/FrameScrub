@@ -392,6 +392,10 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   capture is sealed and written asynchronously at quit.
 - Byte input → `ReadCache`/`ByteSource` → `MediaSource`/`VideoDecoder` → `DecoderBackend` (`VTBackend` or
   `FFmpegBackend`) → decoded frames → `FrameCache`. `CacheFiller` plans background work around the position.
+  For indexes with repeatedly collapsed timestamp pairs, libavcodec supplies codec picture order while using
+  VideoToolbox acceleration when available. Both pictures of a pair are retained for exact landings and assigned
+  their successive timestamp slots in codec order, including when a decoder is re-indexed after opening.
+  Scrub audio uses the same recovered cadence as the playback clock.
   Direct HTTP(S) `.m3u8` VOD opens use `HLSDemuxInput` with libavformat's HTTP and verified HTTPS transport.
   Video and audio open their own demuxers under one `HLSMediaSession`. It shares cancellation and a bounded
   in-memory cache for completed whole init and media responses. FFmpeg streams new bytes through as they arrive.
