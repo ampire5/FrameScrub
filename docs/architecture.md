@@ -68,7 +68,9 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   The opt-in display sync mode passes the visible view's display-link timestamps to `PlayerCore`.
   `FrameIndex` identifies constant-rate PTS. `DisplayPlaybackSync` schedules those frames on a stable
   display cadence during forward 1× playback. The audio engine follows with pitch-preserving tempo
-  correction. Seek, pause, clock restart or loss of the display cadence resets the schedule. The
+  correction. For an otherwise constant timestamp grid with collapsed adjacent PTS pairs, the
+  playback clock uses the recovered grid while the index retains each original PTS for decoding
+  and frame-accurate navigation. Seek, pause, clock restart or loss of the display cadence resets the schedule. The
   ordinary playback clock supplies the position for re-entry and for sources without a compatible cadence.
   The Info panel combines source-frame gaps counted by `PlayerCore` during continuous 1× playback and
   deliveries replaced by `VideoView` before submission. Clock restarts and frame-index remaps start a new

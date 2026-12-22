@@ -1179,9 +1179,9 @@ public final class PlayerCore {
             && (!isHighlightReview || clock.followsAudio)
         let audioTime = matchDisplay ? audio?.currentSeconds : nil
         let mediaTime = audioTime ?? clock.seconds
-        let clockFrame = index.frameNumber(forSeconds: max(mediaTime, 0))
+        let clockFrame = index.playbackFrameNumber(forSeconds: max(mediaTime, 0))
         let timing: DisplayPlaybackSync.Timing?
-        if matchDisplay, let displayRefresh, let frameDuration = index.constantFrameDuration,
+        if matchDisplay, let displayRefresh, let frameDuration = index.playbackFrameDuration,
            audioTime != nil || audio?.isStarting != true {
             timing = displaySync.update(refresh: displayRefresh, frameDuration: frameDuration,
                                         mediaTime: mediaTime, frame: clockFrame, audioTime: audioTime)
@@ -1546,7 +1546,8 @@ public final class PlayerCore {
         }
         clock.followsAudio = direction > 0
         applyClockRates()
-        let start = max(currentSeconds, virtualPlaybackBounds?.lowerBound ?? currentSeconds)
+        let pictureTime = index?.playbackSeconds(forFrame: position) ?? currentSeconds
+        let start = max(pictureTime, virtualPlaybackBounds?.lowerBound ?? pictureTime)
         clock.start(at: start)
         if direction > 0 {
             audio?.play(fromSeconds: start, until: virtualPlaybackBounds?.upperBound,
