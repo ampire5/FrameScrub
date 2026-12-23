@@ -46,6 +46,10 @@ extension SettingsPanel {
                 .number("scene-search-time", "Longest wait per press", unit: "s", step: 1, symbol: "timer",
                         description: "0.5–120, default 4."),
             ]),
+            SettingsSection("Playback audio", rows: [
+                .toggle("normalize-audio", "Normalize volume", symbol: "waveform",
+                        description: "Automatically raise quiet audio and lower loud audio during playback. Default off."),
+            ]),
             SettingsSection("Scrub audio", rows: [
                 .toggle("scrub-audio", "Sound on every frame change in pause (⌥M)", symbol: "waveform",
                         description: "Default on.",

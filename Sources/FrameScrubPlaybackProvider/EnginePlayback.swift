@@ -301,6 +301,7 @@ final class EnginePlayerService: NSObject, PlaybackService, ObservableObject, @u
         let scrub: ScrubSettings
         let map: InputMap
         let volume: Double
+        let normalizeAudio: Bool
 
         static func load() -> Self {
             // Foundation's home directory can be the extension's sandbox container.
@@ -314,7 +315,7 @@ final class EnginePlayerService: NSObject, PlaybackService, ObservableObject, @u
             }
             let map = InputMap.build(layout: config.keyLayout, userText: read("input.conf"),
                                      profile: config.mouseProfile, profileText: read(config.mouseProfile.fileName))
-            return Self(scrub: config.scrub, map: map, volume: config.volume)
+            return Self(scrub: config.scrub, map: map, volume: config.volume, normalizeAudio: config.normalizeAudio)
         }
     }
     @Published private(set) var scrubbing = false
@@ -351,6 +352,7 @@ final class EnginePlayerService: NSObject, PlaybackService, ObservableObject, @u
     private var audioStartHost = 0.0
     private var audio: AudioOutput?
     private var checkedAudio = false
+    private var normalizeAudio = false
     private var pending: Picture?
     private var armed: Task<Void, Never>?
     private var queued: (Command, (String) -> Void)?
@@ -734,6 +736,7 @@ final class EnginePlayerService: NSObject, PlaybackService, ObservableObject, @u
                     self.checkedAudio = true
                     if case .success(.audio(let output)) = result {
                         self.audio = output
+                        output?.normalizeAudio = self.normalizeAudio
                         output?.onRestart = { [weak self] in
                             guard let self, self.playing else { return }
                             self.clock.stop()
@@ -755,6 +758,7 @@ final class EnginePlayerService: NSObject, PlaybackService, ObservableObject, @u
                             if let settings {
                                 self.gestures = GestureRouter(inputMap: settings.map, scrubSettings: settings.scrub)
                                 self.setVolume(settings.volume)
+                                self.normalizeAudio = settings.normalizeAudio
                             }
                             self.openPlayCount = picture.playCount
                             self.remainingPlays = picture.playCount

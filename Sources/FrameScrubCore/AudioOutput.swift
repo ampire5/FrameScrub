@@ -39,6 +39,7 @@ public final class AudioOutput: @unchecked Sendable {
         var heardAtHost = 0.0
         var rate: Float = 1
         var volume: Float = 1
+        var normalizeAudio = false
         var stopped = false
         /// Engine rebuilds after a raise, for giving up when they keep failing.
         var rebuilds: [Double] = []
@@ -124,6 +125,12 @@ public final class AudioOutput: @unchecked Sendable {
             state.withLock { $0.volume = newValue }
             engineQueue.async { [self] in engine.mainMixerNode.outputVolume = newValue }
         }
+    }
+
+    /// Applied on the next playback run. The owner restarts the clock when changing this during playback.
+    public var normalizeAudio: Bool {
+        get { state.withLock { $0.normalizeAudio } }
+        set { state.withLock { $0.normalizeAudio = newValue } }
     }
 
     /// Seconds on the video timeline being heard now; nil while stopped or still starting (right after the player
@@ -358,6 +365,20 @@ public final class AudioOutput: @unchecked Sendable {
 
     private func isCurrent(_ g: Int) -> Bool { state.withLock { $0.generation == g } }
 
+    private func nextPlaybackBuffer(until end: Double?) throws -> (buffer: AVAudioPCMBuffer, startSeconds: Double)? {
+        guard let chunk = try decoder.nextBuffer() else { return nil }
+        if let end {
+            let secondsLeft = end - chunk.startSeconds
+            guard secondsLeft > 0 else { return nil }
+            let samples = (secondsLeft * chunk.buffer.format.sampleRate).rounded(.down)
+            if samples < Double(chunk.buffer.frameLength) {
+                guard samples >= 1 else { return nil }
+                chunk.buffer.frameLength = AVAudioFrameCount(samples)
+            }
+        }
+        return chunk
+    }
+
     private func feed(from seconds: Double, until end: Double?, generation g: Int, requestedAt: Double?, reportsDrain: Bool) {
         let current = state.withLock { s in
             guard s.generation == g else { return false }
@@ -384,26 +405,30 @@ public final class AudioOutput: @unchecked Sendable {
             Self.logger.error("Audio: seek to \(seconds) s failed: \(error, privacy: .public)")
             return
         }
+        let normalizer: PlaybackAudioNormalizer?
+        do {
+            normalizer = normalizeAudio ? try PlaybackAudioNormalizer(format: format) : nil
+        } catch {
+            Self.logger.error("Audio: normalization unavailable: \(error, privacy: .public)")
+            normalizer = nil
+        }
         let slots = DispatchSemaphore(value: 8)
         while isCurrent(g) {
             let chunk: (buffer: AVAudioPCMBuffer, startSeconds: Double)?
             do {
-                chunk = try autoreleasepool(invoking: { try decoder.nextBuffer() })   // a pool per buffer: the feed runs for the whole playback
+                chunk = try autoreleasepool {
+                    if let normalizer {
+                        return try normalizer.nextBuffer(read: { try nextPlaybackBuffer(until: end) },
+                                                         isCurrent: { isCurrent(g) })
+                    }
+                    return try nextPlaybackBuffer(until: end)
+                }
             } catch {
                 guard isCurrent(g) else { return }
                 Self.logger.error("Audio: decoding after \(seconds) s failed: \(error, privacy: .public)")
                 return
             }
             guard let chunk else { return }   // the end of the sound
-            if let end {
-                let secondsLeft = end - chunk.startSeconds
-                guard secondsLeft > 0 else { return }
-                let samples = (secondsLeft * chunk.buffer.format.sampleRate).rounded(.down)
-                if samples < Double(chunk.buffer.frameLength) {
-                    guard samples >= 1 else { return }
-                    chunk.buffer.frameLength = AVAudioFrameCount(samples)
-                }
-            }
             while slots.wait(timeout: .now() + 0.25) == .timedOut {
                 if !isCurrent(g) { return }
             }

@@ -696,11 +696,16 @@ public final class PlayerCore {
         }
         let cacheChanged = newConfig.cacheSizeMiB != config.cacheSizeMiB
         let syncChanged = newConfig.videoSync != config.videoSync
+        let normalizationChanged = newConfig.normalizeAudio != config.normalizeAudio
         if config.permitsExportTools && !newConfig.permitsExportTools { cancelRangeExport() }
         if config.permitsMarkEditing && !newConfig.permitsMarkEditing { cancelEdgeDrag() }
         config = newConfig
         applyArtifactFilters(newConfig.artifactFilters)
         if syncChanged { resetDisplayPlayback() }
+        if normalizationChanged, let audio {
+            audio.normalizeAudio = newConfig.normalizeAudio
+            if !isPaused, direction > 0 { restartClock() }
+        }
         applyScrubAudioSettings()
         filler?.preferHardware = newConfig.hwdec.prefersHardware
         if cacheChanged {
@@ -864,6 +869,7 @@ public final class PlayerCore {
 
     private func attachAudio(_ output: AudioOutput?, scrubDecoder: AudioDecoder?) {
         audio = output
+        output?.normalizeAudio = config.normalizeAudio
         clock.audioSeconds = output.map { output in { output.currentSeconds } }
         clock.audioStarting = output.map { output in { output.isStarting } }
         output?.onRestart = { [weak self, weak output] in

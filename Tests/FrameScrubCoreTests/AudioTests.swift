@@ -46,6 +46,88 @@ import Testing
         #expect(abs(total - 2 * 48_000) < 4096)
     }
 
+    @Test func normalizerRaisesQuietAudioAndLowersLoudAudio() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        for amplitude: Float in [0.03, 0.75] {
+            let normalizer = try PlaybackAudioNormalizer(format: format)
+            let length = 1024, inputCount = 151
+            var reads = 0, outputSamples = 0, firstReads = 0
+            var squareSum = 0.0, peak: Float = 0, stereoError: Float = 0
+            while let chunk = try normalizer.nextBuffer(read: {
+                guard reads < inputCount else { return nil }
+                let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(length)))
+                buffer.frameLength = AVAudioFrameCount(length)
+                let channels = try #require(buffer.floatChannelData)
+                for sample in 0..<length {
+                    let value = amplitude * sin(Float((reads * length + sample) % 48) * 2 * .pi / 48)
+                    channels[0][sample] = value
+                    channels[1][sample] = value * 0.5
+                }
+                let time = 7 + Double(reads * length) / format.sampleRate
+                reads += 1
+                return (buffer, time)
+            }, isCurrent: { true }) {
+                if outputSamples == 0 { firstReads = reads }
+                #expect(abs(chunk.startSeconds - 7 - Double(outputSamples) / format.sampleRate) < 0.0001)
+                let channels = try #require(chunk.buffer.floatChannelData)
+                for sample in 0..<Int(chunk.buffer.frameLength) {
+                    let left = channels[0][sample]
+                    peak = max(peak, abs(left))
+                    stereoError = max(stereoError, abs(channels[1][sample] - left * 0.5))
+                    squareSum += Double(left * left)
+                }
+                outputSamples += Int(chunk.buffer.frameLength)
+            }
+            #expect(outputSamples == inputCount * length)
+            #expect(Double(firstReads * length) / format.sampleRate < 0.7)
+            let rms = sqrt(squareSum / Double(outputSamples))
+            print("Audio normalization: input peak \(amplitude), output RMS \(rms), first output after \(Double(firstReads * length) / format.sampleRate) s of input")
+            #expect(rms > 0.10 && rms < 0.23)
+            #expect(peak <= 0.95)
+            #expect(stereoError < 0.0001)
+        }
+    }
+
+    @Test func normalizerPreservesDecodedAudioTimelineAfterSeek() throws {
+        let decoder = try AudioDecoder(url: Fixtures.url(Fixtures.withAudio), zeroSeconds: 0)
+        try decoder.seek(toSeconds: 2)
+        var rawSamples = 0
+        while let chunk = try decoder.nextBuffer() { rawSamples += Int(chunk.buffer.frameLength) }
+        try decoder.seek(toSeconds: 2)
+        let normalizer = try PlaybackAudioNormalizer(format: decoder.format)
+        var outputSamples = 0
+        while let chunk = try normalizer.nextBuffer(read: { try decoder.nextBuffer() }, isCurrent: { true }) {
+            #expect(abs(chunk.startSeconds - 2 - Double(outputSamples) / decoder.sampleRate) < 0.001)
+            outputSamples += Int(chunk.buffer.frameLength)
+        }
+        #expect(outputSamples == rawSamples)
+    }
+
+    @Test func normalizerDrainsShortTrackAndCancelsLookahead() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1102))
+        buffer.frameLength = 1102
+        let channels = try #require(buffer.floatChannelData)
+        for channel in 0..<2 { channels[channel].initialize(repeating: 0, count: 1102) }
+        let normalizer = try PlaybackAudioNormalizer(format: format)
+        var reads = 0
+        let first = try #require(try normalizer.nextBuffer(read: {
+            reads += 1
+            return reads == 1 ? (buffer, 2) : nil
+        }, isCurrent: { true }))
+        #expect(first.buffer.frameLength == 1102)
+        #expect(first.startSeconds == 2)
+        #expect(try normalizer.nextBuffer(read: { nil }, isCurrent: { true }) == nil)
+
+        let cancelled = try PlaybackAudioNormalizer(format: format)
+        reads = 0
+        #expect(try cancelled.nextBuffer(read: {
+            reads += 1
+            return (buffer, 0)
+        }, isCurrent: { reads == 0 }) == nil)
+        #expect(reads == 1)
+    }
+
     /// Frames whose channel count changes mid-stream (joined recordings) go through a resampler set up for them, not
     /// the one built for the first layout: that one read a missing channel plane and crashed (2026-10-19).
     @Test func decodesAcrossLayoutChange() throws {

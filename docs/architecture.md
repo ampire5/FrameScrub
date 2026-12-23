@@ -491,6 +491,12 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   use their existing paths.
   The window's main-actor `SequentialScrubCoordinator` owns pending input and the next move. The window applies
   each move through the existing scrub command and asks `VideoView` for acknowledgement of adjacent frames.
+- Optional playback volume normalization runs FFmpeg's `dynaudnorm` on stereo PCM on the existing serial
+  `AudioOutput` feed queue before scheduling sound in AVAudioEngine. The graph uses one filter thread,
+  preserves sample rate and media timestamps, and drains at EOF. Each playback start, seek or audio track
+  change creates a fresh graph when enabled. Changing the setting during playback restarts the clock from
+  the current picture. The playback provider reads the same setting at open. The user's volume and mute
+  are still applied by the audio mixer. The graph is absent when normalization is disabled.
 - Paused audio uses a separate `ScrubAudio` decoder and a bounded PCM window. The picture on screen
   primes that window when audio attaches and when playback pauses. The worker wakes on transport or picture
   changes, continues a contiguous decode without seeking again and fills tape extensions in batches for

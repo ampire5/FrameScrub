@@ -824,6 +824,7 @@ hold-speed=2                    # 0.1…16, speed while the hold key (w, or / in
 speed-step=0.25                 # 0.01…4, what [ ] add to or take from the speed
 keep-speed=yes                  # yes: the speed set with [ ] stays for the next video in the window (shown when it opens; Backspace resets to 1×); no: every video starts at 1×. Reverse, the shuttle's speeds and the hold speed never carry over
 video-sync=audio                # audio (default) | display-resample (match a compatible display refresh rate at 1×)
+normalize-audio=no              # yes: normalize playback volume with FFmpeg Dynamic Audio Normalizer
 scrub-audio=yes                 # yes: sound in pause — a piece per step, tape while scrubbing (⌥m toggles it)
 scrub-audio-length=80           # 20…500 ms, length of the piece a single step plays
 scrub-audio-pitch=tape          # tape: the scrub pitch follows the speed; natural: the sound's own pitch (⇧⌥m toggles it)

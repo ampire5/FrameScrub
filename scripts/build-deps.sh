@@ -2,7 +2,7 @@
 # The recipe of FrameScrub's own FFmpeg: FFmpeg and dav1d, static, for $DEPS_ARCH (arm64 or x86_64; the Mac's
 # own architecture unless set), built from source into .deps/<arch> (or $FRAMESCRUB_DEPS). The app links it in and needs
 # no Homebrew at run time: Homebrew builds no Intel bottles any more, and its FFmpeg upgrades used to break the
-# dynamic link. Decoders, demuxers and muxers only: FrameScrub encodes nothing, its clips are stream copies. Builds on
+# dynamic link. Decoders, demuxers, muxers and playback audio filters: FrameScrub encodes nothing, its clips are stream copies. Builds on
 # either Mac, natively or as a cross build.
 # Builds every time: scripts/deps.sh, which the build scripts call, downloads the prebuilt result of this exact
 # recipe instead, and runs this only when there is none. A change here is a new recipe (a new prebuilt archive).
@@ -68,7 +68,8 @@ ninja -C "$src/dav1d/build" install >/dev/null
         --extra-cflags="-mmacosx-version-min=$min" --extra-ldflags="-mmacosx-version-min=$min" \
         --pkg-config=pkg-config --pkg-config-flags=--static --enable-static --disable-shared \
         --disable-autodetect --enable-videotoolbox --enable-audiotoolbox --enable-zlib --enable-bzlib --enable-iconv \
-        --enable-libdav1d --disable-programs --disable-doc --disable-avdevice --disable-avfilter \
+        --enable-libdav1d --disable-programs --disable-doc --disable-avdevice \
+        --disable-filters --enable-filter=abuffer,abuffersink,aformat,aresample,dynaudnorm \
         --enable-network --enable-securetransport \
         --disable-encoders >/dev/null
     make -j"$jobs" >/dev/null

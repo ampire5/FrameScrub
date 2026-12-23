@@ -32,7 +32,7 @@ let package = Package(
     targets: [
         .systemLibrary(
             name: "CFFmpeg",
-            pkgConfig: "libavformat libavcodec libavutil libswresample libswscale",
+            pkgConfig: "libavformat libavcodec libavfilter libavutil libswresample libswscale",
             providers: [.brew(["ffmpeg"])]
         ),
         .systemLibrary(name: "CSQLite"),
