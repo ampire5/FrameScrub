@@ -122,6 +122,25 @@ import Testing
         #expect(abs(try #require(second.value.first).frameSeconds - 250.0 / 30) < 0.00001)
     }
 
+    @Test func progressiveSkimKeepsExactTargetAndContinuesForward() async throws {
+        let (_, index) = try openIndexed(Fixtures.h264)
+        let provider = PreviewProvider(url: Fixtures.url(Fixtures.h264), index: index,
+                                       rotationClockwise: 0, widthPixels: 160, exactIndexedTimes: true)
+        defer { provider.stop() }
+        let images = collect(provider)
+        let interim = Locked<[Double]>([])
+        provider.onApproximation = { picture in interim.mutate { $0.append(picture.frameSeconds) } }
+        for (i, frame) in [420, 421, 425, 419].enumerated() {
+            let time = index.seconds(forFrame: frame)
+            provider.request(seconds: time, progressive: true)
+            try #require(await eventually { images.value.count == i + 1 })
+            #expect(images.value[i].frameSeconds == time)
+        }
+        let key = index.seconds(forFrame: 250)
+        #expect(interim.value == [key, key])
+        #expect(provider.canReuse(seconds: key))
+    }
+
     @Test func filmstripOptInCanRequestAnExactFrameBesideAnOrdinaryKeyframeSample() async throws {
         let url = Fixtures.url(Fixtures.h264)
         let (_, index) = try openIndexed(Fixtures.h264)

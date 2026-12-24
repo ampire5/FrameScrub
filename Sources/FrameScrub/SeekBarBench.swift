@@ -966,9 +966,26 @@ import QuartzCore
             precondition(seeks.isEmpty && scrubs == 0 && bar.skimSeconds != nil && bar.skimSeconds != beforeWheel,
                          "Wheel over the lens should only refine the target")
             let refined = bar.skimSeconds!
+            precondition(bar.refinementOffset == -1 &&
+                         fixture.frameNumber(forSeconds: refined) == fixture.frameNumber(forSeconds: beforeWheel!) - 1,
+                         "One wheel notch must refine by one indexed frame")
             bar.mouseDown(with: mouse(.leftMouseDown, 450))
             bar.mouseUp(with: mouse(.leftMouseUp, 450))
             precondition(seeks == [refined])
+            bar.update(frameCount: 600, position: fixture.frameNumber(forSeconds: refined), cached: [],
+                       loopA: nil, loopB: nil, text: "refined")
+            bar.mouseMoved(with: mouse(.mouseMoved, 451))
+            precondition(bar.skimSeconds == nil, "Click jitter must not reopen an unrefined preview")
+            bar.mouseDown(with: mouse(.leftMouseDown, 450))
+            bar.mouseUp(with: mouse(.leftMouseUp, 450))
+            precondition(seeks == [refined, refined], "A second click must keep the wheel selection")
+            bar.scrollWheel(with: wheel(0, 1))
+            precondition(bar.refinementOffset == -2 && fixture.frameNumber(forSeconds: bar.skimSeconds!) ==
+                         fixture.frameNumber(forSeconds: refined) - 1, "Continue from the committed frame")
+            bar.mouseMoved(with: mouse(.mouseMoved, 462))
+            precondition(bar.refinementOffset == nil && bar.skimSeconds != nil)
+            bar.update(frameCount: 600, position: 300, cached: [], loopA: nil, loopB: nil, text: "fixture")
+            seeks.removeLast()
             bar.setFilmMode(.overview, save: false)
             bar.mouseMoved(with: mouse(.mouseMoved, 450))
             bar.scrollWheel(with: wheel(0, 1))

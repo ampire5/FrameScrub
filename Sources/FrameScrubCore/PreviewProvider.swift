@@ -16,6 +16,8 @@ public struct PreviewImage: @unchecked Sendable {
 public final class PreviewProvider: @unchecked Sendable {
     public typealias ThumbnailRenderer = @Sendable (DecodedFrame, Double, Int) -> CGImage?
     public var onImage: ((PreviewImage) -> Void)?          // main queue
+    /// Optional first picture from the same seek. Never completes or replaces the exact request.
+    package var onApproximation: (@MainActor (PreviewImage) -> Void)?
     public var onUnavailable: (() -> Void)?                // main queue; the file cannot be previewed
     /// Main queue, after image delivery (or failure): a serial consumer may submit its next visible thumbnail.
     public var onRequestFinished: (() -> Void)?
@@ -40,6 +42,8 @@ public final class PreviewProvider: @unchecked Sendable {
     private let lock = NSLock()
     private var index: FrameIndex
     private var decoder: VideoDecoder?
+    private var skimCursor: (frame: Int, pts: Int64)? // serial decoder worker only
+    private var requestedSkimKey: Int? // protected by lock
     private var failed = false
     private var stopped = false
     private var decodes = 0
@@ -49,6 +53,7 @@ public final class PreviewProvider: @unchecked Sendable {
         let seconds: Double
         let readyOnly: Bool
         let speculative: Bool
+        let progressive: Bool
         let generation: Int
         let at: Double
     }
@@ -97,16 +102,18 @@ public final class PreviewProvider: @unchecked Sendable {
         priority = qos == .utility || qos == .background ? .filmstrip : .hover
     }
 
-    public func request(seconds: Double, readyOnly: Bool = false, speculative: Bool = false) {
+    public func request(seconds: Double, readyOnly: Bool = false, speculative: Bool = false, progressive: Bool = false) {
         let (generation, current, skip) = lock.withLock { () -> (Int, FrameIndex, Bool) in
             requestedGeneration += 1
+            requestedSkimKey = progressive && index.isExact
+                ? index.keyframe(atOrBefore: index.frameNumber(forSeconds: seconds)) : nil
             waitingForPlayback = nil
             throttleWake?.cancel()
             throttleWake = nil
             return (requestedGeneration, index, stopped || failed)
         }
         guard !skip else { finishRequest(); return }
-        let request = Request(seconds: seconds, readyOnly: readyOnly, speculative: speculative,
+        let request = Request(seconds: seconds, readyOnly: readyOnly, speculative: speculative, progressive: progressive,
                               generation: generation, at: PlaybackDiagnostics.enabled ? PlaybackDiagnostics.now() : 0)
         // Shared ready images bypass a worker waiting on a cold-read deadline or decoding.
         if current.isExact || !HLSDemuxInput.matches(url) {
@@ -195,6 +202,7 @@ public final class PreviewProvider: @unchecked Sendable {
         lock.withLock { stopped = true }
         cancelPending()
         onImage = nil
+        onApproximation = nil
         onUnavailable = nil
         onRequestFinished = nil
         onDeferred = nil
@@ -217,9 +225,14 @@ public final class PreviewProvider: @unchecked Sendable {
                 deferToForeground()
             }
         }
+        var activeSkimKey: Int?
         func obsolete() -> Bool {
             if shouldYield?() == true || foregroundNeedsFrame?() == true { interrupted.cancel() }
-            return interrupted.isCancelled || lock.withLock { stopped || request.generation <= deliveredGeneration }
+            return interrupted.isCancelled || lock.withLock {
+                // Finish useful work within one GOP even when the pointer never stops moving.
+                stopped || request.generation <= deliveredGeneration ||
+                    (activeSkimKey != nil && request.generation != requestedGeneration && requestedSkimKey != activeSkimKey)
+            }
         }
         let report = PlaybackDiagnostics.shared
         func measure(_ name: String, since start: Double) {
@@ -310,12 +323,43 @@ public final class PreviewProvider: @unchecked Sendable {
             decoder.index = current
             if obsolete() { yieldColdRead(); return }
             let seekStart = PlaybackDiagnostics.now()
-            if exactSample || sample != current.keyframe(atOrBefore: n) { try decoder.seek(toFrame: sample) }
-            else { try decoder.seekToKeyframe(near: n) }
-            guard let frame = try decoder.nextFrame(keepingPrerollFrom: nil, isObsolete: obsolete, onPreroll: { _ in })
-            else {
+            let keyframe = current.keyframe(atOrBefore: sample)
+            let progressive = request.progressive && current.isExact && sample > keyframe && priority == .hover
+            var continuingTo: Int?
+            let cursor = skimCursor
+            skimCursor = nil
+            if progressive, let cursor, cursor.frame >= keyframe, cursor.frame < sample,
+               current.pts(forFrame: cursor.frame) == cursor.pts {
+                activeSkimKey = keyframe
+                continuingTo = sample
+            } else if progressive {
+                // Read one ordinary output first. Suppressing preroll output here would leave
+                // VideoToolbox's reorder queue waiting for the end of a long GOP.
+                try decoder.seekToKeyframe(near: keyframe)
+                if let first = try decoder.nextFrame(keepingPrerollFrom: nil, isObsolete: obsolete, onPreroll: { _ in }),
+                   first.number == keyframe {
+                    continuingTo = sample
+                    let time = current.seconds(forPTS: first.pts)
+                    let cached = imagePool.image(pts: first.pts, widthPixels: widthPixels, use: .timeline)
+                    if let image = cached ?? thumbnail(first, seconds: time) {
+                        if cached == nil { imagePool.set(image, pts: first.pts, widthPixels: widthPixels, use: .timeline) }
+                        activeSkimKey = keyframe
+                        deliver(image, request: request, frameSeconds: time, sourceFrame: retainsSourceFrame ? first : nil,
+                                approximation: true)
+                    }
+                }
+            }
+            if continuingTo == nil {
+                if exactSample || sample != current.keyframe(atOrBefore: n) { try decoder.seek(toFrame: sample) }
+                else { try decoder.seekToKeyframe(near: n) }
+            }
+            guard let frame = try decoder.nextFrame(keepingPrerollFrom: nil, continuingTo: continuingTo,
+                isObsolete: obsolete, onPreroll: { _ in }) else {
                 if obsolete() { yieldColdRead() }
                 return
+            }
+            if request.progressive && current.isExact && frame.number == sample {
+                skimCursor = (sample, frame.pts)
             }
             measure("seek_decode_ms", since: seekStart)
             if obsolete() { yieldColdRead(); return }
@@ -357,7 +401,8 @@ public final class PreviewProvider: @unchecked Sendable {
         }
     }
 
-    private func deliver(_ image: CGImage, request: Request, frameSeconds: Double, sourceFrame: DecodedFrame? = nil) {
+    private func deliver(_ image: CGImage, request: Request, frameSeconds: Double, sourceFrame: DecodedFrame? = nil,
+                         approximation: Bool = false) {
         let ready = PlaybackDiagnostics.enabled ? PlaybackDiagnostics.now() : 0
         let result = PreviewImage(image: image, requestedSeconds: request.seconds, frameSeconds: frameSeconds,
                                   requestedAt: request.at, readyAt: ready, sourceFrame: sourceFrame)
@@ -367,10 +412,11 @@ public final class PreviewProvider: @unchecked Sendable {
             let deliverable = self.lock.withLock { () -> Bool in
                 // A slow cold result is useful until a newer ready image has actually been delivered.
                 guard !self.stopped, request.generation > self.deliveredGeneration else { return false }
-                self.deliveredGeneration = request.generation
+                if !approximation { self.deliveredGeneration = request.generation }
                 return true
             }
             guard deliverable else { return }
+            if approximation { self.onApproximation?(result); return }
             if PlaybackDiagnostics.enabled {
                 PlaybackDiagnostics.shared.record("ready_to_callback_ms", (PlaybackDiagnostics.now() - ready) * 1000, group: group)
                 PlaybackDiagnostics.shared.record("request_to_callback_ms", (PlaybackDiagnostics.now() - request.at) * 1000, group: group)

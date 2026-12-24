@@ -942,6 +942,50 @@ extension PlayerWindowController {
         }
     }
 
+    private func benchSkimSweep() async {
+        guard let index = core.index else { WindowLifecycleBench.fail("no index") }
+        seekBar.benchVisibleFilm = true
+        showTimelineControls(animated: false)
+        let origin = core.position
+        func send(_ fraction: Double, _ type: NSEvent.EventType) {
+            let p = NSPoint(x: 12 + fraction * (seekBar.bounds.width - 24), y: 25)
+            let event = NSEvent.mouseEvent(with: type, location: seekBar.convert(p, to: nil),
+                modifierFlags: [], timestamp: 0, windowNumber: window!.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 0)!
+            if type == .leftMouseDown { seekBar.mouseDown(with: event) }
+            else { seekBar.mouseDragged(with: event) }
+        }
+        for above in [false, true] {
+            seekBar.configureSkim(above: above, height: 128, save: false)
+            seekBar.setFilmRevealed(true, force: true)
+            window?.layoutIfNeeded()
+            let start = PlaybackDiagnostics.now()
+            send(0.135, .leftMouseDown)
+            let first = await benchWait { self.displayedSkim != nil }
+            let firstMS = Int((PlaybackDiagnostics.now() - start) * 1000)
+            var gaps = 0, pictures = Set<Int>()
+            for i in 1...96 {
+                send(0.135 + Double(i) * 0.008, .leftMouseDragged)
+                window?.layoutIfNeeded()
+                if above ? previewView.frame.height < 128 : skimOverlay.isHidden { gaps += 1 }
+                try? await Task.sleep(for: .milliseconds(12))
+                if let shown = displayedSkim {
+                    pictures.insert(index.frameNumber(forSeconds: shown.seconds))
+                }
+            }
+            guard let seconds = seekBar.skimSeconds else { WindowLifecycleBench.fail("lost pointer") }
+            let target = index.frameNumber(forSeconds: seconds)
+            let settled = await benchWait { self.previewImage != nil && self.hoverOriginal.map {
+                index.frameNumber(forSeconds: $0.frameSeconds) == target
+            } == true }
+            try? await Task.sleep(for: .milliseconds(500))
+            print("sweep above=\(above) first=\(first) ms=\(firstMS) gaps=\(gaps) pictures=\(pictures.count) target=\(target) settled=\(settled) film=\(seekBar.benchFilmCoverage) visible=\(window?.occlusionState.contains(.visible) == true) ready=\(seekBar.allowsReadyFilmstripRequests) alpha=\(seekBar.alphaValue) playback=\(core.allowsBackgroundPreview)")
+            guard first, settled, gaps == 0 else { WindowLifecycleBench.fail("unstable skim preview") }
+            seekBar.cancelSkim()
+            guard core.position == origin else { WindowLifecycleBench.fail("skim moved playback") }
+        }
+    }
+
     private func benchHover(_ bench: WindowLifecycleBench) async {
         await benchOpenPicture(bench.urls[0])
         guard await benchWait({ self.core.index?.isExact == true }) else { WindowLifecycleBench.fail("exact index did not arrive") }
@@ -950,6 +994,10 @@ extension PlayerWindowController {
         seekBar.setFilmMode(.overview, save: false)
         seekBar.setFilmRevealed(true, force: true)
         window?.layoutIfNeeded()
+        if ProcessInfo.processInfo.environment["FRAMESCRUB_SKIM_SWEEP"] != nil {
+            await benchSkimSweep()
+            return
+        }
         for above in [false, true] {
             seekBar.configureSkim(above: above, height: 128, save: false)
             for fraction in [0.64, 0.87, 0.135] {

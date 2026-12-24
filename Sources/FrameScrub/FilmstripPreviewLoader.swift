@@ -232,16 +232,15 @@ import CoreGraphics
             provider.request(seconds: seconds, readyOnly: readyOnly, speculative: true)
             return
         }
-        let isNavigation = navigationTimes != nil
         let mayRead = self.mayRead?() == true && navigationDwell == nil
-        let canReuse = (visibleReadyOnly || isNavigation) && mayReuse?() == true
+        let canReuse = mayReuse?() == true
         guard mayRead || canReuse else { return }
         // Reuse a ready picture/frame before a disk seek. The remaining misses retain centre-first order.
         let reusable = providerUnavailable ? nil : pending.firstIndex { !readyMisses.contains($0) && provider.canReuse(seconds: $0) }
         let deferColdDecode = !usesStoryboard && !visibleReadyOnly && mayRead && shouldYield?() == true
         let readyOnly = visibleReadyOnly || !mayRead || deferColdDecode
         if readyOnly && reusable == nil { return }
-        let tryReuseFirst = deferColdDecode || (isNavigation && readyOnly && !visibleReadyOnly) || (usesStoryboard && !readyOnly)
+        let tryReuseFirst = (readyOnly && !visibleReadyOnly) || (usesStoryboard && !readyOnly)
         if tryReuseFirst, let reusable {
             // Keep this time queued for the normal path if the source is evicted on the worker.
             readyAttempt = pending[reusable]

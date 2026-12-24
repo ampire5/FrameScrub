@@ -36,3 +36,38 @@ Both presentations resolved frame 81 (preceding keyframe 0) without moving playb
 label occupied 155 pt above the film. In-window mode showed only the 23 pt label above the controls.
 One initial run timed out waiting for the last frame. A retry and three consecutive runs in fresh state
 directories passed, including geometry changes and clearing the overlay on exit. The timeout cause is unconfirmed.
+
+## Continuous preview during a cold sweep
+
+On the same machine, open a fresh state directory for each file and run the hover scenario with the sweep enabled.
+
+```sh
+state=$(mktemp -d)
+FRAMESCRUB_SKIM_SWEEP=1 FRAMESCRUB_PIPELINE_REPORT="$state/report.json" \
+  scripts/bench/timeline.sh "$bin" -- --bench-window-lifecycle hover "$state" "$fixture"
+```
+
+The test holds at 13.5% until the first picture, then drags through 96 positions spaced 12 ms apart.
+It checks overlay visibility or floating image height immediately after each event and samples the displayed
+timestamp after the sleep. It requires the final exact frame and unchanged playback after cancellation.
+In-window runs first. Above Filmstrip shares the warmed caches. The OS reported the window occluded.
+The final scheduler test simulates visibility to admit film requests. Baseline and retention-only runs
+had no visible-row scheduling. Counts measure AppKit state and cached image identities, not screen capture.
+
+| Change | First picture in window (ms) | Gaps in window / above | Distinct timestamps in window / above |
+| --- | ---: | ---: | ---: |
+| H.264 baseline | 66 | 96 / 96 | 37 / 36 |
+| H.264 retain picture | 67 | 0 / 0 | 41 / 40 |
+| H.264 progressive seek | 30 | 0 / 0 | 46 / 48 |
+| H.264 continue forward | 26 | 0 / 0 | 93 / 95 |
+| Local 4K HEVC baseline | 732 | 96 / 96 | 0 / 3 |
+| 4K retain picture | 745 | 0 / 0 | 0 / 3 |
+| 4K progressive seek | 141 | 0 / 0 | 10 / 11 |
+| 4K continue forward | 191 | 0 / 0 | 16 / 18 |
+
+These are individual runs. The last run overlapped a release build. A separate 4K forward run took
+103 ms to first picture. Progressive times include an approximate first picture. Baseline sampling showed
+waiting, with hardware preview decode averaging 722 ms versus 10 ms rendering on 4K. The first output
+now comes from the same decoder before continuing toward the exact position. No additional workers.
+Both files finished with eight distinct cached images for eight cells in both placements. The H.264
+fixture has only three keyframes. The final exact targets were frames 541 and 13003 respectively.

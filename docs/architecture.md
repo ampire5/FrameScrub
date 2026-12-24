@@ -242,14 +242,22 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   playback region. `FilmstripGrip` resizes the row from 36 to 200 pt and double-click restores 88 pt.
   Paused source hover updates a yellow pointer without changing playback. In the two whole-file modes,
   `SeekBarView` freezes the projection during a drag. Shift uses one tenth of the linear rate. Wheel input
-  refines the paused target by frame. Release seeks to the displayed target and Escape cancels.
+  refines the paused target by frame and shows the signed offset from the initial pointer target.
+  Release seeks to the displayed target and closes the overlay. Stationary tracking events and
+  repeated clicks retain the wheel target until pointer movement, exit, another seek or Escape.
   Option-drag and Fixed Intervals retain direct dragging. Virtual cuts keep their source-aware readout.
 - `PlayerWindowController` requests the indexed presentation time immediately for skimming, falling back
   to a keyframe on a nominal index. `PreviewProvider` retains playback priority and the shared read budget.
-  A cached thumbnail can appear with an approximation indicator until the matching frame arrives.
+  The visible row can reuse ready pictures while cold reads are gated, including during a skim.
+  Paused indexed rows request one keyframe per group followed by distinct times for repeated cells.
+  The controller holds the last visible picture across target changes. A cached thumbnail or the first
+  output of a progressive seek can appear with ≈ until the matching frame arrives. The serial preview
+  worker continues forward within the GOP and drops superseded work when the target changes groups.
+  Interim delivery never completes an exact request. An exact index arriving during hover retries the target.
   `HoverPictureStream` consumes an AsyncStream with one newest waiting picture. Its cancellable task
-  runs geometry and VR transforms off the main actor. Only the current request and render generation
-  may update AppKit. Leaving the timeline cancels the stream and provider request. `SkimOverlay` sits
+  runs geometry and VR transforms off the main actor. A late picture can advance toward the live
+  target only while pending. Only the latest render generation may update AppKit. Leaving the timeline
+  cancels the stream and provider request. `SkimOverlay` sits
   above the player surface and ignores hits. Above Filmstrip uses `PreviewView` with its own 60–360 pt
   image height, constrained by available space. Neither presentation changes the playback decoder.
   See `TimelineFilmLayoutTests`, `PreviewTests`, `SeekBarBench` and the window lifecycle hover bench.
