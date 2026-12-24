@@ -74,7 +74,7 @@ import QuartzCore
         if CommandLine.arguments.contains("--bench-film-prewarm") { runPrewarm() }
         if CommandLine.arguments.contains("--bench-navigation-ribbon") { PlayerWindowController.runNavigationRibbonBench() }
         if CommandLine.arguments.contains("--bench-vr-playback") { PlayerWindowController.runVRPlaybackBench() }
-        if CommandLine.arguments.contains("--bench-lens-rows") { runLensRows() }
+
         if CommandLine.arguments.contains("--bench-playing-film") { PlayingFilmBench.run() }
         if CommandLine.arguments.contains("--bench-film-loader") { runLoader() }
         if CommandLine.arguments.contains("--bench-film-click-cache") { runClickCache() }
@@ -91,7 +91,7 @@ import QuartzCore
         let savedHeight = UserDefaults.standard.object(forKey: "timeline-film-height")
         let savedControls = UserDefaults.standard.object(forKey: "timeline-controls-always")
         let savedPinned = UserDefaults.standard.object(forKey: "timeline-film-pinned")
-        let savedLens = ["timeline-lens-seconds", "timeline-lens-focus", "timeline-lens-crop",
+        let savedLens = ["timeline-skim-height", "timeline-skim-above", "timeline-lens-seconds", "timeline-lens-focus", "timeline-lens-crop",
                          "timeline-lens-magnification", "timeline-lens-density"].map {
             ($0, UserDefaults.standard.object(forKey: $0))
         }
@@ -223,8 +223,8 @@ import QuartzCore
         }
         geometryBar.onScrubEnded = { scrubEnds += 1 }
         geometryBar.onFilmSeek = { filmSeeks.append($0) }
-        func sendPointer(_ type: NSEvent.EventType, at point: NSPoint) {
-            let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+        func sendPointer(_ type: NSEvent.EventType, at point: NSPoint, modifiers: NSEvent.ModifierFlags = []) {
+            let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: modifiers, timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
             switch type {
             case .mouseMoved: geometryBar.mouseMoved(with: event)
@@ -275,14 +275,21 @@ import QuartzCore
         let click = NSPoint(x: 685, y: 24)
         hoveredFractions.removeAll()
         sendPointer(.mouseMoved, at: click)
-        guard let immediate = geometryBar.inlineFilmTarget else { preconditionFailure("Missing inline target") }
-        precondition(geometryBar.isInlineFilmLensOpen, "Hover must expand immediately, even before the first detail decode")
-        updateClickPosition(1920)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.32))
-        print("inline focus: initial=\(immediate) now=\(String(describing: geometryBar.inlineFilmTarget)) open=\(geometryBar.isInlineFilmLensOpen) visible=\(geometryBar.showsFilmstrip) ready=\(geometryBar.allowsReadyFilmstripRequests)")
-        precondition(geometryBar.isInlineFilmLensOpen && geometryBar.inlineFilmTarget == immediate,
-                     "Expansion and playback must keep the original sample under the pointer")
-        precondition(hoveredFractions.compactMap { $0 }.isEmpty, "Inline focus must not request a floating preview")
+        filmSeeks.removeAll()
+        guard let immediate = geometryBar.skimSeconds else { preconditionFailure("Missing skim target") }
+        precondition(hoveredFractions.last == immediate / 20)
+        sendPointer(.leftMouseDown, at: click)
+        sendPointer(.leftMouseDragged, at: NSPoint(x: 510, y: 24))
+        precondition(geometryBar.skimSeconds != immediate && geometryBar.cancelSkim())
+        sendPointer(.leftMouseUp, at: click)
+        precondition(filmSeeks.isEmpty)
+        let finePoint = NSPoint(x: click.x - 100, y: click.y)
+        sendPointer(.leftMouseDown, at: click)
+        sendPointer(.leftMouseDragged, at: finePoint, modifiers: .shift)
+        guard let fine = geometryBar.skimSeconds else { preconditionFailure("Missing fine drag target") }
+        precondition(abs(immediate - fine - 100 * 20.0 / 876 / 10) < 1e-8 && filmSeeks.isEmpty)
+        sendPointer(.leftMouseUp, at: finePoint)
+        precondition(filmSeeks == [fine], "Releasing Shift must keep the last displayed target")
         var landed: Int?
         geometryBar.onFilmSeek = { seconds in
             let frame = clickIndex.frameNumber(forSeconds: seconds)
@@ -296,14 +303,15 @@ import QuartzCore
         precondition(landed == expected, "Click must seek to the sample shown under the pointer")
         sendPointer(.mouseMoved, at: NSPoint(x: 450, y: 125))
         RunLoop.main.run(until: Date().addingTimeInterval(0.35))
-        precondition(!geometryBar.isInlineFilmLensOpen && geometryBar.inlineFilmTarget == nil)
+        precondition(geometryBar.skimSeconds == nil)
         geometryBar.updateTimeline(index: clickIndex, duration: 20, paused: false)
         updateClickPosition(expected + 1)
-        let followingProjection = TimelineFilmLayout(width: 876, height: 42, aspect: 16.0 / 9, duration: 20,
+        let followingProjection = TimelineFilmLayout(width: 876, height: 48, aspect: 16.0 / 9, duration: 20,
             center: clickIndex.seconds(forFrame: expected + 1), secondsPerThumbnail: 1, focusFraction: 0.3,
-            cropStrength: 0.7, usesFocusSamples: true).lens
+            cropStrength: 0.7).lens
         precondition(geometryBar.filmPlayheadX == (450 + followingProjection.focusOffset).rounded(),
                      "The lens must follow the playhead when playback resumes")
+        geometryBar.setFilmRevealed(true, force: true)
         let grip = geometryBar.subviews.compactMap { $0 as? FilmstripGrip }.first!
         let initialHeight = geometryBar.visibleFilmHeight
         let initialGrip = grip.frame.midY
@@ -315,17 +323,12 @@ import QuartzCore
         grip.mouseDragged(with: gripEvent(.leftMouseDragged, delta: 110))
         grip.mouseUp(with: gripEvent(.leftMouseUp, delta: 110))
         geometryBar.layoutSubtreeIfNeeded()
-        precondition(geometryBar.visibleFilmHeight == initialHeight + 48 + FilmstripExpansion.rowHeight)
-        landed = nil
-        let upper = NSPoint(x: 450, y: 120)
-        sendPointer(.leftMouseDown, at: upper)
-        sendPointer(.leftMouseUp, at: upper)
-        precondition(landed != nil && !geometryBar.isInlineFilmLensOpen, "Second row needs its own click target")
-        grip.mouseDown(with: gripEvent(.leftMouseDown, delta: 116, count: 2))
-        precondition(geometryBar.visibleFilmHeight == initialHeight + 48)
+        precondition(geometryBar.visibleFilmHeight == initialHeight + 110, "Grip: \(initialHeight) -> \(geometryBar.visibleFilmHeight)")
+        grip.mouseDown(with: gripEvent(.leftMouseDown, delta: 110, count: 2))
+        precondition(geometryBar.visibleFilmHeight == initialHeight + SeekBarView.defaultFilmHeight - 48)
         geometryBar.configureFilmHeight(48)
         geometryBar.layoutSubtreeIfNeeded()
-        print("double-lens-check passed: immediate focus, stable target, click, expansion, upper sample and collapse")
+        print("skim-check passed: preview, cancel, click, resize and reset")
         geometryBar.updateTimeline(index: nil, duration: 20, paused: true)
         updateClickPosition(0)
         geometryBar.onFilmSeek = nil
@@ -869,6 +872,7 @@ import QuartzCore
             }
         }
         if let bar = finalBar, CommandLine.arguments.contains("--offscreen") {
+            bar.setFilmMode(.lens, save: false)
             bar.setFilmRevealed(true)
             let fixture = FrameIndex(pts: (0..<600).map(Int64.init), keyframePTS: [0, 250, 500], timeBase: 1.0 / 30)
             for aspect in [9.0 / 16, 2.35] {
@@ -957,21 +961,19 @@ import QuartzCore
             bar.onFilmScrubBegan = { scrubs += 1 }
             seeks = []
             bar.mouseMoved(with: mouse(.mouseMoved, 450))
-            let beforeWheel = bar.inlineFilmTarget
+            let beforeWheel = bar.skimSeconds
             bar.scrollWheel(with: wheel(0, 1))
-            precondition(seeks.isEmpty && scrubs == 0 && bar.inlineFilmTarget != nil && bar.inlineFilmTarget != beforeWheel,
+            precondition(seeks.isEmpty && scrubs == 0 && bar.skimSeconds != nil && bar.skimSeconds != beforeWheel,
                          "Wheel over the lens should only refine the target")
+            let refined = bar.skimSeconds!
+            bar.mouseDown(with: mouse(.leftMouseDown, 450))
+            bar.mouseUp(with: mouse(.leftMouseUp, 450))
+            precondition(seeks == [refined])
             bar.setFilmMode(.overview, save: false)
+            bar.mouseMoved(with: mouse(.mouseMoved, 450))
             bar.scrollWheel(with: wheel(0, 1))
-            precondition(seeks.count == 1 && seeks[0] < 10, "A vertical wheel notch must choose the previous drawn sample")
-            precondition(scrubs == 1, "Beginning a film scroll must switch playback to paused scrubbing")
-            let shown = Set(TimelineFilmLayout(width: 876, height: 48, aspect: 2.35, duration: 20, center: 10,
-                secondsPerThumbnail: 1, focusFraction: 0.3, cropStrength: 0.7).cells.compactMap(\.seconds))
-            precondition(shown.contains(seeks[0]))
+            precondition(seeks == [refined] && scrubs == 0 && bar.skimSeconds != 10)
             seeks = []
-            for _ in 0..<10 { bar.scrollWheel(with: wheel(1, 0)) }
-            precondition(seeks.count > 1 && seeks.allSatisfy { shown.contains($0) }, "Mouse wheel must select the existing drawn samples")
-            precondition(zip(seeks, seeks.dropFirst()).allSatisfy { $0 > $1 }, "Each notch must select the next sample, with no repeats at the end")
             bar.mouseMoved(with: mouse(.mouseMoved, 600))
             bar.scrollWheel(with: wheel(0, 1, option: true))
             let scaled = TimelineFilmLayout(width: 876, height: 48, aspect: 2.35, duration: 20, center: 10,
@@ -984,7 +986,7 @@ import QuartzCore
             bar.scrollWheel(with: wheel(0, 1, option: true))
             precondition(scrubs == beforeOption, "Option adjustment alone must not pause")
             bar.scrollWheel(with: wheel(0, -1))
-            precondition(scrubs == beforeOption + 1, "Releasing Option during a wheel gesture must pause on its first seek")
+            precondition(scrubs == beforeOption, "Refining a preview after Option must not pause")
             bar.cancelInteraction()
             let rightClick = mouse(.rightMouseDown, 450)
             let disabled = bar.menu(for: rightClick)!.items.first { $0.title == "Hide Filmstrip" }!
@@ -1082,11 +1084,27 @@ import QuartzCore
             let resized = SeekBarView(frame: NSRect(x: 0, y: 0, width: 900, height: 140))
             resized.setFilmRevealed(true)
             precondition(resized.preferredHeight == 128, "A new timeline must restore the chosen 57 pt height")
+            let placement = descendants(of: controls.view).compactMap { $0 as? NSSegmentedControl }.first {
+                $0.accessibilityLabel() == "Filmstrip preview"
+            }!
+            let preview = descendants(of: controls.view).compactMap { $0 as? NSSlider }.first {
+                $0.accessibilityLabel() == "Preview height"
+            }!
+            precondition(!preview.isEnabled && placement.selectedSegment == 0)
+            controls.onSkimChange = { bar.configureSkim(above: $0, height: $1) }
+            placement.selectedSegment = 1
+            NSApp.sendAction(placement.action!, to: placement.target, from: placement)
+            precondition(preview.isEnabled)
+            preview.doubleValue = 223
+            NSApp.sendAction(preview.action!, to: preview.target, from: preview)
+            let saved = SeekBarView(frame: .zero)
+            precondition(saved.previewAboveFilm && saved.previewHeight == 223)
             let reset = descendants(of: controls.view).compactMap { $0 as? NSButton }.first { $0.title == "Reset" }!
             // This standalone content controller has no popover visibility hold. Animated performClick pumps
             // unrelated auto-hide timers; send the real reset action directly to test its resize/persistence.
             NSApp.sendAction(reset.action!, to: reset.target, from: reset)
-            precondition(bar.preferredHeight == 167 && heightSlider.doubleValue == 96, "Reset must restore the default 96 pt height")
+            precondition(bar.preferredHeight == 159 && heightSlider.doubleValue == 88, "Reset must restore the default 88 pt height")
+            precondition(!bar.previewAboveFilm && bar.previewHeight == 176)
             report("film-height-live-65-cells", 1, heightUpdates)
             print("film-height-check\tpassed: native slider, live geometry, persisted restore, reset")
             if let arg = CommandLine.arguments.firstIndex(of: "--shots") {
@@ -1107,13 +1125,13 @@ import QuartzCore
                 for (step, position) in positions.enumerated() {
                     bar.updateTimeline(index: index, duration: 3000, paused: true, uprightSize: NSSize(width: 320, height: 180))
                     bar.update(frameCount: 72000, position: position, cached: [], loopA: nil, loopB: nil, text: "motion")
-                    let model = TimelineFilmLayout(width: 876, height: mode == .lens ? 58 : 64, aspect: 16.0 / 9, duration: 3000,
+                    let model = TimelineFilmLayout(width: 876, height: 64, aspect: 16.0 / 9, duration: 3000,
                         center: index.seconds(forFrame: position), secondsPerThumbnail: 1, focusFraction: 0.3,
-                        cropStrength: 0.7, mode: mode, usesFocusSamples: true)
+                        cropStrength: 0.7, mode: mode)
                     for cell in model.cells {
                         guard let seconds = cell.seconds else { continue }
                         let n = index.frameNumber(forSeconds: seconds)
-                        let key = index.seconds(forFrame: cell.isDetail ? n : index.keyframe(atOrBefore: n))
+                        let key = index.seconds(forFrame: index.keyframe(atOrBefore: n))
                         guard prepared.insert(key).inserted else { continue }
                         let frame = NSImage(size: NSSize(width: 320, height: 180), flipped: false) { rect in
                             NSColor(calibratedHue: (key / 17).truncatingRemainder(dividingBy: 1), saturation: 0.55,
@@ -1161,8 +1179,8 @@ import QuartzCore
                 }
                 bar.resetFilmstrip()
                 bar.updateTimeline(index: index, duration: 3000, paused: true, previewSettle: 0)
-                for name in ["double-lens", "second-row"] {
-                    if name == "second-row" { bar.subviews.compactMap { $0 as? FilmstripGrip }.first!.performClick(nil) }
+                for name in ["skim-focus", "skim-linear"] {
+                    bar.setFilmMode(name == "skim-focus" ? .lens : .overview, save: false)
                     bar.setFrameSize(NSSize(width: 1152, height: bar.preferredHeight))
                     bar.layoutSubtreeIfNeeded()
                     bar.mouseMoved(with: mouse(.mouseMoved, 928))
@@ -1455,110 +1473,6 @@ import QuartzCore
     }
 
     /// Exercise real decoder delivery, including the first paint with cold detail frames.
-    private static func runLensRows() -> Never {
-        setbuf(stdout, nil)
-        let args = CommandLine.arguments
-        guard let file = args.firstIndex(of: "--fixture"), args.indices.contains(file + 1) else { exit(2) }
-        let url = URL(fileURLWithPath: args[file + 1])
-        let source = try! MediaSource(url: url)
-        let index = try! source.buildIndex()
-        let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
-        app.finishLaunching()
-        let window = FilmBenchWindow(contentRect: NSRect(x: 100, y: 100, width: 1152, height: 260),
-                                     styleMask: [.titled], backing: .buffered, defer: false)
-        window.autorecalculatesKeyViewLoop = true
-        let bar = SeekBarView(frame: window.contentView!.bounds)
-        window.contentView!.addSubview(bar)
-        window.orderFrontRegardless()
-        bar.setAlwaysControls(true)
-        bar.setFilmMode(.lens, save: false)
-        bar.setFilmRevealed(true)
-        let loader = FilmstripPreviewLoader(url: url, index: index, rotation: 0, width: 320, cache: nil,
-                                            policy: .local, exactIndexedTimes: true)
-        var allowReads = true
-        loader.mayRead = { allowReads && bar.allowsVisibleFilmstripRequests }
-        var delivered = Set<Double>()
-        var pending = [Double]()
-        loader.onImage = { image, time in
-            delivered.insert(time)
-            bar.setFilmstripImage(image, seconds: time)
-        }
-        bar.onFilmstripRequest = { keys in
-            precondition(keys.count <= TimelineFilmLayout.maximumCells)
-            pending = keys
-            loader.request(keys)
-        }
-        let duration = source.durationSeconds
-        let frame = index.frameNumber(forSeconds: duration * 0.42)
-        bar.updateTimeline(index: index, duration: duration, paused: true, previewSettle: 0)
-        bar.update(frameCount: index.frameCount, position: frame, cached: [], loopA: nil, loopB: nil, text: "Lens")
-        func spin(_ seconds: Double) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
-        func settle() {
-            spin(0.05)
-            let end = Date().addingTimeInterval(8)
-            while loader.isReading && Date() < end { spin(0.02) }
-        }
-        func shot(_ name: String) {
-            bar.layoutSubtreeIfNeeded()
-            print("lens-rows \(name) delivered=\(delivered.count) missing=\(Set(pending).subtracting(delivered).count) decodes=\(loader.decodeCount) open=\(bar.isInlineFilmLensOpen)")
-            let rect = NSRect(x: 0, y: 0, width: bar.bounds.width, height: bar.preferredHeight)
-            let bitmap = bar.bitmapImageRepForCachingDisplay(in: rect)!
-            bar.cacheDisplay(in: rect, to: bitmap)
-            let scale = CGFloat(bitmap.pixelsWide) / rect.width
-            func alpha(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
-                bitmap.colorAt(x: Int(x * scale), y: Int((rect.height - y) * scale))?.alphaComponent ?? 0
-            }
-            if name == "cold" {
-                let y = bar.visibleFilmHeight - FilmstripExpansion.gripHeight - FilmstripExpansion.rowHeight / 2
-                for slot in 0..<11 {
-                    let x = 12 + (CGFloat(slot) + 0.5) * (rect.width - 24) / 11
-                    precondition(alpha(x, y) > 0.9, "Upper row lost a picture while waiting for detail")
-                }
-            }
-            if name == "crop-0" || name == "crop-1" {
-                let y = bar.visibleFilmHeight - FilmstripExpansion.gripHeight - FilmstripExpansion.rowHeight - 8
-                precondition(name == "crop-0" ? alpha(33, y) < 0.1 : alpha(33, y) > 0.9,
-                             "Check transparent space above an uncropped tile and full coverage at maximum crop")
-            }
-            guard let flag = args.firstIndex(of: "--shots") else { return }
-            let directory = URL(fileURLWithPath: args[flag + 1])
-            try! bitmap.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent(name + ".png"))
-        }
-        bar.layoutSubtreeIfNeeded()
-        settle()
-        shot("base")
-        precondition(!delivered.isEmpty, "Need real decoded pictures before testing fallback")
-        let baseDecodes = loader.decodeCount
-        allowReads = false
-        let grip = bar.subviews.compactMap { $0 as? FilmstripGrip }.first!
-        grip.performClick(nil)
-        spin(0.05)
-        shot("cold")
-        let event = NSEvent.mouseEvent(with: .mouseMoved, location: NSPoint(x: 930, y: 27), modifierFlags: [],
-            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
-        bar.mouseMoved(with: event)
-        spin(0.055)
-        shot("hover")
-        precondition(bar.isInlineFilmLensOpen && loader.decodeCount == baseDecodes)
-        spin(0.3)
-        shot("held")
-        allowReads = true
-        loader.resume()
-        settle()
-        shot("ready")
-        let readyDecodes = loader.decodeCount
-        for crop in [0.0, 1.0] {
-            bar.configureLens(seconds: 1, focus: 0.3, crop: crop, save: false)
-            settle()
-            shot("crop-\(Int(crop))")
-            precondition(loader.decodeCount == readyDecodes, "Crop changes must reuse existing pictures")
-        }
-        loader.stop()
-        window.orderOut(nil)
-        exit(0)
-    }
-
     private static func runPrewarm() -> Never {
         setbuf(stdout, nil)
         let app = NSApplication.shared

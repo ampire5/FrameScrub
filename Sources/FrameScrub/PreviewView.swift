@@ -2,6 +2,24 @@ import AppKit
 import FrameScrubCore
 import HomeChrome
 
+/// Independent of VideoView's drawable, playback clock and input handling.
+final class SkimOverlay: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func displayPicture(_ image: CGImage?) {
+        guard let image else {
+            isHidden = true
+            layer?.contents = nil
+            return
+        }
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.contentsGravity = .resizeAspect
+        layer?.contents = image
+        isHidden = false
+    }
+}
+
 /// The thumbnail, the keyframe lens and the timecode above the seek bar. Never takes clicks.
 final class PreviewView: NSView {
     private let imageView = NSImageView()

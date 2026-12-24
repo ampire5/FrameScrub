@@ -945,6 +945,35 @@ extension PlayerWindowController {
     private func benchHover(_ bench: WindowLifecycleBench) async {
         await benchOpenPicture(bench.urls[0])
         guard await benchWait({ self.core.index?.isExact == true }) else { WindowLifecycleBench.fail("exact index did not arrive") }
+        let originalPosition = core.position
+        let savedPlacement = seekBar.previewAboveFilm, savedHeight = seekBar.previewHeight
+        seekBar.setFilmMode(.overview, save: false)
+        seekBar.setFilmRevealed(true, force: true)
+        window?.layoutIfNeeded()
+        for above in [false, true] {
+            seekBar.configureSkim(above: above, height: 128, save: false)
+            for fraction in [0.64, 0.87, 0.135] {
+                let point = NSPoint(x: 12 + fraction * (seekBar.bounds.width - 24), y: 25)
+                let event = NSEvent.mouseEvent(with: .mouseMoved, location: seekBar.convert(point, to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: window!.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 0, pressure: 0)!
+                seekBar.mouseMoved(with: event)
+            }
+            guard let seconds = seekBar.skimSeconds, let index = core.index else { WindowLifecycleBench.fail("no skim") }
+            let target = index.frameNumber(forSeconds: seconds)
+            guard await benchWait({ self.previewImage != nil && self.hoverOriginal.map {
+                index.frameNumber(forSeconds: $0.frameSeconds) == target
+            } == true }) else { WindowLifecycleBench.fail("skim did not resolve the latest indexed frame") }
+            window?.layoutIfNeeded()
+            guard core.position == originalPosition, skimOverlay.isHidden == above, !previewView.isHidden,
+                  above ? previewView.frame.height >= 128 : previewView.frame.height < 128 else {
+                WindowLifecycleBench.fail("wrong preview placement, height or playback position")
+            }
+            print("skim above=\(above) target=\(target) key=\(index.keyframe(atOrBefore: target)) height=\(previewView.frame.height)")
+            seekBar.cancelSkim()
+            guard skimOverlay.isHidden, previewView.isHidden else { WindowLifecycleBench.fail("stale skim") }
+        }
+        seekBar.configureSkim(above: savedPlacement, height: savedHeight, save: false)
         let samples = (0..<24).map { 0.03 + Double($0) * 0.039 }
         for label in ["warmup", "identity", "crop-sar"] {
             videoView.geometry = label == "crop-sar"

@@ -18,11 +18,10 @@ public struct TimelineFilmDrag: Sendable {
     public private(set) var hasMoved: Bool
 
     public init(lens: TimelineProjection, lastFrameSeconds: Double, pointer: Double,
-                timestamp: Double, caught: Bool = false, markSeconds: [Double] = [], frameSeconds: Double? = nil,
-                startTime: Double? = nil) {
+                timestamp: Double, caught: Bool = false, markSeconds: [Double] = [], frameSeconds: Double? = nil) {
         self.lens = lens
         bounds = lens.offset(for: 0)...lens.offset(for: lastFrameSeconds)
-        offset = min(bounds.upperBound, max(bounds.lowerBound, startTime.map(lens.offset(for:)) ?? lens.focusOffset))
+        offset = min(bounds.upperBound, max(bounds.lowerBound, lens.focusOffset))
         self.pointer = pointer
         lastTimestamp = timestamp
         marks = markSeconds.map { (lens.offset(for: $0), $0) }.sorted { $0.0 < $1.0 }

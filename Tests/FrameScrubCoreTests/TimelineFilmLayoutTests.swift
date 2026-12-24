@@ -24,6 +24,20 @@ import Testing
         #expect(a.cells.map(\.width) == b.cells.map(\.width))
         #expect(a.playheadOffset != b.playheadOffset)
     }
+    @Test func overviewTracksTheWholeRailIncludingTheOuterHalfCells() {
+        for width in [340.0, 900, 5120] {
+            let film = layout(.overview, width: width)
+            for x in [0.0, 1, width / 4, width - 1, width] {
+                let t = 2400 * x / width
+                #expect(abs(film.lens.time(at: x - width / 2) - t) < 1e-8)
+                #expect(abs(film.lens.offset(for: t) - (x - width / 2)) < 1e-8)
+            }
+            for cell in film.cells {
+                #expect(abs(film.lens.time(at: cell.offset) - (cell.seconds ?? -1)) < 1e-8)
+            }
+        }
+    }
+
     @Test func nearbyClickCoastsToTheCurrentPlayhead() {
         let destination = layout(.segment, center: 722).lens
         let motion = TimelineClickMotion(from: 720, arrival: destination)
@@ -285,115 +299,5 @@ import Testing
         let times = value.cells.compactMap(\.seconds), available = Set(times)
         #expect(value.stepSample(from: times[5] - 0.02, by: 1, available: available, tolerance: 1.0 / 24) == times[6])
         #expect(value.stepSample(from: times[5] - 0.02, by: -1, available: available, tolerance: 1.0 / 24) == times[4])
-    }
-}
-
-@Suite struct TimelineFocusLayoutTests {
-    private func focus(width: Double = 900, duration: Double = 2400, center: Double = 720,
-                       aspect: Double = 16.0 / 9, fraction: Double = 0.3) -> TimelineFilmLayout {
-        TimelineFilmLayout(width: width, height: 48, aspect: aspect, duration: duration, center: center,
-                           secondsPerThumbnail: 1, focusFraction: fraction, cropStrength: 1, usesFocusSamples: true)
-    }
-
-    @Test func playheadHasLocalTimeSamplesWithProportionateHeights() throws {
-        for aspect in [9.0 / 16, 16.0 / 9, 2.35] {
-            let model = focus(aspect: aspect)
-            let detail = model.cells.filter(\.isDetail)
-            let peak = try #require(detail.first { $0.seconds == 720 })
-            let outside = model.cells.filter { !$0.isDetail }
-            #expect(detail.compactMap(\.seconds) == [718, 719, 720, 721, 722])
-            #expect(try #require(peak.height) > (outside.compactMap(\.height).max() ?? 0))
-            for cell in model.cells {
-                let height = try #require(cell.height)
-                #expect(height > 0 && height <= 48)
-                #expect(height * aspect <= cell.width - 2 + 0.00001)
-                #expect(!cell.cropped)
-            }
-        }
-    }
-
-    @Test func hoverPinsTheTargetAndKeepsOrderedClickableSamples() throws {
-        let base = focus()
-        let anchor = try #require(base.cells.first { ($0.seconds ?? 0) > 1600 })
-        let pointer = anchor.offset + anchor.width / 3
-        let layout = base.focusingHover(on: anchor.id, at: pointer)
-        #expect(layout.hoverAnchorID == anchor.id)
-        #expect(layout.cell(at: pointer)?.seconds == anchor.seconds)
-        #expect(try #require(layout.cell(at: pointer)?.height) > (anchor.height ?? 0))
-        #expect(layout.cells.contains { $0.id < 0 && $0.isHoverDetail })
-        #expect(layout.cells.count <= TimelineFilmLayout.maximumCells)
-        for cell in base.cells {
-            #expect(layout.cells.first { $0.id == cell.id }?.seconds == cell.seconds)
-        }
-        for cell in layout.cells {
-            #expect(layout.cell(at: cell.offset)?.seconds == cell.seconds)
-        }
-        let times = layout.cells.compactMap(\.seconds)
-        #expect(zip(times, times.dropFirst()).allSatisfy { $0 < $1 })
-    }
-
-    @Test func wideFocusIncludesBothRowsInOneLoaderBatch() throws {
-        let base = focus(width: 5120)
-        let anchor = try #require(base.cell(at: 1200))
-        let open = base.focusingHover(on: anchor.id, at: anchor.offset)
-        #expect(open.cells.count + TimelineFilmLayout.maximumExpansionCells <= TimelineFilmLayout.maximumCells)
-    }
-
-    @Test func revealingTheHoverLensKeepsItsPaintedTargetUnderThePointer() throws {
-        let base = focus(width: 720)
-        let anchor = try #require(base.cells.first { ($0.seconds ?? 0) > 1600 })
-        let pointer = anchor.offset + anchor.width * 0.45
-        let layout = base.focusingHover(on: anchor.id, at: pointer)
-        for fraction in [0, 0.05, 0.25, 0.5, 0.75, 1] {
-            let frame = layout.revealingHover(from: base, fraction: fraction)
-            let hit = try #require(frame.cell(at: pointer))
-            #expect(hit.id == anchor.id)
-            #expect(hit.seconds == anchor.seconds)
-            #expect(hit.offset - hit.width / 2 <= pointer && hit.offset + hit.width / 2 >= pointer)
-        }
-    }
-
-    @Test func refinementUsesStableGeometryAndBoundsTheTargetToNeighbors() throws {
-        let base = focus()
-        let tile = try #require(base.cells.first { ($0.seconds ?? 0) > 1600 })
-        let open = base.focusingHover(on: tile.id, at: tile.offset)
-        let earlier = open.refiningHover(on: tile.id, by: -30)
-        let later = open.refiningHover(on: tile.id, by: 30)
-        let position = try #require(open.cells.firstIndex { $0.id == tile.id })
-        let left = try #require(open.cells[position - 1].seconds)
-        let right = try #require(open.cells[position + 1].seconds)
-        let time = try #require(open.cells[position].seconds)
-        let lower = try #require(earlier.cell(at: tile.offset)?.seconds)
-        let upper = try #require(later.cell(at: tile.offset)?.seconds)
-        #expect(left < lower && lower < time)
-        #expect(time < upper && upper < right)
-        #expect(earlier.cells.map(\.width) == open.cells.map(\.width))
-        #expect(later.cells.map(\.offset) == open.cells.map(\.offset))
-        for index in open.cells.indices where index != position {
-            #expect(earlier.cells[index].seconds == open.cells[index].seconds)
-            #expect(later.cells[index].seconds == open.cells[index].seconds)
-        }
-    }
-
-    @Test func narrowWindowsAndMediaEndpointsKeepBoundedInvertibleGeometry() throws {
-        for width in [80.0, 320, 900] {
-            for duration in [0.2, 2400.2] {
-                for center in [0, duration / 2, duration] {
-                    let model = focus(width: width, duration: duration, center: center, fraction: 0.75)
-                    for pointer in [-width / 2 + 0.01, width / 2 - 0.01] {
-                        let anchor = try #require(model.cell(at: pointer))
-                        let hover = model.focusingHover(on: anchor.id, at: pointer)
-                        #expect(hover.cell(at: pointer)?.id == anchor.id)
-                        #expect(hover.cells.allSatisfy { $0.width > 0 && $0.width.isFinite })
-                        #expect(hover.cells.first?.seconds == 0)
-                        #expect(hover.cells.last?.seconds == duration)
-                        #expect(abs(hover.cells.reduce(0) { $0 + $1.width } - width) < 0.00001)
-                        for time in [0, duration * 0.25, center, duration] {
-                            #expect(abs(hover.lens.time(at: hover.lens.offset(for: time)) - time) < 0.00001)
-                        }
-                    }
-                }
-            }
-        }
     }
 }

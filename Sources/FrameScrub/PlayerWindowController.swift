@@ -267,6 +267,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var pausedFilmstripPrewarmPosition: Int?
     private let backButton = BackButton()
     let previewView = PreviewView()
+    let skimOverlay = SkimOverlay()
     /// The playlist's view; shown in whichever slot holds the playlist.
     private let playlistPanel = PlaylistPanelView()
     /// The playlist panel's name filter (kept from file to file until cleared).
@@ -278,7 +279,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var previewSample: (seconds: Double, exact: Bool)?
     private(set) var hoverOriginal: PreviewImage?
     private var hoverRenderGeneration = 0
-    private let hoverRenderer = LatestOnlyWorker<HoverPictureRender>(label: "framescrub.hover-picture") { $0.run() }
+    private let hoverRenderer = HoverPictureStream()
     /// Where the pointer is on the seek bar (0…1); nil while it is not on the bar.
     private var previewFraction: Double?
     private var cutHoverFraction: Double?
@@ -1934,6 +1935,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         seekPreviewPool = nil
         previewProvider?.stop()
         previewProvider = nil
+        hover(nil)
         cropSampler?.cancel()
         dropSceneSearch()
         vrViewing.close()
@@ -2369,11 +2371,18 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         container.layer?.backgroundColor = NSColor.black.cgColor
         window.contentView = container
         core.onSubtitle = { [weak self] in self?.subtitles.show($0) }
-        for view in [videoView, subtitles, homeHost, failureView, osd, webStatus, seekBar, navigationRibbon,
+        skimOverlay.isHidden = true
+        for view in [videoView, subtitles, skimOverlay, homeHost, failureView, osd, webStatus, seekBar, navigationRibbon,
                      backButton, previewView, hud, goToField] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(view)
         }
+        NSLayoutConstraint.activate([
+            skimOverlay.leadingAnchor.constraint(equalTo: videoView.leadingAnchor),
+            skimOverlay.trailingAnchor.constraint(equalTo: videoView.trailingAnchor),
+            skimOverlay.topAnchor.constraint(equalTo: videoView.topAnchor),
+            skimOverlay.bottomAnchor.constraint(equalTo: videoView.bottomAnchor),
+        ])
         container.addLayoutGuide(visibleArea)
         navigationRibbonSize = (
             makeNavigationWidthConstraint(percent: globalConfig.navigationFilmstripWidth),
@@ -3176,6 +3185,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func handleKey(_ event: NSEvent, stillDown: Bool = true) {
         guard !keyHelp.isOpen else { return }
         hideCursorOverVideo()
+        if event.keyCode == 53, seekBar.cancelSkim() { return }
         if event.keyCode == 53, seekBar.cancelCutEdgeGesture() { return }
         if event.keyCode == 53, core.edgeDrag != nil {   // Esc cancels a live edge drag, and only that
             cancelEdgeDrag(suppressingMouse: true)
@@ -4630,13 +4640,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if core.config.preview, virtualCut == nil {
             let width = Int(core.config.previewWidth * scale)
             let provider = FrameScrubCore.PreviewProvider(url: info.url, index: index, rotationClockwise: rotation,
-                                           widthPixels: vr == nil ? width : max(width, 1024), readCache: core.readCache,
+                                           widthPixels: max(width, 1024), readCache: core.readCache,
                                            policy: core.networkPolicy, imagePool: vr == nil ? imagePool : nil, frameCache: core.cache,
-                                           retainsSourceFrame: vr != nil, foregroundNeedsFrame: core.previewShouldYield)
+                                           retainsSourceFrame: vr != nil, foregroundNeedsFrame: core.previewShouldYield,
+                                           exactIndexedTimes: true)
             provider.onImage = { [weak self] result in
                 guard let self else { return }
                 let start = PlaybackDiagnostics.enabled ? PlaybackDiagnostics.now() : 0
-                if vr == nil, seekBar.filmstripEnabled, !seekBar.samplesFilmstripByTime {
+                if vr == nil, seekBar.skimSeconds == nil, seekBar.filmstripEnabled, !seekBar.samplesFilmstripByTime {
                     seekBar.setFilmstripImage(result.image, seconds: result.frameSeconds)
                 }
                 guard previewSample?.seconds == result.requestedSeconds else { return }
@@ -5125,7 +5136,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// The frame the preview shows: where a scroll over the bar moved it, else under the pointer.
     private var previewFrame: Int? {
-        previewPin?.frame ?? previewFraction.map(frame(atBarFraction:))
+        if previewFraction != nil, let time = seekBar.skimSeconds { return core.index?.frameNumber(forSeconds: time) }
+        return previewPin?.frame ?? previewFraction.map(frame(atBarFraction:))
     }
 
     /// Lets the preview follow the pointer again once it has moved away from where the scroll left it.
@@ -5161,6 +5173,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let enteredTimeline = previewFraction == nil
         previewFraction = fraction
         guard let fraction, let index = core.index else {
+            hoverRenderer.cancel()
+            skimOverlay.displayPicture(nil)
             previewProvider?.cancelPending()
             previewHoverWork?.cancel()
             previewHoverWork = nil
@@ -5174,7 +5188,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             return
         }
         releasePin(ifPointerAt: fraction)
-        if enteredTimeline {
+        if seekBar.skimSeconds != nil {
+            previewPin = nil
+            previewHoverWork?.cancel()
+            previewHoverWork = nil
+            requestPreview(index)
+        } else if enteredTimeline {
             // Brief crossings on the way to the controls should not flash a preview.
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
@@ -5208,10 +5227,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func requestPreview(_ index: FrameIndex) {
         guard let frame = previewFrame else { return }
-        // The timecode tracks the pointer continuously. The image only needs a new keyframe.
-        let seconds = index.seconds(forFrame: index.keyframe(atOrBefore: frame))
+        // The regular rail keeps keyframe navigation. A skim requests the actual indexed presentation time.
+        let skimming = seekBar.skimSeconds != nil
+        let seconds = index.seconds(forFrame: skimming && index.isExact ? frame : index.keyframe(atOrBefore: frame))
         if let previewProvider, previewSample?.seconds != seconds || previewSample?.exact != index.isExact {
             hoverOriginal = nil
+            previewImage = nil
             hoverRenderGeneration += 1
             previewSample = (seconds, index.isExact)
             previewProvider.request(seconds: seconds)
@@ -5261,8 +5282,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             hoverRenderer.submit(HoverPictureRender(image: original.image, geometry: .identity, view: view,
                 frame: original.sourceFrame, orientationReader: vrViewing.orientationReader(), seconds: original.frameSeconds,
                 deliver: deliver))
-        } else if geometry == .identity {
-            deliver(original.image)
         } else {
             hoverRenderer.submit(HoverPictureRender(image: original.image, geometry: geometry, deliver: deliver))
         }
@@ -5282,8 +5301,26 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             }
         } ?? ""
         seekBar.previewFrame = frame
-        previewView.show(image: previewImage, scale: window?.backingScaleFactor ?? 2,
-                         time: "\(FrameNaming.timecode(index.seconds(forFrame: frame)))  f\(frame)" + (lens.map { "  " + $0.label } ?? "") + fragment,
+        let skimming = seekBar.skimSeconds != nil
+        let inWindow = skimming && !seekBar.previewAboveFilm
+        let seconds = index.seconds(forFrame: frame)
+        let fallback = skimming && previewImage == nil && previewProvider != nil && previewDisplayGeometry == .identity
+            ? seekBar.skimFallback(at: seconds) : nil
+        let picture = previewImage ?? fallback
+        skimOverlay.displayPicture(inWindow ? picture : nil)
+        let approximate = skimming && picture != nil && (previewImage == nil || hoverOriginal.map {
+            index.frameNumber(forSeconds: $0.frameSeconds) != frame
+        } == true)
+        var scale = window?.backingScaleFactor ?? 2
+        if let picture, let container = window?.contentView {
+            let maxWidth = max(1, container.bounds.width - 32)
+            let maxHeight = max(1, container.bounds.height - seekBar.frame.maxY - 64)
+            let desired = skimming ? CGFloat(picture.height) / seekBar.previewHeight
+                : CGFloat(max(picture.width, picture.height)) / core.config.previewWidth
+            scale = max(desired, CGFloat(picture.width) / maxWidth, CGFloat(picture.height) / maxHeight)
+        }
+        previewView.show(image: inWindow ? nil : picture, scale: scale,
+                         time: (approximate ? "≈ " : "") + "\(FrameNaming.timecode(seconds))  f\(frame)" + (lens.map { "  " + $0.label } ?? "") + fragment,
                          lens: lens, playhead: core.position)
         let fraction = core.durationSeconds > 0 ? index.seconds(forFrame: frame) / core.durationSeconds : 0
         placeTimelinePreview(at: fraction)

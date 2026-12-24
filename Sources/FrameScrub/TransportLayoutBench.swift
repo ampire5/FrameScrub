@@ -180,11 +180,9 @@ import HomeScreenKit
         }
         var failures: [String] = []
         if !(await movePointer(to: picture)) { failures.append("could not move the cursor onto the film") }
-        for _ in 0..<40 where preview.isHidden && !bar.isInlineFilmLensOpen { try? await Task.sleep(for: .milliseconds(25)) }
+        for _ in 0..<40 where preview.isHidden { try? await Task.sleep(for: .milliseconds(25)) }
         let transport = bar.transport.convert(bar.transport.bounds, to: container)
-        if bar.effectiveFilmMode == .lens {
-            if !bar.isInlineFilmLensOpen || !preview.isHidden { failures.append("expected inline focus only") }
-        } else if preview.isHidden { failures.append("preview did not appear") }
+        if preview.isHidden { failures.append("preview did not appear") }
         else {
             window.layoutIfNeeded()
             if preview.frame.intersects(transport) { failures.append("preview overlaps the transport") }

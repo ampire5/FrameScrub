@@ -210,7 +210,7 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   the same screenful limit as the full strip. `SeekBarView` chooses the samples and interpolates the actual
   position between their times. The view repositions retained thumbnail layers and the row together beneath a fixed
   playhead, drawing only new pictures. The retained settings popover groups scale, image fit, motion and mini dimensions
-  on separate pages. Crop & Fit applies to both strips, including both rows of Playhead Focus. Fit changes reuse the existing pictures.
+  on separate pages. Crop & Fit applies to both strips, including Playhead Focus. Fit changes reuse the existing pictures.
   Both strips place whole-file progress under the thumbnails. The full strip's larger progress rail shows its own
   hover time and seeks on that same linear scale.
   Passive native glass backdrops share the over-media palette and leave timeline hit testing with the owning views. Hover
@@ -224,33 +224,36 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   playback frames can fill it during the foreground seek. Cold reads wait for foreground readiness and the existing
   network dwell. Compact and open film share the same serial utility worker. Opening the full film or clearing the journey
   discards the compact batch; an in-flight decode can still enter the same file's cache.
-  Both strips center the current time on the playhead and add a quieter duration when it fits. The mini scale
-  button reports the visible time span by interpolating its sample times at the clip edges. The full strip draws
+  The mini strip centers the current time on the playhead and adds a quieter duration when it fits. Its scale
+  button reports the visible time span by interpolating its sample times at the clip edges. Fixed Intervals draws
   relative time marks using its seek projection, with authored fragment markers taking precedence. When either
-  strip takes over from the other, the destination playhead and readout draw immediately. For 210 ms the full
+  strip takes over from the other, the destination playhead draws immediately. For 210 ms the full
   picture surface expands from the compact width or shrinks toward it using a soft-edged compositor mask.
   On the way back the mini pictures fade in while the full strip keeps its picture surface in place until the
   animation finishes. The transition uses the existing pictures and adds no thumbnail work or timers. Reduce Motion
   swaps the strips immediately.
   Pending thumbnails reserve their cells.
   The frame count requires an exact index and a single source fragment on a virtual cut.
-  The open strip keeps the current time at the playhead and labels the pointer's seek target when the labels fit separately.
+  Fixed Intervals keeps the current time at the playhead and labels the pointer's seek target when the labels fit separately.
   Its detail row shows the virtual-cut fragment. Virtual-cut hover maps the target to source time,
   with a frame index when the session already has the exact source index.
-- Filmstrip clicks capture the time under the pointer at mouse-down and seek on release through the normal player path.
-  For source Playhead Focus, `TimelineFilmLayout` combines whole-file anchors and nearby time samples.
-  `TimelineProjection` interpolates the painted sample centers for continuous dragging and edit marks.
-  `SeekBarView` enlarges ready pictures immediately, interpolating the visible cells and their hit areas
-  together for 115 ms unless Reduce Motion is enabled. Only the new hover requests wait 150 ms.
-  The wheel refines the target without seeking. Leaving, folding, changing mode or replacing the
-  source clears the inline lens. The linear rail and the other modes retain the separate pointer preview.
-  Playhead Focus draws bottom-aligned thumbnails directly over the video. The crop setting trims the sides
-  to use more of the available height. `FilmstripGrip` resizes the strip and toggles `FilmstripExpansion`
-  above it. The extra row samples half intervals around playback. It interleaves its center-first requests
-  with those of the main strip after resizing. Both rows draw nearby cached pictures or keyframes until
-  exact indexed frames arrive. Temporary pictures never populate the exact destination cache key. Only spare
-  slots in the bounded batch may request additional fallback keyframes through the existing utility loader. Coarse and mini tiles retain keyframe timestamps. See `TimelineFilmLayoutTests`, `PreviewTests`
-  and `SeekBarBench` with `--offscreen --shots DIR`. See [timings and fixture checks](bench/2026-12-13-double-lens.md).
+- Full Duration (initial mode) and Playhead Focus use the same one-row midpoint samples and keyframe cache.
+  `TimelineProjection` maps both file boundaries to the viewport edges. Only Playhead Focus magnifies the
+  playback region. `FilmstripGrip` resizes the row from 36 to 200 pt and double-click restores 88 pt.
+  Paused source hover updates a yellow pointer without changing playback. In the two whole-file modes,
+  `SeekBarView` freezes the projection during a drag. Shift uses one tenth of the linear rate. Wheel input
+  refines the paused target by frame. Release seeks to the displayed target and Escape cancels.
+  Option-drag and Fixed Intervals retain direct dragging. Virtual cuts keep their source-aware readout.
+- `PlayerWindowController` requests the indexed presentation time immediately for skimming, falling back
+  to a keyframe on a nominal index. `PreviewProvider` retains playback priority and the shared read budget.
+  A cached thumbnail can appear with an approximation indicator until the matching frame arrives.
+  `HoverPictureStream` consumes an AsyncStream with one newest waiting picture. Its cancellable task
+  runs geometry and VR transforms off the main actor. Only the current request and render generation
+  may update AppKit. Leaving the timeline cancels the stream and provider request. `SkimOverlay` sits
+  above the player surface and ignores hits. Above Filmstrip uses `PreviewView` with its own 60–360 pt
+  image height, constrained by available space. Neither presentation changes the playback decoder.
+  See `TimelineFilmLayoutTests`, `PreviewTests`, `SeekBarBench` and the window lifecycle hover bench.
+- Fixed Intervals and legacy direct navigation retain click transitions.
   Distant clicks can briefly blend the old and destination geometry on the finite transition timer.
   Thumbnail requests resume for the settled view; intermediate positions never
   reach the decoder. File changes, other position input and hiding cancel the coast.

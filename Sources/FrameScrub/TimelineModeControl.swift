@@ -45,7 +45,7 @@ final class TimelineModeControl: NSVisualEffectView {
         segments.segmentCount = 3; segments.trackingMode = .selectOne; segments.segmentStyle = .rounded
         segments.refusesFirstResponder = true
         let modes: [(TimelineFilmMode, String, String)] = [
-            (.lens, "viewfinder", "Hover to enlarge nearby frames. Drag the handle up for a second row."),
+            (.lens, "viewfinder", "Enlarge frames near playback. Hover to preview, Shift-drag for precision."),
             (.segment, "rectangle.split.3x1", "Show nearby thumbnails at fixed time intervals"),
             (.overview, "arrow.left.and.right", "Show the entire video at an even scale"),
         ]

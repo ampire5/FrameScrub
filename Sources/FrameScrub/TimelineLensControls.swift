@@ -4,6 +4,10 @@ import FrameScrubCore
 /// Keep each settings page and its controls alive between visits.
 final class TimelineLensControls: NSViewController {
     var onChange: ((Double, Double, Double, Double, Double) -> Void)?
+    var onSkimChange: ((Bool, Double) -> Void)?
+    private let placement = NSSegmentedControl(labels: ["In Window", "Above Filmstrip"], trackingMode: .selectOne, target: nil, action: nil)
+    private let previewHeight = NSSlider(value: 176, minValue: 60, maxValue: 360, target: nil, action: nil)
+    private let heightLabel = NSTextField(labelWithString: "")
     var onHeightChange: ((Double) -> Void)?
     var onStretchChange: ((Double) -> Void)?
     var onMiniSizeChange: ((Double, Double) -> Void)?
@@ -37,7 +41,7 @@ final class TimelineLensControls: NSViewController {
     private let previewDurationLabel = NSTextField(labelWithString: "180 ms")
     private let previewDensity = NSSegmentedControl(labels: ["Light", "Balanced", "Smooth"],
                                                     trackingMode: .selectOne, target: nil, action: nil)
-    private let height = NSSlider(value: SeekBarView.defaultFilmHeight, minValue: 36, maxValue: 96, target: nil, action: nil)
+    private let height = NSSlider(value: SeekBarView.defaultFilmHeight, minValue: 36, maxValue: 200, target: nil, action: nil)
     private let magnify = NSSlider(value: 2.75, minValue: 1, maxValue: 3.8, target: nil, action: nil)
     private let focus = NSSlider(value: 0.3, minValue: 0.08, maxValue: 0.75, target: nil, action: nil)
     private let density = NSSlider(value: 2.75, minValue: 0.5, maxValue: TimelineFilmLayout.maximumOutsideDensity, target: nil, action: nil)
@@ -46,7 +50,7 @@ final class TimelineLensControls: NSViewController {
     private let stretch = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
     private let stripTabs = NSSegmentedControl(labels: ["Filmstrip", "Crop & Fit", "Motion", "Mini Strip"], trackingMode: .selectOne, target: nil, action: nil)
     private let settingsScroll = NSScrollView()
-    private let filmPage = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 324))
+    private let filmPage = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 428))
     private let imagePage = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 156))
     private let motionPage = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 196))
     private let miniPage = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 134))
@@ -57,14 +61,14 @@ final class TimelineLensControls: NSViewController {
     private var mode = TimelineFilmMode.lens
 
     override func loadView() {
-        view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 358))
+        view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 462))
         view.appearance = NSAppearance(named: .darkAqua)
         let rows = [("Filmstrip height", height), ("Magnification", magnify), ("Lens area", focus), ("Outside density", density),
                     ("Thumbnail crop", crop), ("Thumbnail stretch", stretch), ("Seconds per thumbnail", seconds)]
         for (i, entry) in rows.enumerated() {
             let page = entry.1 === crop || entry.1 === stretch ? imagePage : filmPage
             let row = page === imagePage ? i - 4 : min(i, 4)
-            let y = Int(page.frame.height) - 32 - row * 56
+            let y = Int(page.frame.height) - (page === filmPage ? 136 : 32) - row * 56
             let label = NSTextField(labelWithString: entry.0)
             label.frame = NSRect(x: 16, y: y, width: 210, height: 18); page.addSubview(label)
             let value = values[i]
@@ -76,6 +80,21 @@ final class TimelineLensControls: NSViewController {
             slider.target = self; slider.action = #selector(changed(_:)); slider.isContinuous = true
             slider.setAccessibilityLabel(entry.0); page.addSubview(slider)
         }
+        placement.frame = NSRect(x: 16, y: 390, width: 288, height: 26)
+        placement.setAccessibilityLabel("Filmstrip preview")
+        placement.target = self
+        placement.action = #selector(skimChanged)
+        let caption = NSTextField(labelWithString: "Preview height")
+        caption.frame = NSRect(x: 16, y: 363, width: 190, height: 18)
+        heightLabel.frame = NSRect(x: 215, y: 363, width: 89, height: 18)
+        heightLabel.alignment = .right
+        heightLabel.textColor = .secondaryLabelColor
+        previewHeight.frame = NSRect(x: 16, y: 338, width: 288, height: 22)
+        previewHeight.setAccessibilityLabel("Preview height")
+        previewHeight.target = self
+        previewHeight.action = #selector(skimChanged)
+        for control in [placement, caption, heightLabel, previewHeight] as [NSView] { filmPage.addSubview(control) }
+        setSkim(above: false, height: 176)
         magnify.toolTip = "Maximum expansion around the current frame"
         density.toolTip = "Density of the film outside the lens; independent of magnification"
         height.toolTip = "Height of the thumbnail strip; hiding and pinning are separate controls"
@@ -214,14 +233,14 @@ final class TimelineLensControls: NSViewController {
                    density: Double = 2.75, mode: TimelineFilmMode = .lens, height: Double = SeekBarView.defaultFilmHeight, stretch: Double = 0) {
         loadViewIfNeeded(); self.mode = mode
         self.magnify.isEnabled = mode != .overview; self.focus.isEnabled = mode != .overview
-        self.seconds.isEnabled = mode != .overview
-        self.seconds.toolTip = mode == .lens ? "Time between samples near the playhead" : "Time between fixed interval samples"
+        self.seconds.isEnabled = mode == .segment
+        self.seconds.toolTip = "Time between fixed interval samples"
         self.seconds.doubleValue = log10(min(30, max(0.1, seconds)))
         self.focus.doubleValue = min(0.75, max(0.08, focus)); self.crop.doubleValue = min(1, max(0, crop))
         magnify.doubleValue = min(3.8, max(1, magnification))
         self.density.doubleValue = min(TimelineFilmLayout.maximumOutsideDensity, max(0.5, density))
         self.stretch.doubleValue = stretch
-        self.height.doubleValue = height.isFinite ? min(96, max(36, height)) : SeekBarView.defaultFilmHeight
+        self.height.doubleValue = height.isFinite ? min(200, max(36, height)) : SeekBarView.defaultFilmHeight
         refreshLabels()
     }
     private func refreshLabels() {
@@ -257,8 +276,23 @@ final class TimelineLensControls: NSViewController {
         onChange?(pow(10, seconds.doubleValue), focus.doubleValue, crop.doubleValue,
                   magnify.doubleValue, density.doubleValue)
     }
+    func setSkim(above: Bool, height: Double) {
+        placement.selectedSegment = above ? 1 : 0
+        previewHeight.doubleValue = height.rounded()
+        previewHeight.isEnabled = above
+        heightLabel.stringValue = above ? "\(previewHeight.integerValue) pt" : "Fit Window"
+    }
+
+    @objc private func skimChanged() {
+        let above = placement.selectedSegment == 1
+        setSkim(above: above, height: previewHeight.doubleValue)
+        onSkimChange?(above, previewHeight.doubleValue)
+    }
+
     @objc private func resetValues() {
-        setValues(seconds: 1, focus: 0.3, crop: 0.7, magnification: 2.75, density: 2.75, mode: mode, height: SeekBarView.defaultFilmHeight)
+        setSkim(above: false, height: 176)
+        skimChanged()
+        setValues(seconds: 1, focus: 0.3, crop: 1, magnification: 2.75, density: 1.37, mode: mode, height: SeekBarView.defaultFilmHeight)
         notifyLensChange(); onHeightChange?(SeekBarView.defaultFilmHeight)
         onStretchChange?(stretch.doubleValue)
         previewSettings = FilmSeekPreviewSettings()
