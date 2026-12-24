@@ -2612,7 +2612,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             self?.activeExports?.indexChanged()
             self?.previewProvider?.updateIndex($0)
             self?.filmstripLoader?.updateIndex($0)
-            if let self, seekBar.skimSeconds != nil, previewFraction != nil { requestPreview($0) }
+            if let self, previewFraction != nil, seekBar.skimSeconds != nil || seekBar.overviewHoverFraction != nil {
+                requestPreview($0)
+            }
             self?.pluginGrabber?.updateIndex($0)
             self?.sceneNavigation.updateIndex($0)
             self?.prewarmFilmstrip()
@@ -2845,7 +2847,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 revealSeekBar()
                 return
             }
-            if core.segments != nil {
+            if seekBar.showsFilmstrip || core.segments != nil {
+                // The linear rail and the film must select the same indexed picture, even
+                // when relative navigation is configured to jump between keyframes.
+                previewPin = nil
+                positionWillMove()
                 core.seek(toSeconds: fraction * core.durationSeconds)
                 revealSeekBar()
                 return
@@ -5245,10 +5251,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func requestPreview(_ index: FrameIndex) {
         guard let frame = previewFrame else { return }
-        // The regular rail keeps keyframe navigation. A skim requests the actual indexed presentation time.
+        // Only the folded rail uses keyframes for its preview.
         let skimming = seekBar.skimSeconds != nil
         if !skimming { displayedSkim = nil }
-        let seconds = index.seconds(forFrame: skimming && index.isExact ? frame : index.keyframe(atOrBefore: frame))
+        let exact = index.isExact && (skimming || seekBar.overviewHoverFraction != nil)
+        let seconds = index.seconds(forFrame: exact ? frame : index.keyframe(atOrBefore: frame))
         if let previewProvider, previewSample?.seconds != seconds || previewSample?.exact != index.isExact {
             hoverOriginal = nil
             previewImage = nil

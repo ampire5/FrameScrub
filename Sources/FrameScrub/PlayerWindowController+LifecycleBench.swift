@@ -994,6 +994,64 @@ extension PlayerWindowController {
         seekBar.setFilmMode(.overview, save: false)
         seekBar.setFilmRevealed(true, force: true)
         window?.layoutIfNeeded()
+        if ProcessInfo.processInfo.environment["FRAMESCRUB_RAIL_TEST"] != nil {
+            guard let index = core.index else { WindowLifecycleBench.fail("missing index") }
+            // Synthetic events do not move the system cursor. Do not schedule a fold
+            // from its unrelated location while waiting for the preview decoder.
+            let kept = seekBar.keepsControlsForVoiceOver
+            let pinned = seekBar.filmPinned
+            seekBar.benchVisibleFilm = true
+            applyVoiceOver(true)
+            if !pinned { seekBar.toggleFilmPin() }
+            defer {
+                if !pinned { seekBar.toggleFilmPin() }
+                seekBar.benchVisibleFilm = false
+                applyVoiceOver(kept)
+            }
+            func send(_ kind: NSEvent.EventType, _ fraction: Double, y: CGFloat) {
+                let local = NSPoint(x: 12 + fraction * (seekBar.bounds.width - 24), y: y)
+                let event = NSEvent.mouseEvent(with: kind, location: seekBar.convert(local, to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: window!.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: 0)!
+                switch kind {
+                case .mouseMoved: seekBar.mouseMoved(with: event)
+                case .leftMouseDown: seekBar.mouseDown(with: event)
+                case .leftMouseDragged: seekBar.mouseDragged(with: event)
+                default: seekBar.mouseUp(with: event)
+                }
+            }
+            core.play()
+            guard await benchWait({ !self.core.isPaused && self.core.position != originalPosition }) else {
+                WindowLifecycleBench.fail("playback did not advance")
+            }
+            send(.mouseMoved, 0.135, y: 25)
+            let first = seekBar.filmCursorX != nil && seekBar.skimSeconds != nil
+            let start = core.position
+            let retained = await benchWait {
+                self.core.position != start && self.seekBar.skimSeconds != nil && self.previewImage != nil
+            }
+            print("playing hover before first click=\(first) retained=\(retained)")
+            core.pause()
+            seekBar.cancelSkim()
+            var accurate = true
+            for mode in [TimelineFilmMode.overview, .lens] {
+                seekBar.setFilmMode(mode, save: false)
+                seekBar.setFilmRevealed(true, force: true)
+                send(.mouseMoved, 0.135, y: 6)
+                guard seekBar.overviewHoverFraction != nil else { WindowLifecycleBench.fail("no rail hover") }
+                let target = index.frameNumber(forSeconds: 0.135 * core.durationSeconds)
+                guard await benchWait({ self.hoverOriginal?.frameSeconds == index.seconds(forFrame: target)
+                    && self.previewImage != nil }) else { WindowLifecycleBench.fail("rail hover missed \(target), received \(String(describing: hoverOriginal?.frameSeconds)), visible=\(seekBar.showsFilmstrip)") }
+                for (kind, fraction) in [(NSEvent.EventType.leftMouseDown, 0.135), (.leftMouseDragged, 0.59), (.leftMouseUp, 0.59)] {
+                    send(kind, fraction, y: 6)
+                    let expected = index.frameNumber(forSeconds: fraction * core.durationSeconds)
+                    print("rail \(mode) expected=\(expected) actual=\(core.position)")
+                    accurate = accurate && core.position == expected
+                }
+            }
+            guard first, retained, accurate else { WindowLifecycleBench.fail("hover or rail target mismatch") }
+            return
+        }
         if ProcessInfo.processInfo.environment["FRAMESCRUB_SKIM_SWEEP"] != nil {
             await benchSkimSweep()
             return

@@ -240,9 +240,12 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
 - Full Duration (initial mode) and Playhead Focus use the same one-row midpoint samples and keyframe cache.
   `TimelineProjection` maps both file boundaries to the viewport edges. Only Playhead Focus magnifies the
   playback region. `FilmstripGrip` resizes the row from 36 to 200 pt and double-click restores 88 pt.
-  Paused source hover updates a yellow pointer without changing playback. In the two whole-file modes,
-  `SeekBarView` freezes the projection during a drag. Shift uses one tenth of the linear rate. Wheel input
-  refines the paused target by frame and shows the signed offset from the initial pointer target.
+  In both whole-file modes hover and wheel refinement work from the first pointer event, including
+  during playback. Resuming clears an old hover once. Subsequent playback ticks preserve the new target.
+  The yellow pointer previews a time without seeking. The rail below the film maps its full width
+  linearly to duration for hover, clicks and drags, bypassing keyframe snapping. The folded rail retains
+  the configured seek mode. `SeekBarView` freezes the projection during a drag. Shift uses one tenth
+  of the linear rate. Wheel input shows the signed frame offset from the initial pointer target.
   Release seeks to the displayed target and closes the overlay. Stationary tracking events and
   repeated clicks retain the wheel target until pointer movement, exit, another seek or Escape.
   Option-drag and Fixed Intervals retain direct dragging. Virtual cuts keep their source-aware readout.

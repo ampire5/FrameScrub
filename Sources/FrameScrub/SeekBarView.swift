@@ -902,10 +902,11 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             pictureAspect = aspect.isFinite && aspect > 0 ? aspect : 16.0 / 9
         }
         self.duration = duration.isFinite ? max(0, duration) : 0
+        let resumed = !paused && self.paused
         let newlyPaused = paused && !self.paused
         self.paused = paused
         if newlyPaused { requestedTimes = [] }
-        if !paused, skimDrag == nil, skimSeconds != nil || wheelTarget != nil { clearHover() }
+        if resumed, skimDrag == nil, skimSeconds != nil || wheelTarget != nil { clearHover() }
     }
     func update(frameCount: Int, position: Int, cached: [ClosedRange<Int>], loopA: Int?, loopB: Int?,
                 marks: [ClosedRange<Int>] = [], leadIns: [ClosedRange<Int>] = [], openMark: Int? = nil, text: String) {
@@ -1203,7 +1204,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         needsDisplay = true
     }
     func refreshVisibility() {
-        if window?.occlusionState.contains(.visible) != true || alphaValue <= 0.01 {
+        if !filmWindowVisible || alphaValue <= 0.01 {
             finishFold()
             skimDrag = nil
             clearHover()
@@ -1719,7 +1720,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
     }
     override func mouseEntered(with event: NSEvent) {
         pointerInside = true
@@ -1772,7 +1773,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         overviewHoverFraction = nil
         if wantsFilm, point.y >= film.minY {
             if cutTimeline == nil {
-                guard paused else { clearHover(); return }
+                guard paused || canSkim else { clearHover(); return }
                 if let wheelTarget, abs(wheelTarget.x - point.x) < 2 { return }
                 wheelTarget = nil
                 showSkim(filmTarget(at: point.x, in: filmLayout), at: point)
@@ -1856,8 +1857,9 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
                 stopFilmTransition()
                 if !paused { onFilmScrubBegan?() }
                 skimDrag = (clickedLayout, point.x, false)
+                let hovered = filmPointer.flatMap { abs($0.x - point.x) < 0.001 ? skimSeconds : nil }
                 let target = wheelTarget.flatMap { abs($0.x - point.x) < 2 ? $0.seconds : nil }
-                    ?? filmTarget(at: point.x, in: clickedLayout)
+                    ?? hovered ?? filmTarget(at: point.x, in: clickedLayout)
                 showSkim(target, at: point)
                 return
             }
@@ -2082,7 +2084,9 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         if transport.handleVolumeScroll(event) { return }
         let point = convert(event.locationInWindow, from: nil)
         let continuingMomentum = horizontalFilmScroll && !event.momentumPhase.isEmpty
-        if paused, wantsFilm, canSkim, film.contains(point), !isOverControls(point), duration > 0,
+        let horizontalPan = event.hasPreciseScrollingDeltas && abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+        if wantsFilm, canSkim, paused || (!horizontalPan && !horizontalFilmScroll),
+           film.contains(point), !isOverControls(point), duration > 0,
            !event.modifierFlags.contains(.option), !continuingMomentum, let index, frameCount > 0 {
             guard skimDrag == nil, event.momentumPhase.isEmpty, !event.phase.contains(.cancelled) else { return }
             let dy = Double(event.scrollingDeltaY)
