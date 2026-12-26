@@ -9,7 +9,7 @@ import FrameScrubCore
     private var seekBar: SeekBarView { host.seekBar }
     private var mouseOwner: MouseButton?
     private var suppressedButton: MouseButton?
-    private(set) var isTourBoxEditing = false
+    private(set) var isEditingControllerEditing = false
     private var referenceGeneration = 0
 
     private struct ReferenceRequest: Sendable {
@@ -34,7 +34,7 @@ import FrameScrubCore
 
     func beginTimelineDrag(_ handle: MarkEdgeHandle) -> Bool {
         guard host.canDragTimelineMarks else { return false }
-        if isTourBoxEditing { host.cancelDeviceInputForMarkEdit() }
+        if isEditingControllerEditing { host.cancelDeviceInputForMarkEdit() }
         core.cancelEdgeDrag()
         suppressedButton = mouseOwner
         mouseOwner = nil
@@ -58,7 +58,7 @@ import FrameScrubCore
     }
 
     func scrubMouse(_ edge: MarkEdge, by frames: Int, button: MouseButton, fresh: Bool) {
-        if isTourBoxEditing { host.cancelDeviceInputForMarkEdit() }
+        if isEditingControllerEditing { host.cancelDeviceInputForMarkEdit() }
         guard button != suppressedButton else { return }
         seekBar.cancelMarkDrag()
         host.prepareMarkPositionChange()
@@ -76,28 +76,28 @@ import FrameScrubCore
         core.endEdgeDrag()
     }
 
-    func scrubTourBox(_ edge: MarkEdge, by frames: Int) {
+    func scrubEditingController(_ edge: MarkEdge, by frames: Int) {
         seekBar.cancelMarkDrag()
-        if !isTourBoxEditing {
+        if !isEditingControllerEditing {
             core.cancelEdgeDrag()
             resetMouse()
-            isTourBoxEditing = true
+            isEditingControllerEditing = true
         }
         host.prepareMarkPositionChange()
         core.inputIsFresh = true
         core.scrubEdge(edge, by: frames)
     }
 
-    func finishTourBoxEdit(commit: Bool) {
-        guard isTourBoxEditing else { return }
-        isTourBoxEditing = false
+    func finishEditingControllerEdit(commit: Bool) {
+        guard isEditingControllerEditing else { return }
+        isEditingControllerEditing = false
         if commit { core.endEdgeDrag() } else { core.cancelEdgeDrag() }
     }
 
     func cancel(suppressingMouse: Bool) {
         if suppressingMouse { suppressedButton = mouseOwner }
         seekBar.cancelMarkDrag()
-        finishTourBoxEdit(commit: false)
+        finishEditingControllerEdit(commit: false)
         core.cancelEdgeDrag()
         mouseOwner = nil
     }

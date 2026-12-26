@@ -5,7 +5,6 @@ import FrameScrubSettings
 import HomeChrome
 import HomeScreenKit
 import InfoPanelKit
-import LogiHIDPP
 import SettingsKit
 import StashKitUI
 import MouseContract

@@ -28,7 +28,7 @@ import SettingsKit
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         cancelKeyboardHold(resigningWindow: true)
-        endTourBoxHold()
+        endEditingControllerHold()
         endSpeed = nil
         routing = PlayerKeyRouting()
     }
@@ -41,9 +41,9 @@ import SettingsKit
         if routing.cancelKeyboardHold(resigningWindow: resigningWindow) { endSpeed?() }
     }
 
-    func beginTourBoxHold() -> Bool { routing.beginTourBoxHold() }
-    func endTourBoxHold() {
-        if routing.endTourBoxHold() { endSpeed?() }
+    func beginEditingControllerHold() -> Bool { routing.beginEditingControllerHold() }
+    func endEditingControllerHold() {
+        if routing.endEditingControllerHold() { endSpeed?() }
     }
 
     func command(for event: NSEvent, map: InputMap) -> Command? {

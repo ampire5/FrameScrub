@@ -1,3 +1,4 @@
+import MouseContract
 import Foundation
 
 /// Which presses reach `ButtonGestures` when the same side button can come two ways (`side-buttons`): as AppKit's
@@ -31,12 +32,12 @@ public struct SideButtonFilter: Sendable {
     public init() {}
 
     /// Whether an AppKit event of `b` is dropped right now: the mouse link brings that button itself.
-    public static func drops(_ b: MouseButton, heard: Set<UInt16>) -> Bool {
-        b.sideCID.map(heard.contains) ?? false
+    public static func drops(_ b: MouseButton, heard: Set<PointerControl>) -> Bool {
+        b.sideControl.map(heard.contains) ?? false
     }
 
     /// An AppKit button down at `t` (NSEvent's clock): true when it goes on.
-    public mutating func down(_ b: MouseButton, heard: Set<UInt16>, at t: Double) -> Bool {
+    public mutating func down(_ b: MouseButton, heard: Set<PointerControl>, at t: Double) -> Bool {
         let pass = !Self.drops(b, heard: heard)
         held[b] = pass
         if pass { passedAt[b] = t }
@@ -44,7 +45,7 @@ public struct SideButtonFilter: Sendable {
     }
 
     /// An AppKit button up: true when it goes on. While a mouse press holds the button it is that press's release.
-    public mutating func up(_ b: MouseButton, heard: Set<UInt16>) -> Bool {
+    public mutating func up(_ b: MouseButton, heard: Set<PointerControl>) -> Bool {
         let appKit = held.removeValue(forKey: b)
         if mouseHeld.remove(b) != nil {
             releasedByAppKit.insert(b)
@@ -58,13 +59,13 @@ public struct SideButtonFilter: Sendable {
     /// True when it goes on.
     public mutating func mousePress(_ b: MouseButton, at t: Double, watched: Bool, overOwnWindow: Bool) -> Bool {
         var pass = true
-        if b.sideCID != nil {
+        if b.sideControl != nil {
             let duplicate = held[b] == true || passedAt[b].map { t - $0 < Self.duplicateWindow } ?? false
             pass = !duplicate && (!watched || overOwnWindow)
         }
         releasedByAppKit.remove(b)   // a release that never came: this is a new press
         if pass { mouseDropped.remove(b) } else { mouseDropped.insert(b) }
-        if pass && b.sideCID != nil { mouseHeld.insert(b) } else { mouseHeld.remove(b) }
+        if pass && b.sideControl != nil { mouseHeld.insert(b) } else { mouseHeld.remove(b) }
         return pass
     }
 

@@ -223,6 +223,9 @@ import Slots
     func pageChosePlay(_ page: PluginPanel) {
         if let edge = host.livePages.first(where: { $0.2.view === page })?.0 { host.choice(in: edge) }
     }
+    func hidePlaylistForCapture() {
+        if let edge = edge(showing: Self.playlist), host.isShown(edge) { host.hide(edge) }
+    }
     func playlistChosePlay() { if let edge = edge(holding: Self.playlist) { host.choice(in: edge) } }
     func escape(in view: NSView) -> Bool { host.escape(in: view) }
     func videoChanged(cause: VideoChangeCause) { host.flash(Self.playlist, cause: cause, enabled: flashEnabled) }

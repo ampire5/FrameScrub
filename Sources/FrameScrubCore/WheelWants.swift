@@ -1,4 +1,4 @@
-import LogiHIDPP
+import MouseContract
 
 /// What the player asks of the Logitech mouse's wheel (free spin design): the wheel mode while the player is in
 /// front, and Precision Scroll (the high-resolution wheel) over the video on free spin only. Ratchet notches are

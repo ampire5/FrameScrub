@@ -1,3 +1,4 @@
+import MouseClient
 import AppKit
 import CoreImage
 import FrameScrubCore
@@ -5,7 +6,6 @@ import FrameScrubSettings
 import HomeChrome
 import HomeScreenKit
 import InfoPanelKit
-import LogiHIDPP
 import SettingsKit
 import StashKitUI
 import MouseContract
@@ -22,41 +22,46 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var pluginActions: [(page: Int, actions: [PluginAction])] = []
     private let gestures: GestureRouter
     private var sequentialScrub = SequentialScrubCoordinator()
-    private let mouseMotionInput = MouseMotionInput()
-    private let mouseMotionScrubber = ScrubController()
-    private var mouseScrubRequested = false
+    private let mouseMotionInput = PointingMotionCapture()
+    private var fineScrub = false
+    private var remoteSpeedHeld = false
+    private var ringShuttle = RingShuttle()
+    private var motionSource: String?
+    private var motionRate = PointingRate()
+    private var wheelRate = PointingRate()
+    private var motionAxes = MotionScrubAxes()
+    private var mouseScrubRequested = false {
+        didSet { if !mouseScrubRequested { motionAxes = MotionScrubAxes(); motionSource = nil } }
+    }
     private var mouseScrubOpenToast = false
     private var mouseScrubFrames = 0
     private var mouseScrubFlush: DispatchWorkItem?
     private var mouseScrubLastStep: Double?
     /// The bound mouse buttons, from AppKit and from the Logitech mouse (`mouseBridge`).
     private let buttons: MouseButtonRouter
-    private let tourBoxBridge = TourBoxBridge()
-    private var tourBoxRouter = TourBoxRouter()
-    private var d100hProfile = D100HViewingProfile()
-    private lazy var d100hGestures = GestureRouter(inputMap: inputMap, scrubSettings: core.config.scrub)
-    private var d100hLastTurnTime: Double?
-    private var acceptsD100H: Bool {
-        core.config.d100h && playerInFront && core.info != nil && openingURL == nil && !isTerminating && !keyHelp.isOpen
+    private let editingControllerInput = EditingControllerInput()
+    private lazy var viewingControlGestures = GestureRouter(inputMap: inputMap, scrubSettings: core.config.scrub)
+    private var viewingControlLastTurnTime: Double?
+    private var acceptsViewingControl: Bool {
+        core.config.viewingController && playerInFront && core.info != nil && openingURL == nil && !isTerminating && !keyHelp.isOpen
     }
-    private var tourBoxTap: DispatchWorkItem?
-    private var tourBoxEnabled = false
+    private var editingControllerEnabled = false
     /// Folder history uses the same duplicate/drag protection, with no player holds or wheel chords.
     private let homeButtons = MouseButtonRouter(map: InputMap(bindings: [
         KeyChord(key: "MBTN_BACK"): .playlistPrev,
         KeyChord(key: "MBTN_FORWARD"): .playlistNext,
     ]), longPressMilliseconds: 400)
     /// The Logitech mouse, once `AppDelegate` has made it (after the first window is up); nil without it.
-    private var mouseBridge: LogiMouseBridge?
+    private var mouseBridge: PointerInputBridge?
     /// The mouse's haptics: `core.onHaptic` and the app's own events, for keyboard and mouse input only.
     private let haptics = MouseHaptics(bridge: nil)
     /// The previous wheel event's time: a notch after a pause is a fresh push (`EndBump.isFreshNotch`).
     private var lastWheelTime: Double?
     /// `haptic-end` once per push against the first / last file of the playlist.
     private var playlistEndBump = EndBump()
-    /// The SmartShift button while FrameScrub takes it over: held, it switches the mouse profile (`SmartShiftPress`).
-    private var smartShift = SmartShiftPress()
-    private var smartShiftHold: DispatchWorkItem?
+    /// The wheel mode control button while FrameScrub takes it over: held, it switches the mouse profile (`ModeControlPress`).
+    private var modeControlPress = ModeControlPress()
+    private var modeControlPressHold: DispatchWorkItem?
     let videoView = VideoView()
     private var activeSubjectFocus: (any SubjectFocusing)?
     var canUseSubjectFocus: Bool {
@@ -455,9 +460,32 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             guard let self, seekBar.containsKeyboardFocus(previous) != seekBar.containsKeyboardFocus(current) else { return }
             refreshRestingPlaybackControls()
         }
+        window.onRemoteInput = { [weak self, weak window] event in
+            guard let self, let window else { return false }
+            let eligible = mouseMotionInput.isActive && canCaptureMouseScrub &&
+                !(window.firstResponder is NSText) && !slots.isPlaylistShown
+            if event.type == .leftMouseUp {
+                fineScrub = false
+                motionRate = PointingRate()
+                return true
+            }
+            guard eligible else { return false }
+            switch event.type {
+            case .leftMouseDown:
+                fineScrub = true
+                motionRate = PointingRate()
+            case .otherMouseDown where event.buttonNumber == 2:
+                runBinding(KeyChord(key: "MBTN_MID"))
+            case .rightMouseDown: runInput(.cyclePause, from: .mouse)
+            case .scrollWheel where NativeWheel.isTimed(event.cgEvent):
+                handleScroll(event)
+            default: return false
+            }
+            return true
+        }
         window.onPointerActivity = { [weak self] in self?.viewingPointerActivity($0) }
         setUpMouse()
-        setUpTourBox()
+        setUpEditingController()
         statsPanel.fontSize = CGFloat(config.statsFontSize)
         voiceOverObservation = NSWorkspace.shared.observe(\.isVoiceOverEnabled, options: [.initial, .new]) { [weak self] _, _ in
             Task { @MainActor in self?.applyVoiceOver(NSWorkspace.shared.isVoiceOverEnabled) }
@@ -853,7 +881,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         openedAt = ProcessInfo.processInfo.systemUptime
         indexingShownAt = nil
         // The previous file stops now; the window stays responsive while the file answers.
-        closeCore()
+        closeCore(replacing: true)
         if virtualSource == nil { hideHome() }
         failureView.isHidden = true
         updateViewingVisibility()
@@ -921,6 +949,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The rest of `openFile` once the file is read: the player takes it and the window follows.
     func finishOpen(_ url: URL, _ prepared: PreparedOpen, facts: URL, fallbackPosition: Double?,
                             landing: LinkTarget?, virtualBounds: Range<Double>?, virtualIndex: FrameIndex? = nil) {
+        // Camera changes can bypass closeCore. No queued input belongs to the next timeline.
+        suspendMouseScrub()
+        wheelRate = PointingRate()
+        gestures.resetScroll()
         openCore(prepared, fallbackPosition: fallbackPosition, landingTime: landing?.time, virtualBounds: virtualBounds,
                  virtualIndex: virtualIndex, startPaused: landing?.paused == true)
         core.sceneInfo = pageSceneInfos[url]   // a page's name for it: its frames and clips are named so
@@ -986,13 +1018,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         updateSeekBarForPointer()
         refreshViewingCursor()
         statsFileChanged()
-        if virtualBounds == nil {
-            mouseScrubRequested = globalConfig.mouseScrubAuto
-            mouseScrubOpenToast = mouseScrubRequested
-            refreshMouseScrub()
-        } else {
-            refreshMouseScrub()
+        if virtualBounds == nil && !mouseScrubRequested && globalConfig.mouseScrubAuto {
+            mouseScrubRequested = true
+            mouseScrubOpenToast = true
         }
+        refreshMouseScrub()
         StartupTrace.mark("open returned")
     }
 
@@ -1355,6 +1385,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         closeActivity()
         let outerFrame = window.frame
         activeExports?.dismiss()
+        mouseScrubRequested = false
         suspendMouseScrub()
         setShortcutHelp(open: false)
         let returningToPlaybackOrigin = playback == .returning || (playback == .automatic && homeHost.isHidden)
@@ -1365,7 +1396,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         slots.isEnabled = false
         virtualCut?.suspend()
         rememberVirtualCut()
-        cancelTourBoxInput()
+        cancelEditingControllerInput()
         homeButtons.cancelAll()
         core.setViewingVisible(false)
         let cpu = StartupTrace.threadCPU(), wall = Date(), first = home == nil
@@ -1918,7 +1949,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         homePreparation = nil
         keyboard.stop()
         seekBar.cancelFilmScroll()
-        tourBoxBridge.stop()
+        editingControllerInput.stop()
         abandonOpening()   // a stream answering later must not open in a closed window
         stashSession?.flushBeforeQuit()
         for write in slotWrites.values where write.isValid { write.fire() }   // a slot changed just before quitting
@@ -1950,7 +1981,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     /// Leaves the file (its position is kept for the next open); framescrub.conf's colour applies again.
-    func closeCore() {
+    func closeCore(replacing: Bool = false) {
         discardHighlights()
         closeDirector()
         closeActivity()
@@ -1960,7 +1991,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         stopViewingCursorHide()
         activeExports?.dismiss()
         suspendMouseScrub()
-        if virtualCut == nil {
+        if !replacing && virtualCut == nil {
             mouseScrubRequested = false
             mouseScrubOpenToast = false
         }
@@ -1969,7 +2000,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         currentWebRequest = nil
         interruptedWebRequest = nil
         clearWebNotice()
-        cancelTourBoxInput()
+        cancelEditingControllerInput()
         filmstripLoader?.stop()
         filmstripLoader = nil
         seekPreviewPool = nil
@@ -2066,13 +2097,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         // The scene search's decoder follows `hwdec` too: the next press makes a new one.
         if config.hwdec != core.config.hwdec { dropSceneSearch() }
         applyPluginConfig(config)
-        if config.mouseProfile != core.config.mouseProfile || config.tourBoxFramesPerPulse != core.config.tourBoxFramesPerPulse
-            || config.tourBoxAccelerationStart != core.config.tourBoxAccelerationStart {
-            cancelTourBoxInput()
+        if config.mouseProfile != core.config.mouseProfile || config.editingControllerFramesPerPulse != core.config.editingControllerFramesPerPulse
+            || config.editingControllerAccelerationStart != core.config.editingControllerAccelerationStart {
+            cancelEditingControllerInput()
         }
         core.apply(config)
         activeExports?.refreshExportSheet()
-        updateTourBox()
+        updateEditingController()
         sceneNavigation.apply(config)
         if sortChanged, let url = playlistAnchor {
             rebuildPlaylist(around: url)
@@ -2990,7 +3021,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// on open around the same centre.
     private static let frameKey = "WindowFrame"
 
-    /// The wheel mode the user chose (SmartShift's free spin or ratchet), remembered as a Bool: absent means free
+    /// The wheel mode the user chose (wheel mode control's free spin or ratchet), remembered as a Bool: absent means free
     /// spin. Settings binds to the same key.
     static let wheelFreeSpinKey = FrameScrubSettingsStore.wheelFreeSpinDefaultsKey
 
@@ -3045,8 +3076,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     func parkHighlightsInput() {
         keyboard.cancelKeyboardHold()
-        cancelTourBoxInput()
-        receiveD100H(.cancelled, at: ProcessInfo.processInfo.systemUptime)
+        cancelEditingControllerInput()
+        receiveViewingControl(.cancelled, at: ProcessInfo.processInfo.systemUptime)
         cancelMouseInput()
         cancelSequentialScrub()
         setPendingTimelinePicture(nil)
@@ -3146,8 +3177,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if open {
             activeExports?.dismissRangePrompt()
             keyboard.cancelKeyboardHold()
-            cancelTourBoxInput()
-            receiveD100H(.cancelled, at: ProcessInfo.processInfo.systemUptime)
+            cancelEditingControllerInput()
+            receiveViewingControl(.cancelled, at: ProcessInfo.processInfo.systemUptime)
             seekBar.cancelInteraction()
             cancelMouseInput()
             videoView.cancelTrackpadGestures()
@@ -3763,6 +3794,72 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         playerInFront && core.index != nil && openingURL == nil && !keyHelp.isOpen && !isTerminating
     }
 
+    private func endRemoteSpeed() {
+        guard remoteSpeedHeld else { return }
+        remoteSpeedHeld = false
+        core.endHoldSpeed()
+        hud.hide()
+    }
+
+    func pointingCommand(_ request: String) {
+        if request == "speedHoldUp" { endRemoteSpeed(); return }
+        // Release must work even after a focus change or while a sheet is opening.
+        if request == "modifierUp" {
+            stopRingShuttle()
+            motionAxes.held = false
+            motionRate = PointingRate()
+            if mouseMotionInput.isActive { CGAssociateMouseAndMouseCursorPosition(0) }
+            return
+        }
+        let parts = request.split(separator: ":", maxSplits: 1)
+        guard canCaptureMouseScrub, !(window?.firstResponder is NSText), let name = parts.first,
+              let command = PointingCommand(rawValue: String(name)) else { return }
+        if command == .speedHoldDown {
+            guard !remoteSpeedHeld else { return }
+            gestures.cancelScrubMomentum()
+            remoteSpeedHeld = true
+            beginSpeedHold()
+        } else if command == .volumeUp || command == .volumeDown || command == .correctionUp || command == .correctionDown {
+            let percent = parts.count == 2 ? Int(parts[1]) : nil
+            guard parts.count == 1 || (1...60).contains(percent ?? 0) else { return }
+            if let action = command.playback(speed: core.speed, percent: percent) { runInput(action, from: .mouse) }
+        } else if (command == .framePrevious || command == .frameNext), timedWheelAcceleration,
+           parts.count == 2, let t = NativeWheel.commandTimestamp(String(parts[1])) {
+            let frames = wheelRate.ring(forward: command == .frameNext, at: t, fps: core.info?.frameRate ?? 30)
+            guard frames != 0 else { return }
+            if abs(frames) == 1, let step = command.playback(speed: core.speed) { run(step) }
+            else { scrubFromDevice(frames, ticks: false, from: .mouse, fresh: false) }
+        } else if command == .modifierDown {
+            motionRate = PointingRate()
+            motionAxes.held = true
+        } else if command == .shuttleEarlier || command == .shuttleLater {
+            guard motionAxes.held else { return }
+            if !ringShuttle.engaged {
+                mouseScrubFlush?.cancel()
+                mouseScrubFlush = nil
+                mouseScrubFrames = 0
+                cancelSequentialScrub()
+                gestures.cancelScrubMomentum()
+            }
+            core.ringShuttle(rate: ringShuttle.turn(forward: command == .shuttleLater))
+        } else if command == .switchCamera {
+            runInput(.switchCamera, from: .mouse)
+        } else if let playback = command.playback(speed: core.speed) {
+            run(playback)
+        } else {
+            guard parts.count == 2 else { return }
+            motionSource = String(parts[1])
+            motionAxes = MotionScrubAxes()
+            toggleMouseScrub(remember: false)
+        }
+    }
+
+    private func stopRingShuttle() {
+        guard ringShuttle.engaged else { return }
+        ringShuttle = RingShuttle()
+        core.endRingShuttle()
+    }
+
     private func toggleMouseScrub(remember: Bool) {
         mouseScrubOpenToast = false
         if remember {
@@ -3780,9 +3877,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
+    private var timedWheelAcceleration: Bool {
+        mouseBridge?.pointingProfile.accelerateTimedWheel ?? globalConfig.legacyTimedWheelAcceleration
+    }
+
     private func refreshMouseScrub(announce: Bool = false) {
         guard mouseScrubRequested, canCaptureMouseScrub else {
-            if mouseMotionInput.isActive {
+            if mouseMotionInput.isActive || (ringShuttle.engaged && !canCaptureMouseScrub) {
                 suspendMouseScrub()
                 if announce { showMessage("Mouse Scrub off") }
             }
@@ -3791,15 +3892,26 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         guard !mouseMotionInput.isActive else { return }
         stopViewingCursorHide()
         showCursorAfterScrub()
-        let started = mouseMotionInput.start(onMove: { [weak self] dx, time in
-            self?.receiveMouseMotion(dx, at: time)
+        motionRate = PointingRate()
+        mouseMotionInput.profile = mouseBridge?.pointingProfile ?? .empty
+        let started = mouseMotionInput.start(sourceName: motionSource, onMove: { [weak self] sample in
+            self?.receiveMouseMotion(sample)
         }, onDisconnect: { [weak self] in
             self?.suspendMouseScrub()
             self?.mouseScrubRequested = false
             self?.showMessage("Mouse Scrub off · Mouse disconnected")
         })
         if started {
-            if announce || mouseScrubOpenToast { showMessage("Mouse Scrub on · Esc to leave") }
+            slots.hidePlaylistForCapture()
+            if announce || mouseScrubOpenToast {
+                let gain = globalConfig.mouseScrubSensitivity.formatted(.number.precision(.fractionLength(0...4)))
+                if let calibration = mouseMotionInput.calibration(for: motionSource, fallback: globalConfig.legacyMotionCalibration),
+                   calibration.sensitivity != nil {
+                    showMessage("Calibrated motion · \(calibration.secondsPerStroke.formatted()) s / stroke · Esc to leave")
+                } else {
+                    showMessage("Mouse Scrub · \(gain)× · Esc to leave")
+                }
+            }
         } else {
             mouseScrubRequested = false
             refreshViewingCursor()
@@ -3809,6 +3921,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private func suspendMouseScrub() {
+        fineScrub = false
+        endRemoteSpeed()
+        stopRingShuttle()
         if mouseMotionInput.isActive { cancelSequentialScrub() }
         let wasActive = mouseMotionInput.isActive
         mouseMotionInput.stop()
@@ -3817,18 +3932,22 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         mouseScrubFlush = nil
         mouseScrubFrames = 0
         mouseScrubLastStep = nil
-        mouseMotionScrubber.reset()
+        motionAxes = MotionScrubAxes()
     }
 
-    private func receiveMouseMotion(_ dx: Double, at time: Double) {
+    private func receiveMouseMotion(_ sample: PointingMotionSample) {
         guard canCaptureMouseScrub else { suspendMouseScrub(); return }
-        let config = core.config
-        mouseMotionScrubber.settings = config.scrub
-        let frames = mouseMotionScrubber.preciseDelta(-dx * config.mouseScrubSensitivity, at: time, isMomentum: false)
+        guard !motionAxes.held, !remoteSpeedHeld else { return }
+        let motion = sample.scaled(fallback: globalConfig.legacyMotionCalibration,
+                                   defaultSensitivity: globalConfig.mouseScrubSensitivity,
+                                   fine: fineScrub, rate: &motionRate)
+        let travel = motionSource == nil && core.config.scrub.invert ? -motion.travel : motion.travel
+        let frames = motionAxes.frames(x: travel, fps: core.info?.frameRate ?? 30, sensitivity: motion.sensitivity)
+        let time = sample.time
         guard frames != 0 else { return }
         mouseScrubFrames += frames
         guard mouseScrubFlush == nil else { return }
-        // Use every sample for acceleration. Render the first step immediately and combine closely spaced steps.
+        // Account for every movement sample. Render the first step immediately and combine closely spaced steps.
         let interval = 0.008
         let elapsed = mouseScrubLastStep.map { time - $0 } ?? interval
         guard elapsed < interval else { flushMouseScrub(at: time); return }
@@ -3868,6 +3987,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             return
         }
         let overVideo = source == nil && !showsHome && openingURL == nil && core.index != nil
+        if overVideo, !sample.precise, sample.deltaY != 0,
+           let reports = NativeWheel.reportsPerStep(event.cgEvent) {
+            sample.timedWheelAcceleration = timedWheelAcceleration
+            sample.timedWheelReportsPerStep = reports
+        }
         let motionAllowed = !sample.momentum || (core.config.scrub.trackpadMomentum &&
             !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         let actions = gestures.route(sample, allowsScrubMomentum: overVideo && motionAllowed)
@@ -3984,7 +4108,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             haptics.from(source) { editor.scrubMouse(edge, by: frames, button: heldButton, fresh: fresh) }
             return
         }
-        if activeMarkEditing?.isTourBoxEditing == true { cancelTourBoxInput() }
+        if activeMarkEditing?.isEditingControllerEditing == true { cancelEditingControllerInput() }
         seekBar.cancelMarkDrag()
         positionWillMove()
         core.inputIsFresh = fresh
@@ -3993,7 +4117,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Esc, focus loss, another file: a live edge drag puts the marks back.
     func cancelEdgeDrag(suppressingMouse: Bool = false) {
-        cancelTourBoxInput()
+        cancelEditingControllerInput()
         if let activeMarkEditing {
             activeMarkEditing.cancel(suppressingMouse: suppressingMouse)
         } else {
@@ -4028,92 +4152,68 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         activeMarkEditing?.resetMouse()
     }
 
-    // MARK: TourBox Console
+    // MARK: EditingController Console
 
-    private func setUpTourBox() {
-        tourBoxBridge.onBytes = { [weak self] bytes in self?.receiveTourBox(bytes) }
-        tourBoxBridge.onDisconnect = { [weak self] in self?.cancelTourBoxInput() }
-        tourBoxBridge.onError = { [weak self] message in self?.showMessage(message, duration: 5) }
-        updateTourBox()
+    private func setUpEditingController() {
+        editingControllerInput.acceptsInput = { [weak self] in self?.acceptsEditingController ?? false }
+        editingControllerInput.mode = { [weak self] in self?.core.config.mouseProfile == .editing ? .editing : .viewing }
+        editingControllerInput.onActions = { [weak self] actions in self?.performEditingController(actions) }
+        editingControllerInput.onDisconnect = { [weak self] in self?.cancelEditingControllerInput() }
+        editingControllerInput.onError = { [weak self] message in self?.showMessage(message, duration: 5) }
+        updateEditingController()
     }
 
-    private func updateTourBox() {
-        tourBoxRouter.framesPerPulse = core.config.tourBoxFramesPerPulse
-        tourBoxRouter.accelerates = core.config.tourBoxAccelerates
-        tourBoxRouter.accelerationStart = core.config.tourBoxAccelerationStart
-        tourBoxRouter.scrollPointsPerPulse = core.config.tourBoxScrollPoints
-        tourBoxRouter.invertsScroll = core.config.tourBoxInvertsScroll
-        tourBoxRouter.swapsKnobModifiers = core.config.tourBoxSwapsKnobModifiers
-        guard tourBoxEnabled != core.config.tourBox else { return }
-        tourBoxEnabled = core.config.tourBox
-        if tourBoxEnabled { tourBoxBridge.start() } else { tourBoxBridge.stop() }
+    private func updateEditingController() {
+        editingControllerInput.configure(framesPerPulse: core.config.editingControllerFramesPerPulse,
+                                         accelerates: core.config.editingControllerAccelerates,
+                                         accelerationStart: core.config.editingControllerAccelerationStart,
+                                         scrollPointsPerPulse: core.config.editingControllerScrollPoints,
+                                         invertsScroll: core.config.editingControllerInvertsScroll,
+                                         swapsKnobModifiers: core.config.editingControllerSwapsKnobModifiers)
+        guard editingControllerEnabled != core.config.editingController else { return }
+        editingControllerEnabled = core.config.editingController
+        if editingControllerEnabled { editingControllerInput.start() } else { editingControllerInput.stop() }
     }
 
-    private var acceptsTourBox: Bool {
+    private var acceptsEditingController: Bool {
         NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil && !showsHome && core.info != nil
             && !isTerminating && !keyHelp.isOpen
     }
 
-    private func receiveTourBox(_ bytes: [UInt8]) {
-        guard acceptsTourBox else { cancelTourBoxInput(); return }
-        let time = ProcessInfo.processInfo.systemUptime
-        // Commands can change the profile or file synchronously; read the current state again for every byte.
-        for byte in bytes {
-            guard acceptsTourBox else { cancelTourBoxInput(); break }
-            performTourBox(tourBoxRouter.receive([byte], at: time, profile: core.config.mouseProfile))
-        }
-        scheduleTourBoxTap()
-    }
-
-    private func scheduleTourBoxTap() {
-        tourBoxTap?.cancel(); tourBoxTap = nil
-        guard let deadline = tourBoxRouter.nextDeadline else { return }
-        let tap = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.tourBoxTap = nil
-            guard self.acceptsTourBox else { self.cancelTourBoxInput(); return }
-            self.performTourBox(self.tourBoxRouter.flush(at: ProcessInfo.processInfo.systemUptime))
-            self.scheduleTourBoxTap()
-        }
-        tourBoxTap = tap
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - ProcessInfo.processInfo.systemUptime), execute: tap)
-    }
-
-    private func cancelTourBoxInput() {
+    private func cancelEditingControllerInput() {
         cancelSequentialScrub()
         seekBar.cancelFilmScroll()
-        tourBoxTap?.cancel(); tourBoxTap = nil
-        _ = tourBoxRouter.cancel()
-        keyboard.endTourBoxHold()
-        activeMarkEditing?.finishTourBoxEdit(commit: false)
+        editingControllerInput.cancel()
+        keyboard.endEditingControllerHold()
+        activeMarkEditing?.finishEditingControllerEdit(commit: false)
     }
 
-    private func performTourBox(_ actions: [TourBoxAction]) {
+    private func performEditingController(_ actions: [EditingControllerAction]) {
         for action in actions {
-            // TourBox does not vibrate an unrelated Logitech mouse.
+            // External controller actions do not vibrate an unrelated pointer.
             haptics.from(.menu) {
                 switch action {
-                case let .command(command): runInput(command, from: .menu)
+                case let .command(command): runInput(command.frameScrubCommand, from: .menu)
                 case let .scrub(frames):
                     scrubFromDevice(frames, ticks: false, from: .menu, fresh: true)
                 case let .edge(edge, frames):
-                    if virtualCut == nil, let editor = markEditing() { editor.scrubTourBox(edge, by: frames) }
+                    if virtualCut == nil, let editor = markEditing() { editor.scrubEditingController(edge.frameScrubEdge, by: frames) }
                     else { scrubFromDevice(frames, ticks: false, from: .menu, fresh: true) }
-                case .endEdge: activeMarkEditing?.finishTourBoxEdit(commit: true)
-                case .cancelEdge: activeMarkEditing?.finishTourBoxEdit(commit: false)
+                case .endEdge: activeMarkEditing?.finishEditingControllerEdit(commit: true)
+                case .cancelEdge: activeMarkEditing?.finishEditingControllerEdit(commit: false)
                 case .beginSpeedHold:
-                    if keyboard.beginTourBoxHold() { beginSpeedHold() }
+                    if keyboard.beginEditingControllerHold() { beginSpeedHold() }
                 case .endSpeedHold:
-                    keyboard.endTourBoxHold()
+                    keyboard.endEditingControllerHold()
                 case let .colorStrength(set, delta):
-                    runColorOutcome(colorMemory.addStrength(delta, for: set, global: globalConfig))
+                    runColorOutcome(colorMemory.addStrength(delta, for: set.frameScrubColorSet, global: globalConfig))
                 case .toggleFilmstrip: toggleFilmstrip()
                 case .toggleAcceleration:
-                    let enabled = !core.config.tourBoxAccelerates
-                    do { try preferences.update(["tourbox-accel"]) { $0.tourBoxAccelerates = enabled } } catch {
+                    let enabled = !core.config.editingControllerAccelerates
+                    do { try preferences.update([LegacyPointingPreferences.editingAcceleration]) { $0.editingControllerAccelerates = enabled } } catch {
                         showMessage("Cannot save settings: \(error)", duration: 4)
                     }
-                    showMessage(enabled ? "TourBox: accelerated scrub" : "TourBox: linear scrub")
+                    showMessage(enabled ? "Controller: accelerated scrub" : "Controller: linear scrub")
                 case .reversePlayback: core.reversePlaybackDirection()
                 case let .filmScroll(points):
                     let compact = globalConfig.navigationFilmstrip && !seekBar.showsFilmstrip
@@ -4124,31 +4224,31 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
-    private func receiveD100H(_ input: D100HInput, at time: Double) {
-        guard input != .cancelled, acceptsD100H else {
+    private func receiveViewingControl(_ action: ViewingControlAction, at time: Double) {
+        guard action != .cancelled, acceptsViewingControl else {
             cancelSequentialScrub()
-            _ = d100hProfile.receive(.cancelled, at: time)
-            d100hGestures.resetScroll()
-            d100hLastTurnTime = nil
+            mouseBridge?.resetViewingControl()
+            viewingControlGestures.resetScroll()
+            viewingControlLastTurnTime = nil
             return
         }
-        guard let action = d100hProfile.receive(input, at: time) else { return }
         switch action {
         case let .command(command):
-            runInput(command, from: .menu)
+            runInput(command.frameScrubCommand, from: .menu)
+        case .cancelled: break
         case let .edge(fromEnd):
-            let offset = core.config.d100hEdgeOffset / 100
+            let offset = core.config.viewingControllerEdgeOffset / 100
             let target = core.durationSeconds * (fromEnd ? 1 - offset : offset)
             runInput(.seek(target - core.currentSeconds, .byConfig), from: .menu)
         case let .scroll(step, fast):
-            d100hGestures.inputMap = inputMap
-            d100hGestures.scrubber.settings = core.config.scrub
-            d100hGestures.scrubber.videoFPS = core.info?.frameRate ?? 30
+            viewingControlGestures.inputMap = inputMap
+            viewingControlGestures.scrubber.settings = core.config.scrub
+            viewingControlGestures.scrubber.videoFPS = core.info?.frameRate ?? 30
             let sample = ScrollSample(deltaX: 0, deltaY: Double(step), precise: false, momentum: false,
                                       began: false, time: time, modifiers: [], rightButton: fast)
-            let fresh = EndBump.isFreshNotch(at: time, previous: d100hLastTurnTime)
-            d100hLastTurnTime = time
-            perform(d100hGestures.route(sample, allowsScrubMomentum: false), from: .menu, fresh: fresh)
+            let fresh = EndBump.isFreshNotch(at: time, previous: viewingControlLastTurnTime)
+            viewingControlLastTurnTime = time
+            perform(viewingControlGestures.route(sample, allowsScrubMomentum: false), from: .menu, fresh: fresh)
         }
     }
 
@@ -4182,19 +4282,27 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The Logitech mouse, made by `AppDelegate` after the first window is up: its buttons go through the same
     /// filter and recogniser as AppKit's, its wheel mode sets the events a notch sends, and Precision Scroll follows
     /// `updatePrecisionWheel`.
-    func attach(_ bridge: LogiMouseBridge) {
+    func attach(_ bridge: PointerInputBridge) {
         mouseBridge = bridge
+        mouseMotionInput.profile = bridge.pointingProfile
+        bridge.onPointingProfile = { [weak self] profile in
+            guard let self else { return }
+            mouseMotionInput.profile = profile
+            motionRate = PointingRate()
+            wheelRate = PointingRate()
+            gestures.resetScroll()
+        }
         haptics.bridge = bridge
         buttons.heard = { [weak bridge] in bridge?.watching ?? [] }
         homeButtons.heard = { [weak bridge] in bridge?.watching ?? [] }
         bridge.onButton = { [weak self] button, pressed, time in self?.mouseButton(button, pressed: pressed, at: time) }
         bridge.onHighResolution = { [weak self] on in
-            self?.gestures.wheelEventsPerNotch = on ? GestureRouter.precisionEventsPerNotch : 1
+            self?.gestures.wheelEventsPerNotch = NativeWheel.reportsPerNotch(highResolution: on)
         }
-        gestures.wheelEventsPerNotch = bridge.isHighResolution ? GestureRouter.precisionEventsPerNotch : 1
+        gestures.wheelEventsPerNotch = NativeWheel.reportsPerNotch(highResolution: bridge.isHighResolution)
         bridge.apply(config: core.config, map: inputMap)   // a reload may have come since the bridge was made
         bridge.onWheelMode = { [weak self] mode, byButton in
-            // The user pressed the SmartShift button: the choice is theirs, so keep it for the next time. The package
+            // The user pressed the wheel mode control button: the choice is theirs, so keep it for the next time. The package
             // reports a press only while it holds a wanted mode and has adopted the press, so it is stored even if
             // "in front" lags (a sheet opening right after the press): otherwise the stored choice would differ from
             // the package's and the press would be written over later. The OSD only shows over the player.
@@ -4204,36 +4312,36 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             updatePrecisionWheel()
             if playerInFront { showMessage(mode == .freeSpin ? "Free spin · Precision Scroll" : "Ratchet") }
         }
-        bridge.onSmartShift = { [weak self] pressed, time in self?.smartShiftButton(pressed: pressed, at: time) }
-        bridge.onD100HInput = { [weak self] input, time in self?.receiveD100H(input, at: time) }
+        bridge.onModeControl = { [weak self] pressed, time in self?.modeControlButton(pressed: pressed, at: time) }
+        bridge.onViewingControl = { [weak self] input, time in self?.receiveViewingControl(input, at: time) }
         wheelWants = WheelWants(precision: false, freeSpin: true, playerInFront: false, overVideo: false)
         updatePrecisionWheel()
     }
 
-    /// The SmartShift button, taken over while FrameScrub sets the wheel: held 0.6 s it switches the mouse profile with
+    /// The wheel mode control button, taken over while FrameScrub sets the wheel: held 0.6 s it switches the mouse profile with
     /// a click felt at that moment; a shorter press switches the wheel between free spin and ratchet, as the mouse would.
-    private func smartShiftButton(pressed: Bool, at time: Double) {
-        smartShiftHold?.cancel()
-        smartShiftHold = nil
+    private func modeControlButton(pressed: Bool, at time: Double) {
+        modeControlPressHold?.cancel()
+        modeControlPressHold = nil
         guard pressed else {
-            guard NSApp.isActive else { smartShift.cancel(); return }
-            switch smartShift.release(at: time) {
+            guard NSApp.isActive else { modeControlPress.cancel(); return }
+            switch modeControlPress.release(at: time) {
             case .short: switchWheelMode()
-            case .long: smartShiftHeld()
+            case .long: modeControlPressHeld()
             case .none: break
             }
             return
         }
-        smartShift.press(at: time)
+        modeControlPress.press(at: time)
         let hold = DispatchWorkItem { [weak self] in
-            guard let self, smartShift.tick(at: ProcessInfo.processInfo.systemUptime) == .long else { return }
-            smartShiftHeld()
+            guard let self, modeControlPress.tick(at: ProcessInfo.processInfo.systemUptime) == .long else { return }
+            modeControlPressHeld()
         }
-        smartShiftHold = hold
-        DispatchQueue.main.asyncAfter(deadline: .now() + smartShift.threshold, execute: hold)
+        modeControlPressHold = hold
+        DispatchQueue.main.asyncAfter(deadline: .now() + modeControlPress.threshold, execute: hold)
     }
 
-    private func smartShiftHeld() {
+    private func modeControlPressHeld() {
         haptics.play(.toggle)
         switchMouseProfile()
     }
@@ -4284,7 +4392,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             }
         }
         let rightHeld = NSEvent.pressedMouseButtons & 0b10 != 0
-        let watched = core.config.mxSideButtons == .watch && button.sideCID != nil
+        let watched = core.config.mxSideButtons == .watch && button.sideControl != nil
         let underPointer = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
         let passed = buttons.mousePress(button, keys: Modifiers(NSEvent.modifierFlags), rightHeld: rightHeld, at: time,
                                         watched: watched,
@@ -4468,7 +4576,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func updatePrecisionWheel() {
         refreshMouseScrub()
         guard let mouseBridge else { return }
-        mouseBridge.requestD100HInput(acceptsD100H, muteDetents: core.config.d100hMuteDetents)
+        mouseBridge.requestViewingControl(acceptsViewingControl, muteDetents: core.config.viewingControllerMuteDetents)
         let inFront = playerInFront
         let overVideo = !keyHelp.isOpen && isPointer(over: videoView) && !isPointer(over: seekBar)
             && !(slots?.isPointerOverShownSlot ?? false)
@@ -4479,7 +4587,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                                overVideo: overVideo)
         if wants != wheelWants {
             wheelWants = wants
-            mouseBridge.takeSmartShift(wants.wheelMode != nil)
+            mouseBridge.takeModeControl(wants.wheelMode != nil)
         }
         // As areas of this window: MouseService applies them while the pointer is over it, and rechecks the mouse
         // itself after a sleep or a reconnect. Sent on every call (the bridge drops an unchanged wish), so the video's
@@ -4489,7 +4597,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     /// The app is active and this window is key, with no sheet and no start screen: the one definition of "in front"
-    /// for the wheel (`updatePrecisionWheel`, the SmartShift button).
+    /// for the wheel (`updatePrecisionWheel`, the wheel mode control button).
     private var playerInFront: Bool {
         NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil && !showsHome
             && failureView.isHidden && !reviews.browsing
@@ -6638,6 +6746,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         stopViewingCursorHide()
     }
     func windowDidResignKey(_ notification: Notification) {
+        endRemoteSpeed()
         if !measuresHighlightsInVisibleWindow {
             reviews.resignFocus()
         }
@@ -6765,9 +6874,26 @@ extension Modifiers {
 }
 
 private final class PlaybackControlsWindow: NSWindow {
+    var onRemoteInput: ((NSEvent) -> Bool)?
+    private var remoteButtons: Set<Int> = []
     var onPointerActivity: ((NSEvent.EventType) -> Void)?
 
     override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            remoteButtons.remove(event.buttonNumber)
+            if onRemoteInput?(event) == true { remoteButtons.insert(event.buttonNumber); return }
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            if remoteButtons.remove(event.buttonNumber) != nil {
+                if event.type == .leftMouseUp { _ = onRemoteInput?(event) }
+                return
+            }
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            if remoteButtons.contains(event.buttonNumber) { return }
+        case .scrollWheel:
+            if onRemoteInput?(event) == true { return }
+        default: break
+        }
         let tracksRelease: Bool
         switch event.type {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
@@ -7188,7 +7314,7 @@ extension PlayerWindowController: ExportToolsHost {
 extension PlayerWindowController: MarkEditingHost {
     var canDragTimelineMarks: Bool { virtualCut == nil }
     func prepareMarkPositionChange() { positionWillMove() }
-    func cancelDeviceInputForMarkEdit() { cancelTourBoxInput() }
+    func cancelDeviceInputForMarkEdit() { cancelEditingControllerInput() }
 }
 
 extension PlayerWindowController: ExternalCatalogHost {

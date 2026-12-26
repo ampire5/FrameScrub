@@ -1,5 +1,5 @@
+import MouseContract
 import Foundation
-import LogiHIDPP
 import Testing
 @testable import FrameScrubCore
 
@@ -333,12 +333,12 @@ import Testing
         #expect(d.mxSideButtons == .watch)
         let (c, warnings) = Config.parse("haptic-end=knock\nmouse-long-press=150\nhaptic-strong-strength=100\nmx-side-buttons=Take\nmouse-haptics=no\nhaptic-mark=none")
         #expect(warnings.isEmpty)
-        #expect(c.haptics.choice(for: .end) == HapticChoice(pattern: .knock, strong: false))
+        #expect(c.haptics.choice(for: .end) == PointerHapticChoice(pattern: .knock, strong: false))
         #expect(c.haptics.choice(for: .mark) == nil && c.text(forKey: "haptic-mark") == "none")
         #expect(c.mouseLongPress == 150 && !c.mouseHaptics && c.hapticStrongStrength == 100)
         #expect(c.mxSideButtons == .take)
         let (strong, _) = Config.parse("haptic-step=Sharp_Collision strong")
-        #expect(strong.haptics.choice(for: .step) == HapticChoice(pattern: .sharpCollision, strong: true))
+        #expect(strong.haptics.choice(for: .step) == PointerHapticChoice(pattern: .sharpCollision, strong: true))
     }
 
     @Test func rejectsBadMouseSettings() {
@@ -361,7 +361,7 @@ import Testing
         c.mouseLongPress = 700
         c.mouseHaptics = false
         c.haptics.choices[.toggle] = .some(nil)
-        c.haptics.choices[.done] = HapticChoice(pattern: .knock, strong: true)
+        c.haptics.choices[.done] = PointerHapticChoice(pattern: .knock, strong: true)
         c.hapticStrongStrength = 95
         c.mxSideButtons = .system
         let keys = ["mouse-long-press", "mouse-haptics"] + HapticEvent.allCases.map(\.configKey)

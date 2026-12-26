@@ -1,4 +1,4 @@
-import LogiHIDPP
+import MouseContract
 
 /// What the mouse's haptic panel can buzz for: one `haptic-<name>` key each (mouse spec §6, §7.1). Only input from the
 /// keyboard and the mouse plays them (not the trackpad, the seek bar or the menus); `done` and `error` of a write
@@ -44,23 +44,23 @@ public enum HapticEvent: String, CaseIterable, Sendable {
 
 /// The pattern each `HapticEvent` plays; a nil choice is `none`.
 public struct HapticSettings: Equatable, Sendable {
-    public var choices: [HapticEvent: HapticChoice?] = [
-        .step: HapticChoice(pattern: .whisperCollision),
-        .detent: HapticChoice(pattern: .dampCollision),
-        .limit: HapticChoice(pattern: .sharpCollision),
-        .longArmed: HapticChoice(pattern: .dampStateChange),
-        .toggle: HapticChoice(pattern: .sharpStateChange),
-        .end: HapticChoice(pattern: .sharpCollision, strong: true),
-        .keyframe: HapticChoice(pattern: .whisperCollision),
-        .mark: HapticChoice(pattern: .subtleCollision),
-        .done: HapticChoice(pattern: .completed),
-        .error: HapticChoice(pattern: .angryAlert),
+    public var choices: [HapticEvent: PointerHapticChoice?] = [
+        .step: PointerHapticChoice(pattern: .whisperCollision),
+        .detent: PointerHapticChoice(pattern: .dampCollision),
+        .limit: PointerHapticChoice(pattern: .sharpCollision),
+        .longArmed: PointerHapticChoice(pattern: .dampStateChange),
+        .toggle: PointerHapticChoice(pattern: .sharpStateChange),
+        .end: PointerHapticChoice(pattern: .sharpCollision, strong: true),
+        .keyframe: PointerHapticChoice(pattern: .whisperCollision),
+        .mark: PointerHapticChoice(pattern: .subtleCollision),
+        .done: PointerHapticChoice(pattern: .completed),
+        .error: PointerHapticChoice(pattern: .angryAlert),
     ]
 
     public init() {}
 
     /// What `e` plays; nil for `none`.
-    public func choice(for e: HapticEvent) -> HapticChoice? { choices[e].flatMap { $0 } }
+    public func choice(for e: HapticEvent) -> PointerHapticChoice? { choices[e].flatMap { $0 } }
 }
 
 /// `mx-side-buttons`: how FrameScrub gets the MX Master's back and forward buttons. A mouse utility such as Mac Mouse

@@ -1,3 +1,4 @@
+import MouseContract
 import Testing
 import Foundation
 import HomeScreenModel
@@ -7,44 +8,44 @@ import HomeScreenModel
 /// dropped because the mouse's own events already bring it, and when the mouse's press is AppKit's again.
 @Suite struct SideButtonFilterTests {
     @Test func appKitEventOfAHeardButtonIsDropped() {
-        let heard: Set<UInt16> = [0x53, 0x56]
+        let heard: Set<PointerControl> = [.back, .forward]
         #expect(SideButtonFilter.drops(.back, heard: heard))
         #expect(SideButtonFilter.drops(.forward, heard: heard))
         #expect(!SideButtonFilter.drops(.mid, heard: heard))
         #expect(!SideButtonFilter.drops(.back, heard: []))
-        #expect(!SideButtonFilter.drops(.back, heard: [0x56]))
-        #expect(SideButtonFilter.drops(.forward, heard: [0x56]))
+        #expect(!SideButtonFilter.drops(.back, heard: [.forward]))
+        #expect(SideButtonFilter.drops(.forward, heard: [.forward]))
     }
 
     @Test func filterPassesPressesWhileNothingIsHeard() {
         var f = SideButtonFilter()
         #expect(f.down(.back, heard: [], at: 0) == true)
         #expect(f.up(.back, heard: []) == true)
-        #expect(f.down(.mid, heard: [0x53, 0x56], at: 0) == true)
-        #expect(f.up(.mid, heard: [0x53, 0x56]) == true)
+        #expect(f.down(.mid, heard: [.back, .forward], at: 0) == true)
+        #expect(f.up(.mid, heard: [.back, .forward]) == true)
     }
 
     @Test func filterDropsBothEventsOfAHeardButton() {
         var f = SideButtonFilter()
-        #expect(f.down(.forward, heard: [0x56], at: 0) == false)
-        #expect(f.up(.forward, heard: [0x56]) == false)
+        #expect(f.down(.forward, heard: [.forward], at: 0) == false)
+        #expect(f.up(.forward, heard: [.forward]) == false)
         // Heard at the press, not any more at the release: still dropped, the press never reached the recogniser.
-        #expect(f.down(.back, heard: [0x53], at: 0) == false)
+        #expect(f.down(.back, heard: [.back], at: 0) == false)
         #expect(f.up(.back, heard: []) == false)
     }
 
     @Test func releaseOfAPassedPressPassesEvenOnceTheButtonIsHeard() {
         var f = SideButtonFilter()
         #expect(f.down(.back, heard: [], at: 0) == true)     // before the mouse confirmed the watch
-        #expect(f.up(.back, heard: [0x53]) == true)          // the recogniser holds that press: it gets its release
-        #expect(f.up(.back, heard: [0x53]) == false)         // a second release is the mouse's again
+        #expect(f.up(.back, heard: [.back]) == true)          // the recogniser holds that press: it gets its release
+        #expect(f.up(.back, heard: [.back]) == false)         // a second release is the mouse's again
     }
 
     @Test func resetForgetsPassedPresses() {
         var f = SideButtonFilter()
         #expect(f.down(.back, heard: [], at: 0) == true)
         f.reset()
-        #expect(f.up(.back, heard: [0x53]) == false)
+        #expect(f.up(.back, heard: [.back]) == false)
     }
 
     // MARK: Presses from the mouse's own events
@@ -72,21 +73,21 @@ import HomeScreenModel
         var f = SideButtonFilter()
         #expect(f.down(.back, heard: [], at: 10) == true)
         #expect(f.mousePress(.back, at: 10.5, watched: true, overOwnWindow: true) == false)   // a long hold
-        #expect(f.up(.back, heard: [0x53]) == true)          // AppKit's release ends AppKit's press
+        #expect(f.up(.back, heard: [.back]) == true)          // AppKit's release ends AppKit's press
         #expect(f.mouseRelease(.back) == false)
     }
 
     @Test func aDroppedAppKitPressIsNoReasonToDropTheMousePress() {
         var f = SideButtonFilter()
-        #expect(f.down(.back, heard: [0x53], at: 10) == false)
+        #expect(f.down(.back, heard: [.back], at: 10) == false)
         #expect(f.mousePress(.back, at: 10.01, watched: true, overOwnWindow: true) == true)
         #expect(f.mouseRelease(.back) == true)               // the mouse's release came first
-        #expect(f.up(.back, heard: [0x53]) == false)         // AppKit's then has nothing to release
+        #expect(f.up(.back, heard: [.back]) == false)         // AppKit's then has nothing to release
     }
 
     @Test func appKitUpReleasesAMousePressWhoseReleaseNeverComes() {
         var f = SideButtonFilter()
-        #expect(f.down(.back, heard: [0x53], at: 10) == false)
+        #expect(f.down(.back, heard: [.back], at: 10) == false)
         #expect(f.mousePress(.back, at: 10.01, watched: true, overOwnWindow: true) == true)
         // The watch died mid-press: no release from the mouse; AppKit's up (no longer heard) is that press's release.
         #expect(f.up(.back, heard: []) == true)
@@ -96,15 +97,15 @@ import HomeScreenModel
 
     @Test func appKitUpFirstThenTheMouseReleaseCountsOnce() {
         var f = SideButtonFilter()
-        #expect(f.down(.forward, heard: [0x56], at: 10) == false)
+        #expect(f.down(.forward, heard: [.forward], at: 10) == false)
         #expect(f.mousePress(.forward, at: 10.01, watched: true, overOwnWindow: true) == true)
-        #expect(f.up(.forward, heard: [0x56]) == true)
+        #expect(f.up(.forward, heard: [.forward]) == true)
         #expect(f.mouseRelease(.forward) == false)
         // The next press is a fresh one: its own release passes.
-        #expect(f.down(.forward, heard: [0x56], at: 11) == false)
+        #expect(f.down(.forward, heard: [.forward], at: 11) == false)
         #expect(f.mousePress(.forward, at: 11.01, watched: true, overOwnWindow: true) == true)
         #expect(f.mouseRelease(.forward) == true)
-        #expect(f.up(.forward, heard: [0x56]) == false)
+        #expect(f.up(.forward, heard: [.forward]) == false)
     }
 
     @Test func aMouseReleaseThatNeverCameDoesNotSwallowTheNextPressRelease() {
@@ -128,7 +129,7 @@ import HomeScreenModel
         var f = SideButtonFilter()
         #expect(f.mousePress(.back, at: 1, watched: true, overOwnWindow: true) == true)
         f.reset()
-        #expect(f.up(.back, heard: [0x53]) == false)
+        #expect(f.up(.back, heard: [.back]) == false)
         #expect(f.mouseRelease(.back) == true)
     }
 

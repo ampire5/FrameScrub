@@ -1580,6 +1580,24 @@ public final class PlayerCore {
     private func shuttle(_ key: ShuttleKey) {
         guard index != nil else { return }
         let next = Shuttle.press(key, in: PlayState(paused: isPaused, direction: direction, speed: speed))
+        applyShuttle(next)
+    }
+
+    /// Signed playback rate selected by a spring-return jog/shuttle control.
+    public func ringShuttle(rate: Double) {
+        guard index != nil, rate.isFinite else { return }
+        applyShuttle(PlayState(paused: rate == 0, direction: rate < 0 ? -1 : 1, speed: abs(rate)))
+    }
+
+    public func endRingShuttle() {
+        guard index != nil else { return }
+        pause()
+        direction = 1
+        setSpeed(1)
+        feedback(.pause)
+    }
+
+    private func applyShuttle(_ next: PlayState) {
         if next.paused {
             pause()
             feedback(.pause)
@@ -1588,7 +1606,7 @@ public final class PlayerCore {
         let turned = next.direction != direction
         direction = next.direction
         applySpeed(next.speed)
-        shuttleSpeed = next.speed > 1
+        shuttleSpeed = next.speed != 1
         if isPaused {
             let keep = shuttleSpeed
             shuttleSpeed = false   // play() would reset the speed the shuttle just chose

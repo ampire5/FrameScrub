@@ -1,3 +1,4 @@
+import MouseContract
 import Testing
 @testable import FrameScrubCore
 
@@ -413,7 +414,7 @@ import Testing
         #expect(map.command(for: KeyChord(key: "h", modifiers: .shift)) == .cycleSubjectFocus)
         #expect(Command.parse("cycle-subject-focus") == .cycleSubjectFocus)
         #expect(map.command(for: KeyChord.parse("Alt+h")!) == .toggleSubjectFocusPanel)
-        #expect(map.bindings.count == 161)
+        #expect(map.bindings.count == 162)
         #expect(map.command(for: KeyChord.parse("Ctrl+Shift+r")!) == .instantReplay)
         #expect(map.command(for: KeyChord.parse("Ctrl+Shift+a")!) == .sceneAtlas)
         #expect(Command.parse("instant-replay") == .instantReplay)
@@ -610,14 +611,14 @@ import Testing
     }
 
     @Test func mouseButtonSideTables() {
-        #expect(MouseButton(cid: 0x56) == .forward && MouseButton(cid: 0x53) == .back)
-        #expect(MouseButton(cid: 0x01A0) == .panel && MouseButton(cid: 0x00C3) == .gesture && MouseButton(cid: 0x00C4) == .shift)
-        #expect(MouseButton(cid: 0x9999) == nil)
+        #expect(MouseButton(control: .forward) == .forward && MouseButton(control: .back) == .back)
+        #expect(MouseButton(control: .panel) == .panel && MouseButton(control: .gesture) == .gesture && MouseButton(control: .shift) == .shift)
+        #expect(PointerControl(rawValue: 0x9999) == nil)
         #expect(MouseButton(appKitButtonNumber: 2) == .mid && MouseButton(appKitButtonNumber: 3) == .back
                 && MouseButton(appKitButtonNumber: 4) == .forward)
         #expect(MouseButton(appKitButtonNumber: 5) == nil && MouseButton(appKitButtonNumber: 1) == nil)
-        #expect(MouseButton.panel.cid == 0x01A0 && MouseButton.gesture.cid == 0x00C3 && MouseButton.shift.cid == 0x00C4)
-        #expect(MouseButton.back.cid == nil && MouseButton.back.sideCID == 0x53 && MouseButton.forward.sideCID == 0x56)
+        #expect(MouseButton.panel.control == .panel && MouseButton.gesture.control == .gesture && MouseButton.shift.control == .shift)
+        #expect(MouseButton.back.control == nil && MouseButton.back.sideControl == .back && MouseButton.forward.sideControl == .forward)
         #expect(MouseButton.mid.modifier == .midButton && MouseButton.shift.modifier == nil)
         #expect(MouseButton.back.modifier == .backButton && MouseButton.forward.modifier == .forwardButton)
         #expect(MouseButton.panel.modifier == .panelButton && MouseButton.gesture.modifier == .gestureButton)
@@ -633,13 +634,13 @@ import Testing
             #expect(map.hasChords(heldWith: .back) && map.hasChords(heldWith: .forward))
             #expect(map.hasChords(heldWith: .panel) && map.hasChords(heldWith: .gesture))
             #expect(map.hasChords(heldWith: .mid) && !map.hasChords(heldWith: .shift))
-            #expect(map.divertedCIDs == [0x01A0, 0x00C3], "\(layout)")
+            #expect(map.divertedControls == [.panel, .gesture], "\(layout)")
         }
         var map = InputMap()
         map.apply("MX_SHIFT screenshot")
-        #expect(map.divertedCIDs == [0x01A0, 0x00C3, 0x00C4])
+        #expect(map.divertedControls == [.panel, .gesture, .shift])
         map.apply("MX_PANEL ignore\nMX_PANEL_LONG ignore\nMX_PANEL+WHEEL_UP ignore\nMX_PANEL+WHEEL_DOWN ignore")
-        #expect(map.divertedCIDs == [0x00C3, 0x00C4])
+        #expect(map.divertedControls == [.gesture, .shift])
         var held = InputMap()
         held.apply("MX_SHIFT+WHEEL_UP ignore")
         #expect(!held.binds(.shift))

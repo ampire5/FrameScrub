@@ -2,7 +2,7 @@ import AppKit
 import FrameScrubCore
 
 @MainActor protocol MarkEditing: AnyObject {
-    var isTourBoxEditing: Bool { get }
+    var isEditingControllerEditing: Bool { get }
     func perform(_ command: Command)
     func undo()
     func redo()
@@ -11,8 +11,8 @@ import FrameScrubCore
     func finishTimelineDrag(commit: Bool)
     func scrubMouse(_ edge: MarkEdge, by frames: Int, button: MouseButton, fresh: Bool)
     func releaseMouseButton(_ button: MouseButton)
-    func scrubTourBox(_ edge: MarkEdge, by frames: Int)
-    func finishTourBoxEdit(commit: Bool)
+    func scrubEditingController(_ edge: MarkEdge, by frames: Int)
+    func finishEditingControllerEdit(commit: Bool)
     func cancel(suppressingMouse: Bool)
     func resetMouse()
 }

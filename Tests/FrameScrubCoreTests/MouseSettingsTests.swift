@@ -1,5 +1,5 @@
+import MouseContract
 import Testing
-import LogiHIDPP
 @testable import FrameScrubCore
 
 @Suite struct MouseSettingsTests {
@@ -14,10 +14,10 @@ import LogiHIDPP
         for (event, text) in expected {
             #expect(event.configKey == "haptic-" + event.rawValue)
             #expect(config.text(forKey: event.configKey) == text, "\(event)")
-            #expect(HapticChoice.text(config.haptics.choice(for: event)) == text, "\(event)")
+            #expect(PointerHapticChoice.text(config.haptics.choice(for: event)) == text, "\(event)")
         }
         #expect(HapticEvent.longArmed.configKey == "haptic-long-armed")
-        #expect(config.haptics.choice(for: .end) == HapticChoice(pattern: .sharpCollision, strong: true))
+        #expect(config.haptics.choice(for: .end) == PointerHapticChoice(pattern: .sharpCollision, strong: true))
     }
 
     @Test func hapticNoneIsAChoiceOfNothing() {

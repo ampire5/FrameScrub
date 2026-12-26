@@ -837,8 +837,9 @@ advance a separate read generation and cannot discard that visit's retries. Asyn
 same queue, including earlier pending saves when the final sample adds nothing, bounded to one second off-main; the fallback quit hook enqueues without
 blocking the main thread. Successful writes refresh the current scene from the server, including writes queued
 before that scene was closed and reopened; stale detail reads cannot overwrite the refreshed snapshot.
-App Logitech input is bridged through MouseService
-(`LogiMouseBridge`); LogiHIDPP also supplies shared hardware types. See [kit workflow](kits.md).
+App pointing input is bridged through MouseService (`PointerInputBridge`). MouseContract supplies logical
+controls, wheel modes, semantic haptics, and the negotiated profile snapshot; FrameScrub no longer imports the
+hardware driver. See [kit workflow](kits.md).
 
 The player window records monotonic pointer activity before dispatching mouse events to its views.
 Button release starts a fresh 1.5-second idle interval. One common-mode timer checks the remaining interval
@@ -846,24 +847,43 @@ and the actual window and view under the pointer. Focus, visibility, menu tracki
 overlay changes recheck eligibility against the same deadline, including with a stationary pointer.
 The window asks AppKit to hide until motion. Wheel scrubbing and Mouse Scrub own their separate balanced hides.
 
-The optional Mouse Scrub mode is local to the player. `MouseMotionInput` reads Game Controller's
-unaccelerated mouse deltas and parks and hides the cursor while the player owns the mode. The window scales the
-horizontal input and feeds its own `ScrubController` with the same acceleration settings as the trackpad.
-It batches the frame steps before asking the player for a picture. Losing focus, opening or closing a video,
-and mouse disconnection release the cursor and drop queued steps. The opt-in preference initializes the mode
-for each opened video.
+The process-local controller endpoint named `local.framescrub.pointing.v1.<pid>` uses ControlSurfacePort
+to accept one-way discrete PointingCommand values from the login session. The active player rejects
+commands in text fields, sheets and modal windows. The motion toggle uses MotionScrubAxes for right-forward
+horizontal movement scaled by video FPS relative to 30 fps. Vertical input is unused. Modifier down/up
+suspends motion during desktop gestures. Each roller command seeks one second or steps speed on a 0.05 grid. Escape, focus loss or switching
+off resets this mode. The toggle carries a product name for matching a single Game Controller source. Ambiguous or absent
+sources fail closed. No serial numbers or high-frequency motion packets cross this endpoint.
+Keyboard and auto capture use the same signed fractional travel and FPS scaling, independently of trackpad acceleration. They respect scrub-invert. The pointing command always advances to the right. Tests live in MouseMotionScrubTests.
 
-FrameScrub uses MouseService 0.5 or later for the Ulanzi D100H. Enable the viewing profile in
-`framescrub.conf` with `d100h=yes`. The active player window requests input through the shared MouseClient. Focus changes and connection loss cancel held gestures before they can run release actions.
-`D100HViewingProfile` maps inputs to existing playback commands, with an independent GestureRouter for the
-wheel's scroll and fast-scrub bindings. The clockwise turn produces the forward-scrub wheel delta.
+The optional Mouse Scrub mode uses MouseClient's `PointingMotionCapture` to receive direct, unaccelerated
+Game Controller deltas and park the cursor. Device matching and transfer curves belong to that client. The
+service sends a source calibration snapshot on connection and when profiles change (contract 1.4), never one
+message per motion report. Legacy saved calibration is used only when there is no configured source profile.
+The window converts scaled travel to signed fractional frames with MotionScrubAxes. AppKit still receives
+original native scroll events. Only a plain scrub binding over video opts into the shared timed-wheel curve
+and step metadata in GestureRouter. Older explicit timed frame actions remain supported. Slow steps remain
+individual frame commands.
+It batches the frame steps before asking the player for a picture. Losing focus, opening or closing a video,
+and mouse disconnection release the cursor and drop queued steps. A replacement open and a prepared camera
+swap preserve the requested input source. Home, failure, disconnect and explicit exit clear the request.
+Auto activation applies on a normal open with no pending request. A successful capture dismisses the playlist.
+PlaybackControlsWindow routes captured buttons and tagged ring events before hit testing at the parked cursor.
+Left hold scales linear travel. MouseService profiles send percentage deltas and paired speedHoldDown/Up commands. Focus loss and suspension also release the speed hold.
+MouseService sends relative shuttle steps between modifierDown and modifierUp. RingShuttle owns the signed
+detent position, PlayerCore applies playback rates, and release or suspension pauses and resets forward speed.
+
+The active player window requests external viewing input through MouseClient's ViewingControlClient.
+It converts legacy dial inputs into ViewingControlAction; FrameScrub maps those semantic actions to player
+commands, with an independent GestureRouter for scroll and fast-scrub bindings. Focus changes and connection
+loss cancel held gestures before they can run release actions. Existing `d100h=yes` preferences remain valid.
 `d100h-edge-offset` is a percentage (default 10). Set
 `d100h-mute-detents=yes` to turn off the dial detents temporarily while the player has focus.
 
-Opt-in `tourbox=yes` starts the app's `TourBoxBridge`: one Console Max/MSP client on loopback TCP 50500, one
-32-byte asynchronous read in flight, with delivery and player commands on the main thread. Every byte is an event;
-TCP read boundaries are not message boundaries. `FrameScrubCore/TourBoxRouter` owns held/consumed buttons,
-one-shot hold deadlines, and independent Knob sensitivity/progressive acceleration (enabled by default).
+Opt-in `tourbox=yes` enables MouseClient's EditingControllerInput: the existing Console Max/MSP receiver on loopback
+TCP 50500, one 32-byte asynchronous read in flight, and one finite hold deadline. The shared EditingControllerBindings
+decodes the controller's reports and converts physical gestures to semantic actions. FrameScrub receives actions
+and maps only their application meaning to its existing key, mark, filmstrip and colour logic.
 Bare Knob uses a continuous bounded quadratic gain above the configurable pulse-rate threshold, with time-based
 rise smoothing and immediate deceleration. Knob press toggles the existing `tourbox-accel` preference through
 PreferencesStore with OSD feedback; mode changes reset motion without losing the held click/duplicate guard.

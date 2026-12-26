@@ -7,7 +7,7 @@ public struct PlayerKeyRouting: Sendable {
         case dispatch(Command, fresh: Bool)
     }
 
-    private enum Hold: Equatable, Sendable { case keyboard(UInt16), tourBox }
+    private enum Hold: Equatable, Sendable { case keyboard(UInt16), editingController }
     private var hold: Hold?
     private var helpTransition: UInt16?
 
@@ -44,14 +44,14 @@ public struct PlayerKeyRouting: Sendable {
         return true
     }
 
-    public mutating func beginTourBoxHold() -> Bool {
+    public mutating func beginEditingControllerHold() -> Bool {
         guard hold == nil else { return false }
-        hold = .tourBox
+        hold = .editingController
         return true
     }
 
-    public mutating func endTourBoxHold() -> Bool {
-        guard hold == .tourBox else { return false }
+    public mutating func endEditingControllerHold() -> Bool {
+        guard hold == .editingController else { return false }
         hold = nil
         return true
     }

@@ -1,7 +1,8 @@
+import MouseContract
 import Testing
 @testable import FrameScrubCore
 
-struct TourBoxTests {
+struct EditingControllerTests {
     @Test func optInConfigurationRoundTripsWithoutChangingMouseScrub() {
         let (config, warnings) = Config.parse("tourbox=yes\ntourbox-frames-per-pulse=0.25\ntourbox-accel=yes\ntourbox-accel-start=15\ntourbox-fast-multiplier=4\ntourbox-scroll-points=2\nscrub-accel=no")
         #expect(warnings.isEmpty)
@@ -18,14 +19,14 @@ struct TourBoxTests {
         #expect(invalid.count == 4)
     }
     @Test func coalescedEventsKeepBothDirectionsAndButtons() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([34, 162, 35, 163, 42, 170, 10, 138], at: 1, profile: .viewing) == [
             .command(.playlistPrev), .command(.playlistNext), .command(.screenshot), .toggleFilmstrip
         ])
     }
 
     @Test func modifierRotationConsumesItsTapAndClick() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([0, 196, 128], at: 1, profile: .viewing) == [.command(.addVolume(2))])
         #expect(r.receive([3, 132, 131], at: 2, profile: .viewing) == [.command(.stepSpeed(-1))])
         #expect(r.receive([3, 201, 131], at: 3, profile: .viewing).isEmpty)
@@ -34,7 +35,7 @@ struct TourBoxTests {
     }
 
     @Test func topTapIsImmediateAndHoldRestoresWithoutAPauseTap() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([2, 130], at: 1, profile: .viewing) == [.command(.cyclePause)])
         #expect(r.nextDeadline == nil)
         #expect(r.receive([2, 2], at: 2, profile: .viewing).isEmpty)
@@ -46,7 +47,7 @@ struct TourBoxTests {
 
     @Test func profileChordFiresOnceAndConsumesBothButtons() {
         for pair: [UInt8] in [[2, 42], [42, 2]] {
-            var r = TourBoxRouter()
+            var r = EditingControllerBindings()
             #expect(r.receive(pair, at: 1, profile: .viewing).isEmpty)
             #expect(r.flush(at: 1.59).isEmpty)
             #expect(r.flush(at: 1.61) == [.command(.cycleMouseProfile)])
@@ -57,7 +58,7 @@ struct TourBoxTests {
     }
 
     @Test func editingTapSetsMarkButRotationCommitsOneEdgeEdit() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([34, 162, 35, 163], at: 1, profile: .editing) == [.command(.markIn), .command(.markOut)])
         #expect(r.receive([34, 196, 196, 162], at: 2, profile: .editing) == [
             .edge(.start, 1), .edge(.start, 1), .endEdge
@@ -68,7 +69,7 @@ struct TourBoxTests {
     }
 
     @Test func slowKnobAccumulatesFractionsAndReversalDropsCarry() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         r.framesPerPulse = 0.5
         #expect(r.receive([196], at: 1, profile: .viewing).isEmpty)
         #expect(r.receive([196], at: 1.15, profile: .viewing) == [.scrub(1)])
@@ -78,7 +79,7 @@ struct TourBoxTests {
     }
 
     @Test func fastKnobAcceleratesButReverseAndPauseRestartSlowly() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         r.framesPerPulse = 0.5
         r.accelerates = true
         var frames = 0
@@ -94,7 +95,7 @@ struct TourBoxTests {
     }
 
     @Test func cancellationDropsPendingTapAndHeldModifiers() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         _ = r.receive([2, 130, 3], at: 1, profile: .viewing)
         #expect(r.cancel().isEmpty)
         #expect(r.flush(at: 2).isEmpty)
@@ -102,27 +103,27 @@ struct TourBoxTests {
     }
 
     @Test func verySlowTurningStillAccumulatesAFrame() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         r.framesPerPulse = 0.5
         #expect(r.receive([196], at: 1, profile: .viewing).isEmpty)
         #expect(r.receive([196], at: 1.5, profile: .viewing) == [.scrub(1)])
     }
 
     @Test func topRotationHasNoZoomOrSceneBindingAndSuppressesTap() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([2, 196, 201, 130], at: 1, profile: .viewing).isEmpty)
         #expect(r.flush(at: 2).isEmpty)
         #expect(r.receive([196], at: 3, profile: .viewing) == [.scrub(1)])
     }
 
     @Test func coalescedSlowPulsesDoNotManufactureAcceleration() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         r.accelerates = true
         #expect(r.receive([196, 196, 196, 196], at: 1, profile: .viewing) == [.scrub(1), .scrub(1), .scrub(1), .scrub(1)])
     }
 
     @Test func verticalWheelDirectionIsConsistentAcrossModifiers() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([201, 137], at: 1, profile: .viewing) == [
             .filmScroll(-4), .filmScroll(4)
         ])
@@ -139,8 +140,8 @@ struct TourBoxTests {
         #expect(config.text(forKey: "tourbox-scroll-invert") == "yes")
         #expect(Config().text(forKey: "tourbox-scroll-invert") == "no")
 
-        var r = TourBoxRouter()
-        r.invertsScroll = config.tourBoxInvertsScroll
+        var r = EditingControllerBindings()
+        r.invertsScroll = config.editingControllerInvertsScroll
         #expect(r.receive([201, 137, 196, 132], at: 1, profile: .viewing) == [
             .filmScroll(4), .filmScroll(-4), .scrub(1), .scrub(-1)
         ])
@@ -151,7 +152,7 @@ struct TourBoxTests {
 
     @Test func accelerationKeepsSlowStepsPreciseAndGrowsWithRotationSpeed() {
         func frames(rate: Double) -> [Int] {
-            var r = TourBoxRouter()
+            var r = EditingControllerBindings()
             r.accelerates = true
             return (0..<120).map { i in
                 r.receive([196], at: 1 + Double(i) / rate, profile: .viewing).reduce(0) {
@@ -170,7 +171,7 @@ struct TourBoxTests {
     }
 
     @Test func slowingDownImmediatelyRestoresSingleFrameControl() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         r.accelerates = true
         for i in 0..<60 { _ = r.receive([196], at: 1 + Double(i)*0.01, profile: .viewing) }
         #expect(r.receive([196], at: 1.74, profile: .viewing) == [.scrub(1)])
@@ -180,7 +181,7 @@ struct TourBoxTests {
 
     @Test func steadyCoalescedPulsesStillAccelerateAtTheirActualArrivalRate() {
         func tailFrames(batchSize: Int) -> Int {
-            var r = TourBoxRouter()
+            var r = EditingControllerBindings()
             r.accelerates = true
             var total = 0
             for batch in 0..<(200 / batchSize) {
@@ -199,19 +200,19 @@ struct TourBoxTests {
 
     @Test func disablingAccelerationMakesKnobLinearAtEverySpeed() {
         for interval in [0.005, 0.05, 0.5] {
-            var r = TourBoxRouter()
+            var r = EditingControllerBindings()
             r.accelerates = false
             for i in 0..<30 {
                 #expect(r.receive([196], at: 1 + Double(i) * interval, profile: .viewing) == [.scrub(1)])
             }
         }
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         r.framesPerPulse = 3
         #expect(r.receive([132, 132], at: 1, profile: .viewing) == [.scrub(-3), .scrub(-3)])
     }
 
     @Test func shortTapResetsSpeedButChordsAndDuplicatesDoNotReset() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([3, 3], at: 1, profile: .viewing).isEmpty)
         #expect(r.receive([131, 131], at: 1.1, profile: .viewing) == [.command(.setSpeed(1))])
         #expect(r.receive([3, 196, 131], at: 2, profile: .viewing) == [.command(.stepSpeed(1))])
@@ -220,7 +221,7 @@ struct TourBoxTests {
     }
 
     @Test func tourAlwaysSavesOnReleaseUnlessUsedForTheProfileChord() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([42], at: 1, profile: .viewing).isEmpty)
         #expect(r.receive([170], at: 1.1, profile: .viewing) == [.command(.screenshot)])
         #expect(r.receive([42], at: 2, profile: .viewing).isEmpty)
@@ -230,7 +231,7 @@ struct TourBoxTests {
     }
 
     @Test func abortedProfileChordNeverPlaysSavesOrTogglesVibrance() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([2, 42], at: 1, profile: .viewing).isEmpty)
         #expect(r.receive([130, 170], at: 1.2, profile: .viewing).isEmpty)
         #expect(r.flush(at: 2).isEmpty)
@@ -241,7 +242,7 @@ struct TourBoxTests {
     }
 
     @Test func joiningTourEndsTopSpeedHoldBeforeStartingProfileChord() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         _ = r.receive([2], at: 1, profile: .viewing)
         #expect(r.flush(at: 1.41) == [.beginSpeedHold])
         #expect(r.receive([42], at: 1.5, profile: .viewing) == [.endSpeedHold])
@@ -258,8 +259,8 @@ struct TourBoxTests {
         #expect(config.text(forKey: "tourbox-knob-modifiers-swap") == "yes")
         #expect(Config().text(forKey: "tourbox-knob-modifiers-swap") == "no")
 
-        var r = TourBoxRouter()
-        r.swapsKnobModifiers = config.tourBoxSwapsKnobModifiers
+        var r = EditingControllerBindings()
+        r.swapsKnobModifiers = config.editingControllerSwapsKnobModifiers
         #expect(r.receive([0, 196, 132, 128], at: 1, profile: .viewing) == [
             .command(.stepSpeed(1)), .command(.stepSpeed(-1))
         ])
@@ -272,12 +273,12 @@ struct TourBoxTests {
     }
 
     @Test func tallKnobChangesVolumeWithoutScrubbing() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([0,196,132,128], at:1, profile:.viewing) == [.command(.addVolume(2)), .command(.addVolume(-2))])
     }
 
     @Test func correctionTogglesRepeatOnTargetPressWhileTallStaysDown() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([0], at:1, profile:.viewing).isEmpty)
         for _ in 0..<3 {
             #expect(r.receive([34,34], at:2, profile:.viewing) == [.command(.toggleAutoColor)])
@@ -290,7 +291,7 @@ struct TourBoxTests {
 
     @Test func topChordsActOnPressAndRepeatWithoutReleasingTheirModifier() {
         for modifier: UInt8 in [0,3] {
-            var r = TourBoxRouter()
+            var r = EditingControllerBindings()
             _ = r.receive([modifier], at:1, profile:.viewing)
             for _ in 0..<3 {
                 #expect(r.receive([2,2], at:2, profile:.viewing) == (modifier == 0 ? [.command(.cycleMute)] : [.reversePlayback]))
@@ -303,16 +304,16 @@ struct TourBoxTests {
     }
 
     @Test func tallAndCButtonsToggleColoursInEitherPressOrderWithoutNavigating() {
-        for (presses, command): ([UInt8], Command) in [([0,34], .toggleAutoColor), ([34,0], .toggleAutoColor),
+        for (presses, command): ([UInt8], EditingControllerCommand) in [([0,34], .toggleAutoColor), ([34,0], .toggleAutoColor),
                                                         ([0,35], .toggleVibrance), ([35,0], .toggleVibrance)] {
-            var r = TourBoxRouter()
+            var r = EditingControllerBindings()
             #expect(r.receive(presses, at: 1, profile: .viewing) == [.command(command)])
             #expect(r.receive([128,162,163], at: 1.1, profile: .viewing).isEmpty)
         }
     }
 
     @Test func viewingCButtonsNavigateOnReleaseOrAdjustColourWithKnob() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([34], at: 1, profile: .viewing).isEmpty)
         #expect(r.receive([162], at: 1.1, profile: .viewing) == [.command(.playlistPrev)])
         #expect(r.receive([35], at: 2, profile: .viewing).isEmpty)
@@ -323,7 +324,7 @@ struct TourBoxTests {
             .colorStrength(.vibrance, 0.05), .colorStrength(.vibrance, -0.05)])
     }
     @Test func knobClickTogglesModeOnPressOnceAndModifiersSuppressIt() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         #expect(r.receive([55,55], at:1, profile:.viewing) == [.toggleAcceleration])
         #expect(r.receive([183,183], at:1.1, profile:.viewing).isEmpty)
         for modifier: UInt8 in [0,3] {
@@ -333,7 +334,7 @@ struct TourBoxTests {
     }
 
     @Test func applyingModeChangePreservesHeldClickAndResetsAcceleration() {
-        var r = TourBoxRouter()
+        var r = EditingControllerBindings()
         for i in 0..<60 { _ = r.receive([196], at:1+Double(i)*0.01, profile:.viewing) }
         #expect(r.receive([55], at:2, profile:.viewing) == [.toggleAcceleration])
         r.accelerates = false

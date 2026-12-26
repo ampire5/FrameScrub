@@ -1,3 +1,4 @@
+import MouseContract
 import Testing
 @testable import FrameScrubCore
 
@@ -289,5 +290,58 @@ extension GestureAxisRoutingTests {
         _ = r.route(sample(-40, 0, t: 1))
         r.resetScroll()
         #expect(r.route(sample(0, 40, t: 1.01)) == [.command(.addVolume(2))])
+    }
+}
+
+extension GestureRouterTests {
+    @Test func nativeRingHonorsVideoBindingsAndResetsOnOtherInput() {
+        let r = router()
+        r.wheelEventsPerNotch = 6
+        r.scrubber.settings.precisionFramesPerNotch = 1
+        r.scrubber.videoFPS = 60
+        var s = sample(0, -12, precise: false)
+        s.timedWheelAcceleration = true
+        #expect(frames(r.route(s)) == 1)
+        for i in 1...10 {
+            s.time = Double(i) * 0.022
+            _ = r.route(s)
+        }
+        s.time += 0.022
+        #expect(frames(r.route(s)) >= 8)
+        r.resetScroll()
+        s.time += 0.022
+        #expect(frames(r.route(s)) == 1)
+        s.timedWheelAcceleration = false
+        s.deltaY = 5
+        #expect(frames(r.route(s)) == -1)
+        s.timedWheelAcceleration = nil
+        r.resetScroll()
+        #expect(frames(r.route(s)) == 0)
+        let mapped = router("WHEEL_UP add volume 2")
+        s.timedWheelAcceleration = true
+        #expect(mapped.route(s) == [.command(.addVolume(2))])
+    }
+}
+
+extension GestureRouterTests {
+    @Test func timedWheelUsesConfiguredReportsPerStepAndReverses() {
+        let r = router()
+        var s = sample(0, -12, precise: false, t: 1)
+        s.timedWheelAcceleration = false
+        s.timedWheelReportsPerStep = 3
+        #expect(frames(r.route(s)) == 0)
+        s.time += 0.02
+        #expect(frames(r.route(s)) == 0)
+        s.time += 0.02
+        #expect(frames(r.route(s)) == 1)
+        s.time += 0.02
+        #expect(frames(r.route(s)) == 0)
+        s.deltaY = 12
+        s.time += 0.02
+        #expect(frames(r.route(s)) == 0)
+        s.time += 0.02
+        #expect(frames(r.route(s)) == 0)
+        s.time += 0.02
+        #expect(frames(r.route(s)) == -1)
     }
 }

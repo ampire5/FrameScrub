@@ -33,3 +33,19 @@ public enum Shuttle {
         return next
     }
 }
+
+/// A relative ring has no physical centre. Each detent changes one signed step.
+/// Releasing the modifier resets the centre for the next press.
+public struct RingShuttle {
+    private static let rates = [0.0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8]
+    private var position = 0
+    public private(set) var engaged = false
+    public init() {}
+
+    public mutating func turn(forward: Bool) -> Double {
+        engaged = true
+        let limit = Self.rates.count - 1
+        position = min(limit, max(-limit, position + (forward ? 1 : -1)))
+        return Self.rates[abs(position)] * Double(position.signum())
+    }
+}

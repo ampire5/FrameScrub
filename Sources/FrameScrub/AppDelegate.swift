@@ -45,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var terminateWhenIdle = false
     private var flushingUserState = false
     /// The Logitech mouse (nil for a secondary launch, and until the first window is up).
-    private var mouseBridge: LogiMouseBridge?
+    private var mouseBridge: PointerInputBridge?
     /// The folders' colour (folder-colors.json); nil for a secondary launch, which never opens a file.
     private var folderColors: FolderColors?
     private var folderSorts: FolderSorts?
@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private static let openFileNotification = Notification.Name("com.framescrub.open-file")
 
     private var controlSurface: ControlSurfacePort?
+    private var pointingControls: ControlSurfacePort?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         StartupTrace.mark("launched")
@@ -70,6 +71,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if config.singleInstance, let primary = Self.primaryInstance() {
             becomeSecondary(primary)
             return
+        }
+        // Process-specific so a preview and a release can run alongside each other.
+        pointingControls = ControlSurfacePort(name: "local.framescrub.pointing.v1.\(getpid())") { [weak self] request in
+            if NSApp.modalWindow == nil { self?.controller?.pointingCommand(request) }
+            return [:]
         }
         controlSurface = ControlSurfacePort(name: "local.framescrub.controlSurface") { [weak self] request in
             guard NSApp.modalWindow == nil, let viewer = self?.controller, viewer.window?.attachedSheet == nil else {
@@ -145,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // The mouse search runs off the launch path: after the window is up (mouse spec §3.2, §8).
         DispatchQueue.main.async { [weak self, weak controller] in
             guard let self, let controller else { return }
-            let bridge = LogiMouseBridge(config: preferences.config, map: controller.currentInputMap)
+            let bridge = PointerInputBridge(config: preferences.config, map: controller.currentInputMap)
             mouseBridge = bridge
             controller.attach(bridge)
         }
@@ -682,7 +688,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         return item
     }
 
-    private static let mouseScrubSensitivityPresets = [0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 1.0]
+    private static let mouseScrubSensitivityPresets = [0.001, 0.002, 0.005, 0.01, 0.02, 0.03, 0.05, 0.075, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 1.0]
 
     private static func mouseScrubSensitivityLabel(_ value: Double) -> String {
         value.formatted(.number.precision(.fractionLength(0...4))) + "×"
@@ -1177,7 +1183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         viewMenu.addItem(commandItem("Show Playlist", .togglePlaylist, key: "", modifiers: []))   // F8 stays an input.conf binding
         viewMenu.addItem(commandItem("Find in Folder…", .playlistFilter, key: "f"))
         viewMenu.addItem(commandItem("Next Folder Order", .cyclePlaylistSort, key: "", modifiers: []))   // F9 stays an input.conf binding
-        // Holding the SmartShift button switches it too (SmartShiftPress).
+        // Holding the wheel mode control button switches it too (ModeControlPress).
         viewMenu.addItem(commandItem("Mouse Buttons for Editing", .cycleMouseProfile, key: "", modifiers: []))
         viewItem.submenu = viewMenu
         menu.addItem(viewItem)

@@ -2346,6 +2346,23 @@ final class HapticLog {
         #expect(delegate.messages.last == "Start of file")
     }
 
+    @Test func ringRemoteReturnsToForwardAfterReverse() async throws {
+        let (player, _, _) = try makePlayer()
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true })
+        player.seek(toFrame: 300)
+        player.ringShuttle(rate: 0.25)
+        #expect(!player.isPaused && player.clock.rate == 0.25)
+        player.ringShuttle(rate: 0)
+        #expect(player.isPaused)
+        player.ringShuttle(rate: -0.5)
+        #expect(!player.isPaused && player.clock.rate == -0.5)
+        player.endRingShuttle()
+        #expect(player.isPaused && player.direction == 1 && player.speed == 1)
+        player.perform(.cyclePause)
+        #expect(player.clock.rate == 1)
+    }
+
     @Test func shuttleKeysFollowTheTable() async throws {
         let (player, _, _) = try makePlayer()
         defer { player.close() }

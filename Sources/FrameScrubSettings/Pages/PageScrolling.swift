@@ -1,3 +1,4 @@
+import MouseContract
 import FrameScrubCore
 import SettingsKit
 
@@ -12,8 +13,20 @@ extension SettingsPanel {
             SettingsSection("Mouse movement", rows: [
                 .toggle("mouse-scrub-auto", "Enable mouse scrub when opening a video", symbol: "cursorarrow.motionlines",
                         description: "Default off."),
-                .number("mouse-scrub-sensitivity", "Mouse scrub sensitivity", unit: "×", step: 0.01, symbol: "ruler",
-                        description: "0.05–10, default 0.25. Use ↑/↓ to adjust by 0.01×.")
+                .number(LegacyPointingPreferences.motionSeconds, "Fallback · Seconds per stroke", unit: "s", step: 0.1, symbol: "timer",
+                        description: "MouseService profiles take precedence. Set to 0 to use general sensitivity when no profile is available."),
+                .number(LegacyPointingPreferences.motionUnits, "Fallback · Calibrated stroke", unit: "units", step: 1, symbol: "ruler",
+                        description: "Measured horizontal input travel at your current DPI (240–24000). Zero uses general mouse sensitivity."),
+                .toggle(LegacyPointingPreferences.motionAcceleration, "Fallback · Accelerate fast movement", symbol: "speedometer",
+                        description: "Off for linear travel. Enable after calibrating your stroke."),
+                .number(LegacyPointingPreferences.motionThreshold, "Fallback · Acceleration threshold", unit: "units/s", step: 500, symbol: "gauge.with.dots.needle.33percent",
+                        description: "Horizontal input speed. Raise to keep more movement linear. Range 100–200000."),
+                .number(LegacyPointingPreferences.motionGain, "Fallback · Maximum gain", unit: "×", step: 0.1, symbol: "speedometer",
+                        description: "1–2.5×. Gain rises gradually up to three times the threshold speed."),
+                .toggle(LegacyPointingPreferences.timedWheelAcceleration, "Fallback · Accelerate timed wheel steps", symbol: "dial.medium",
+                        description: "One frame per slow step. MouseService profile preferences take precedence."),
+                .number("mouse-scrub-sensitivity", "Mouse scrub sensitivity", unit: "×", step: 0.001, symbol: "ruler",
+                        description: "0.001–10, default 0.25. Try 0.02× for fine control. Use ↑/↓ for 0.001× steps. Independent of cursor and trackpad speed.")
             ]),
             SettingsSection("Trackpad and wheel", rows: [
                 .number("scrub-px-per-frame", "Points per frame", unit: "pt", step: 0.5, symbol: "ruler",

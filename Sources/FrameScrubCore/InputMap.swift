@@ -1,3 +1,4 @@
+import MouseContract
 import Foundation
 
 public struct Modifiers: OptionSet, Hashable, Sendable {
@@ -628,6 +629,7 @@ public struct InputMap: Equatable {
     Ctrl+Shift+r instant-replay
     Ctrl+Shift+a scene-atlas
     Ctrl+Shift+h toggle-activity-map
+    y switch-camera
     Ctrl+Shift+c switch-camera
     / hold-speed
     ? show-keys
@@ -641,7 +643,7 @@ public struct InputMap: Equatable {
     """
 
     /// `key-layout=left-hand`: everything frequent under the left hand (pairs: the left key goes back, the right one
-    /// forward), while the right hand stays on the mouse or TourBox.
+    /// forward), while the right hand stays on the mouse or an editing controller.
     public static let leftHandConfig = """
     Ctrl+Alt+s toggle-mouse-scrub
     Ctrl+Alt+Shift+s toggle-mouse-scrub remember
@@ -722,6 +724,7 @@ public struct InputMap: Equatable {
     Ctrl+Shift+r instant-replay
     Ctrl+Shift+a scene-atlas
     Ctrl+Shift+h toggle-activity-map
+    y switch-camera
     Ctrl+Shift+c switch-camera
     Meta+1 set window-scale 0.5
     Meta+2 set window-scale 1
@@ -898,11 +901,11 @@ extension InputMap {
     }
 
     /// The control IDs of the Logitech buttons with any binding: those are taken over from macOS while bound.
-    public var divertedCIDs: Set<UInt16> {
+    public var divertedControls: Set<PointerControl> {
         Set(MouseButton.allCases.compactMap { button in
-            guard let cid = button.cid else { return nil }
+            guard let control = button.control else { return nil }
             let bound = ["", "_LONG", "_DBL"].contains { binds(button, suffix: $0) } || hasChords(heldWith: button)
-            return bound ? cid : nil
+            return bound ? control : nil
         })
     }
 }

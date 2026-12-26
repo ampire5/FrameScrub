@@ -13,19 +13,19 @@ struct PlayerKeyRoutingTests {
                 == .dispatch(.frameStep, fresh: false))
     }
 
-    @Test func keyboardAndTourBoxHaveExclusiveHolds() {
+    @Test func keyboardAndEditingControllerHaveExclusiveHolds() {
         var keys = PlayerKeyRouting()
         #expect(keys.press(.holdSpeed, key: 1, repeating: false, stillDown: true, home: false) == .beginSpeedHold)
-        #expect(keys.beginTourBoxHold() == false)
-        #expect(keys.endTourBoxHold() == false)
+        #expect(keys.beginEditingControllerHold() == false)
+        #expect(keys.endEditingControllerHold() == false)
         #expect(keys.release(2) == false)
         #expect(keys.release(1) == true)
         #expect(keys.release(1) == false)
-        #expect(keys.beginTourBoxHold() == true)
+        #expect(keys.beginEditingControllerHold() == true)
         #expect(keys.press(.holdSpeed, key: 1, repeating: false, stillDown: true, home: false) == .ignore)
         #expect(keys.cancelKeyboardHold() == false)
-        #expect(keys.endTourBoxHold() == true)
-        #expect(keys.endTourBoxHold() == false)
+        #expect(keys.endEditingControllerHold() == true)
+        #expect(keys.endEditingControllerHold() == false)
     }
 
     @Test func helpSwallowsRepeatsUntilKeyUpOrWindowBlur() {
