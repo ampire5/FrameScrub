@@ -711,9 +711,12 @@ See PlaybackDiagnosticsTests, PlayerCoreTests, ConfigTests, PagesTests and Store
 `WindowKeyRouter` owns the local event monitor and routes help, playback-control focus and key releases.
 `PlayerKeyRouting` in Core decides repeat handling, delayed plugin key responses and mutually exclusive
 keyboard and TourBox speed holds. The window handles modal precedence, command execution and feedback.
-Home reuses its browser toolbar, restoring its visibility on attachment. One main queue pass after full-screen
-transitions reconciles toolbar ownership if Home is still visible. The debug lifecycle mode `toolbar` checks both
-native transitions and a simulated lost attachment.
+Home keeps its browser toolbar attached during full-screen playback and hides it until Grid returns.
+Windowed playback detaches it. While Home is visible, changes to the window’s content layout rectangle
+schedule one coalesced toolbar check outside AppKit layout. Returning to playback removes the observation
+and a queued check honours the current screen. The debug lifecycle mode `toolbar` verifies on-screen
+controls across repeated full-screen file opens and closes, simulated late collapse and detachment,
+and the absence of a reserved toolbar row over video.
 PlaybackControlsWindow rejects late focus requests from the parked Home subtree. The visible browser
 keeps name search once typing starts. Window shortcuts for full screen and window level precede a new search.
 Captured primary clicks use VideoClick on release. A frame step from the ball, another pointer command,

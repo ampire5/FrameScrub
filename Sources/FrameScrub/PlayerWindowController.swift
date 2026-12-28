@@ -1509,6 +1509,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             if !isFullScreen, window.frame != outerFrame { window.setFrame(outerFrame, display: false) }
             installHomeToolbar(view.browser.nsToolbar, in: window)
         }
+        if homeLayoutObservation == nil {
+            homeLayoutObservation = window.observe(\.contentLayoutRect) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.reconcileHomeToolbar() }
+            }
+        }
         if isFullScreen { reconcileHomeToolbar() }
         StartupTrace.cost("install Home toolbar and restore frame", cpu: chromeCPU, wall: chromeWall)
         if first {
@@ -1547,11 +1552,18 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if !toolbar.isVisible { toolbar.isVisible = true }
     }
 
-    // AppKit can restore the toolbar from the start of the transition after the
-    // delegate callback. Check the current screen again once that work has finished.
+    // AppKit can restore earlier chrome after the full-screen delegate callback.
+    // Observe only while Grid owns the chrome. Never mutate the toolbar inside layout.
+    private var homeLayoutObservation: NSKeyValueObservation?
+    private var homeToolbarRepairPending = false
+
     private func reconcileHomeToolbar() {
+        guard !homeToolbarRepairPending else { return }
+        homeToolbarRepairPending = true
         DispatchQueue.main.async { [weak self] in
-            guard let self, showsHome, let window, let home, !isTerminating else { return }
+            guard let self else { return }
+            defer { homeToolbarRepairPending = false }
+            guard showsHome, let window, let home, !isTerminating else { return }
             let toolbar = home.browser.nsToolbar
             guard window.toolbar !== toolbar || !toolbar.isVisible else { return }
             keepingFrame(window.frame, of: window) { installHomeToolbar(toolbar, in: window) }
@@ -1561,6 +1573,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Back to the video (or to the reason a file failed): Home stays in the window, hidden and parked.
     func hideHome() {
         guard let home, !homeHost.isHidden else { return }
+        homeLayoutObservation = nil
         let outerFrame = window?.frame
         setShortcutHelp(open: false)
         cancelCatalogRequests()
@@ -1577,7 +1590,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         homeSource?.stopImages()
         if let window, let outerFrame {
             keepingFrame(outerFrame, of: window) {
-                window.toolbar = nil
+                // Keep AppKit's full-screen toolbar host across Grid → video → Grid.
+                // Removing it can strand the controls in the sliding titlebar window.
+                if isFullScreen { window.toolbar?.isVisible = false }
+                else { window.toolbar = nil }
                 window.titleVisibility = .visible
                 window.titlebarAppearsTransparent = false
                 if !isFullScreen { window.styleMask.remove(.fullSizeContentView) }
@@ -6958,8 +6974,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         defer { refreshViewingCursor() }
         // Home shown, full screen, back to the video, out of full screen: the video's window has its title bar again,
         // and its content (the back button, the OSD, the slots' tops) must start below it, not under it.
-        if !showsHome { window?.styleMask.remove(.fullSizeContentView) }
-        else { reconcileHomeToolbar() }
+        if !showsHome {
+            window?.toolbar = nil
+            window?.styleMask.remove(.fullSizeContentView)
+        } else { reconcileHomeToolbar() }
         refreshRestingPlaybackControls()
         updatePrecisionWheel()
     }

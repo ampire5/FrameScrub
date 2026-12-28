@@ -83,29 +83,80 @@ extension PlayerWindowController {
         window.level = .normal
         window.collectionBehavior = [.fullScreenPrimary]
         let toolbar = home.browser.nsToolbar
-        func visible() -> Bool { window.toolbar === toolbar && toolbar.isVisible && !toolbar.items.isEmpty }
+        func visible() -> Bool {
+            window.layoutIfNeeded()
+            let views = (toolbar.visibleItems ?? []).compactMap(\.view)
+            let drawn = views.filter { view in
+                guard let host = view.window, host.isVisible, !view.isHiddenOrHasHiddenAncestor,
+                      !view.visibleRect.isEmpty else { return false }
+                let rect = host.convertToScreen(view.convert(view.visibleRect, to: nil))
+                return window.frame.intersection(rect).height > 5
+            }
+            print("Toolbar full=\(isFullScreen) attached=\(window.toolbar === toolbar) visible=\(toolbar.isVisible) controls=\(views.count) drawn=\(drawn.count) inset=\(home.browser.safeAreaInsets.top) layout=\(window.contentLayoutRect.height) height=\(window.frame.height)")
+            return window.toolbar === toolbar && toolbar.isVisible && !drawn.isEmpty
+        }
         func toggle(_ entering: Bool) async {
             window.toggleFullScreen(nil)
             guard await benchWait({ isFullScreen == entering }) else { WindowLifecycleBench.fail("full screen transition") }
             try? await Task.sleep(for: .milliseconds(850))
         }
         await toggle(true)
+        let videoInset = window.frame.height - window.contentLayoutRect.height
         showHome()
         try? await Task.sleep(for: .milliseconds(100))
         let during = visible()
+        toolbar.isVisible = false
+        try? await Task.sleep(for: .milliseconds(250))
+        let recoveredFull = visible()
+        window.toolbar = nil
+        try? await Task.sleep(for: .milliseconds(250))
+        let reattachedFull = visible()
+        _ = returnFromHome()
+        try? await Task.sleep(for: .milliseconds(100))
+        showHome()
+        try? await Task.sleep(for: .milliseconds(400))
+        let again = visible()
         await toggle(false)
         let after = visible()
+        await toggle(true)
+        var fromGrid = visible()
+        for round in 0..<4 {
+            if round == 0 { _ = returnFromHome() }
+            else { openBenchFile(url) }
+            guard await benchWait({ !showsHome && videoView.displayedImage != nil }) else {
+                WindowLifecycleBench.fail("could not reopen the video from full-screen Grid")
+            }
+            try? await Task.sleep(for: .milliseconds(350))
+            guard window.toolbar === toolbar, !toolbar.isVisible,
+                  window.frame.height - window.contentLayoutRect.height <= videoInset + 1 else {
+                WindowLifecycleBench.fail("toolbar covers the full-screen video")
+            }
+            if round == 3 { showHome() } else { closeFile() }
+            try? await Task.sleep(for: .milliseconds(350))
+            fromGrid = visible() && fromGrid
+        }
+        _ = returnFromHome()
+        await toggle(false)
+        showHome()
+        try? await Task.sleep(for: .milliseconds(250))
+        let afterVideo = visible()
         // Simulate AppKit retaining a collapsed toolbar or restoring the player's nil toolbar.
         toolbar.isVisible = false
         _ = returnFromHome()
         showHome()
         let reused = visible()
+        // A late change after the delegate callback and its queued work have both run.
+        try? await Task.sleep(for: .milliseconds(100))
         window.toolbar = nil
-        windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
-        try? await Task.sleep(for: .milliseconds(60))
+        try? await Task.sleep(for: .milliseconds(150))
         let restored = visible()
-        print("Grid toolbar in full screen=\(during) after exit=\(after) reused=\(reused) restored=\(restored)")
-        guard during && after && reused && restored else { WindowLifecycleBench.fail("Grid toolbar missing") }
+        window.toolbar = toolbar
+        toolbar.isVisible = false
+        try? await Task.sleep(for: .milliseconds(150))
+        let uncollapsed = visible()
+        print("Grid toolbar full screen=\(during && again && fromGrid) after exit=\(after && afterVideo) " +
+              "late attach=\(restored && reattachedFull) late show=\(uncollapsed && recoveredFull)")
+        guard during && recoveredFull && reattachedFull && again && after && fromGrid && afterVideo && reused && restored && uncollapsed else { WindowLifecycleBench.fail("Grid toolbar missing") }
     }
 
     private func benchTrackball(_ url: URL) async {
