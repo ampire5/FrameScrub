@@ -40,7 +40,7 @@ public struct GridPreviewSource: Sendable {
     }
 
     public func readyPoster(for cell: LivingGridLayout.Cell, maximumBytes: Int,
-                            requiresExactTarget: Bool = false) -> GridPreviewSample? {
+                            requiresExactTarget: Bool = false, minimumSide: Int = 1) -> GridPreviewSample? {
         guard let imagePool, maximumBytes > 0, index.frameCount > 0, index.timeBase.isFinite,
               index.timeBase > 0, cell.target.isFinite else { return nil }
         let target = index.frameNumber(forSeconds: cell.target)
@@ -48,7 +48,7 @@ public struct GridPreviewSource: Sendable {
         let time = index.seconds(forPTS: pts)
         if cell.range.contains(time), !requiresExactTarget || time == cell.target,
            let image = imagePool.image(pts: pts, widthPixels: 1, use: .review),
-           image.bytesPerRow * image.height <= maximumBytes {
+           max(image.width, image.height) >= minimumSide, image.bytesPerRow * image.height <= maximumBytes {
             return GridPreviewSample(image: image, pts: pts, seconds: time)
         }
         guard !requiresExactTarget, index.isExact else { return nil }
@@ -57,6 +57,7 @@ public struct GridPreviewSource: Sendable {
         let last = index.frameNumber(before: cell.range.upperBound)
         guard first <= last, let hit = imagePool.seekPreview(url: url, rotationClockwise: rotationClockwise,
                                                             index: index, frames: first...last),
+              max(hit.image.width, hit.image.height) >= minimumSide,
               hit.image.bytesPerRow * hit.image.height <= maximumBytes else { return nil }
         let hitTime = index.seconds(forFrame: hit.frame)
         guard cell.range.contains(hitTime) else { return nil }
@@ -77,6 +78,7 @@ public final class GridPreviewDecoder {
     private let cancellation: GridPreviewCancellation
     private let foregroundInterruption = CancellationFlag()
     private var decoder: VideoDecoder?
+    private var lastPosterFrame: Int?
     private var throttle: PreviewReadThrottle
     private lazy var renderer = FrameImageRenderer()
 
@@ -91,7 +93,7 @@ public final class GridPreviewDecoder {
     private var obsolete: Bool { cancellation.isCancelled || source.foregroundIsBusy }
 
     public func samples(for cell: LivingGridLayout.Cell, width: Int, duration: Double,
-                        frequency: Double, maximumBytes: Int, requiresExactTarget: Bool = true,
+                        frequency: Double, maximumBytes: Int, requiresExactTarget: Bool = true, minimumPosterSide: Int = 1,
                         onPoster: (GridPreviewSample) -> Void = { _ in }) throws -> [GridPreviewSample] {
         guard !obsolete else { throw CancellationError() }
         let index = source.index
@@ -102,7 +104,8 @@ public final class GridPreviewDecoder {
         // The main-thread ready path cannot scale a Retina filmstrip/hover image.
         // Recheck on the utility worker, including pictures that arrived while queued.
         if duration == 0,
-           let hit = source.readyPoster(for: cell, maximumBytes: .max, requiresExactTarget: requiresExactTarget),
+           let hit = source.readyPoster(for: cell, maximumBytes: .max, requiresExactTarget: requiresExactTarget,
+                                        minimumSide: minimumPosterSide),
            let image = Self.fittedPoster(hit.image, width: width, maximumBytes: maximumBytes) {
             return [GridPreviewSample(image: image, pts: hit.pts, seconds: hit.seconds)]
         }
@@ -114,7 +117,6 @@ public final class GridPreviewDecoder {
             source.imagePool?.set(image, pts: ready.pts, widthPixels: width, use: .review)
             return [GridPreviewSample(image: image, pts: ready.pts, seconds: index.seconds(forPTS: ready.pts))]
         }
-        let decoder = try admittedDecoder()
         let start = max(cell.range.lowerBound, min(cell.target, cell.range.upperBound - duration))
         let end = duration > 0 ? min(cell.range.upperBound, start + duration) : cell.range.upperBound
         let target = index.frameNumber(forSeconds: start)
@@ -122,8 +124,17 @@ public final class GridPreviewDecoder {
         if index.isExact, index.seconds(forFrame: sampleNumber) < start, sampleNumber + 1 < index.frameCount {
             sampleNumber += 1
         }
+        // Adjacent stills often share a long GOP. Continue only from a verified
+        // earlier output. VideoDecoder retries an overshoot with an ordinary seek.
+        var continuingTo: Int?
+        if duration == 0, index.isExact, let previous = lastPosterFrame,
+           previous < sampleNumber, previous >= index.keyframe(atOrBefore: sampleNumber) {
+            continuingTo = sampleNumber
+        }
+        lastPosterFrame = nil
+        let decoder = try continuingTo == nil ? admittedDecoder() : openDecoder()
         if index.isExact {
-            try decoder.seek(toFrame: sampleNumber)
+            if continuingTo == nil { try decoder.seek(toFrame: sampleNumber) }
             decoder.skipNonReference(before: sampleNumber)
         } else {
             let estimatedPTS = index.zeroPTS + Int64((start / index.timeBase).rounded(.down))
@@ -137,7 +148,10 @@ public final class GridPreviewDecoder {
         let maximumSamples = duration > 0 ? Int(min(31, (duration * frequency).rounded(.up))) + 1 : 1
         while results.count < maximumSamples {
             let accepted = try autoreleasepool { () -> Bool in
-                guard let frame = try decoder.nextFrame(keepingPrerollFrom: nil, isObsolete: { self.obsolete }, onPreroll: { _ in }) else {
+                let continuation = continuingTo
+                continuingTo = nil
+                guard let frame = try decoder.nextFrame(keepingPrerollFrom: nil, continuingTo: continuation,
+                    isObsolete: { self.obsolete }, onPreroll: { _ in }) else {
                     return false
                 }
                 guard !obsolete else { throw CancellationError() }
@@ -152,6 +166,8 @@ public final class GridPreviewDecoder {
                     source.imagePool?.set(image, pts: frame.pts, widthPixels: width, use: .review)
                     if duration > 0 { onPoster(sample) }
                 }
+                if duration == 0, index.isExact, frame.number == sampleNumber,
+                   frame.pts == index.pts(forFrame: sampleNumber) { lastPosterFrame = sampleNumber }
                 results.append(sample)
                 next = time + 1 / max(1, frequency) - max(index.timeBase / 2, time.ulp)
                 return true

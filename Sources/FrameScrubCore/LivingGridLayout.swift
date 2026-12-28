@@ -56,6 +56,15 @@ public struct LivingGridLayout: Sendable {
         focus = min(max(seconds, 0), duration.nextDown)
     }
 
+    /// A ruler jump keeps the current time scale, including at the file edges.
+    public mutating func center(on seconds: Double) {
+        guard !isProgram, seconds.isFinite else { return }
+        select(seconds)
+        let width = range.upperBound - range.lowerBound
+        let start = min(max(0, focus - width / 2), duration - width)
+        range = start..<min(duration, start + width)
+    }
+
     public func selected(in cells: [Cell]) -> Int? {
         cells.firstIndex { $0.range.contains(focus) } ?? cells.indices.min {
             abs(cells[$0].target - focus) < abs(cells[$1].target - focus)
@@ -112,9 +121,16 @@ public struct LivingGridLayout: Sendable {
     public mutating func zoom(to cell: Cell) -> Bool {
         guard !isProgram, cell.canZoom, cell.range != range,
               cell.range.lowerBound >= range.lowerBound, cell.range.upperBound <= range.upperBound else { return false }
+        // Keep the pointed time at the same fraction of the viewport. A step is
+        // independent of density (formerly one step could jump straight to 60×).
+        let anchor = cell.range.contains(focus) ? focus : cell.target
+        let start = anchor - (anchor - range.lowerBound) / 1.5
+        let end = anchor + (range.upperBound - anchor) / 1.5
+        guard start < end, end - start < range.upperBound - range.lowerBound,
+              start <= anchor, anchor < end else { return false }
         levels.append((range, focus))
-        range = cell.range
-        if !range.contains(focus) { focus = cell.target }
+        range = start..<end
+        focus = anchor
         return true
     }
 

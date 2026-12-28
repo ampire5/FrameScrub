@@ -649,7 +649,7 @@ public struct Config: Equatable, Sendable {
         case "playlist-font-size": guard let v = int(9...32) else { return false }; playlistFontSize = v
         case "playlist-view": guard let v = PlaylistView(rawValue: value.lowercased()) else { return false }; playlistView = v
         case "playlist-strip-return": guard let v = double(0...30) else { return false }; playlistStripReturn = v
-        case "home-card-size": guard let v = double(60...480) else { return false }; homeCardSize = v
+        case "home-card-size": guard let v = double(60...960) else { return false }; homeCardSize = v
         case "recent-count": guard let v = int(1...200) else { return false }; recentCount = v
         case "home-sidebar": guard let v = bool() else { return false }; homeSidebar = v
         case "session-restore": guard let v = SessionRestore(rawValue: value.lowercased()) else { return false }; sessionRestore = v

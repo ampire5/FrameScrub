@@ -40,9 +40,9 @@ extension PlayerWindowController {
             window.makeKeyAndOrderFront(nil)
             controller.open(url)
             let loaded = await HighlightsBench.wait(12) {
-                controller.highlightsUnavailable == nil && window.occlusionState.contains(.visible)
+                controller.highlightsUnavailable == nil && (scenario == "01-grid-offscreen" || window.occlusionState.contains(.visible))
             }
-            HighlightsBench.require(loaded, "exact file and visible window")
+            HighlightsBench.require(loaded, "window visible=\(window.occlusionState.contains(.visible)) source=\(controller.highlightsUnavailable ?? "ready")")
             window.setContentSize(NSSize(width: 960, height: 640))
             if let screen = window.screen {
                 let area = screen.visibleFrame
@@ -58,6 +58,8 @@ extension PlayerWindowController {
             case "07-mosaic": await controller.measureCameraMosaic(window: window)
             case "08-activity-cache": await controller.measureActivityReuse()
             case "01-grid-3": await controller.measureLivingGrid(window: window)
+            case "01-grid-offscreen": await controller.measureIsolatedGrid()
+            case "01-grid-density": await controller.measureGridDensity(window: window)
             case "01-grid-modes": await controller.measureGridMotionModes()
             case "02-pulse-3", "03-map-3", "04-flow-3":
                 await controller.measureHighlightsProgram(scenario, window: window)
@@ -81,9 +83,17 @@ extension PlayerWindowController {
     }
 
     private func measureLivingGrid(window: NSWindow) async {
+        @MainActor func press(_ key: String, _ code: UInt16, flags: NSEvent.ModifierFlags = [], repeated: Bool = false) {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: HighlightsBench.now, windowNumber: window.windowNumber, context: nil, characters: key,
+                charactersIgnoringModifiers: key, isARepeat: repeated, keyCode: code) else { exit(EXIT_FAILURE) }
+            // Direct NSWindow delivery bypasses the app's local key monitor.
+            if !handleWindowKey(event) { window.sendEvent(event) }
+        }
+        focusVideo()
         let start = HighlightsBench.now
         let cpu = StartupTrace.threadCPU()
-        openLivingGrid()
+        press("k", 40, flags: .command)
         window.contentView?.layoutSubtreeIfNeeded()
         let firstCPU = StartupTrace.threadCPU() - cpu
         guard let grid = livingGrid, let entry = highlights, let index = core.index else {
@@ -105,9 +115,56 @@ extension PlayerWindowController {
         print(String(format: "grid first_cpu_ms=%.3f poster_ms=%.1f motion_ms=%.1f fill_ms=%.1f tile_bytes=%d",
                      firstCPU, firstMS, movingMS, fillMS, grid.retainedImageBytes))
         await HighlightsBench.screenshot("living-contact-sheet", window: window)
-        for _ in 0..<3 { grid.zoomSelected() }
-        grid.movePage(1)
-        leaveHighlights()
+        let side = grid.selectedSample.map { max($0.image.width, $0.image.height) } ?? 0
+        print("grid moving_side=\(side)")
+        if let click = NSEvent.mouseEvent(with: .rightMouseDown, location: grid.convert(NSPoint(x: 80, y: 100), to: nil),
+            modifierFlags: [], timestamp: HighlightsBench.now, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 0) {
+            window.sendEvent(click)
+        }
+        press(" ", 49, repeated: true)
+        HighlightsBench.require(grid.motion == .posters && grid.simultaneousMovingTiles == 0, "right-click did not stop motion")
+        press("d", 2)
+        let dense = await HighlightsBench.wait { grid.visibleTileCount > 12 && grid.readyTileCount == grid.visibleTileCount }
+        HighlightsBench.require(dense, "dense stills did not fill")
+        press("d", 2)
+        press(" ", 49)
+        HighlightsBench.require(grid.motion == .hover && grid.movingSlots.isEmpty, "hover moved without a pointer")
+        grid.updatePointer(NSPoint(x: 80, y: 100))
+        let hovered = await HighlightsBench.wait { grid.movingSlots == [0] }
+        HighlightsBench.require(hovered, "first tile did not animate on hover")
+        grid.updatePointer(NSPoint(x: 320, y: 100))
+        HighlightsBench.require(grid.movingSlots.isEmpty, "old hover did not stop")
+        let changed = await HighlightsBench.wait { grid.movingSlots == [1] }
+        HighlightsBench.require(changed, "hover did not follow pointer")
+        grid.updatePointer(nil)
+        HighlightsBench.require(grid.movingSlots.isEmpty, "motion continued after exit")
+        press(" ", 49)
+        HighlightsBench.require(grid.motion == .all, "Space did not restore all previews")
+        let initialRange = grid.visibleSourceRange
+        for _ in 0..<2 { pointingCommand("seekForward") }
+        HighlightsBench.require(grid.visibleSourceRange == initialRange, "roller zoomed too early")
+        pointingCommand("seekForward")
+        HighlightsBench.require(grid.visibleSourceRange != initialRange, "trackball roller did not zoom")
+        let full = await HighlightsBench.wait { grid.simultaneousMovingTiles == 12 }
+        HighlightsBench.require(full, "all previews did not animate after zoom (\(grid.benchState))")
+        pointingCommand("frameNext")
+        HighlightsBench.require(grid.simultaneousMovingTiles == 8, "scroll lost overlapping previews")
+        print("grid carried=\(grid.simultaneousMovingTiles)")
+        grid.updatePointer(NSPoint(x: 80, y: 100))
+        press("2", 19)
+        pointingCommand("framePrevious")
+        let followed = await HighlightsBench.wait { grid.movingSlots == [0] }
+        HighlightsBench.require(followed && grid.motion == .hover, "stationary pointer lost its preview after scroll")
+        for _ in 0..<3 { pointingCommand("seekBackward") }
+        HighlightsBench.require(grid.visibleSourceRange == initialRange, "trackball roller did not restore range")
+        press("1", 18)
+        HighlightsBench.require(grid.motion == .posters && grid.movingSlots.isEmpty, "stills shortcut")
+        press("3", 20)
+        HighlightsBench.require(grid.motion == .all, "all shortcut")
+        for _ in 0..<2 { grid.zoomSelected() }
+        press("k", 40, flags: .command)
+        HighlightsBench.require(grid.isHidden, "Command-K did not close the sheet")
         let restored = await HighlightsBench.wait { highlightsLanding == nil && lastFrame?.pts == entry.picture.pts }
         HighlightsBench.require(restored && core.isPaused, "escape did not restore the original PTS and pause")
         for round in 1...4 {
@@ -167,11 +224,129 @@ extension PlayerWindowController {
         print("grid occluded_updates=0")
     }
 
-    private func measureGridMotionModes() async {
-        prepareLivingGrid()?.setMotion(.posters)
-        openLivingGrid()
-        guard let grid = livingGrid else { return }
-        for mode: GridPreviewScheduler.Motion in [.posters, .focus, .group, .all] {
+    // Explicit test driver for machines without a visible WindowServer surface.
+    // The isolated grid gets visibility transitions from the test, never the player.
+    private func measureIsolatedGrid() async {
+        guard let source = makeHighlightsPreviewSource() else { exit(EXIT_FAILURE) }
+        let size = NSRect(x: 0, y: 0, width: 1600, height: 1000)
+        let host = NSWindow(contentRect: size, styleMask: [.borderless], backing: .buffered, defer: false)
+        let grid = LivingGridView(frame: size)
+        host.contentView = grid
+        grid.acceptsPointerPreview = false
+        grid.setMotion(.posters)
+        grid.open(source: source, duration: core.durationSeconds, at: 0)
+        await measureGridDensity(window: host, isolated: grid)
+        for width in [340, 420, 560, 960] {
+            host.setContentSize(NSSize(width: width, height: 640))
+            for inset in [0.0, 48.0, 0.0] {
+                grid.topClearance = inset
+                grid.layoutSubtreeIfNeeded()
+                HighlightsBench.require(grid.toolbarVisible, "toolbar width=\(width) inset=\(inset)")
+            }
+        }
+        let initial = grid.visibleSourceRange
+        for _ in 0..<2 { grid.handlePointing(.seekForward) }
+        HighlightsBench.require(initial == grid.visibleSourceRange, "roller sensitivity")
+        grid.handlePointing(.seekForward)
+        HighlightsBench.require(initial != grid.visibleSourceRange, "roller zoom")
+        let zoomed = grid.visibleSourceRange
+        let zoomReady = await HighlightsBench.wait { grid.readyTileCount == grid.visibleTileCount }
+        HighlightsBench.require(zoomReady, "zoomed page failed to load")
+        let panCPU = StartupTrace.threadCPU()
+        grid.handlePointing(.frameNext)
+        let cost = StartupTrace.threadCPU() - panCPU
+        HighlightsBench.require(grid.visibleSourceRange != zoomed, "ring pan")
+        if grid.allowsSmoothScroll {
+            let start = grid.scrollOffset
+            try? await Task.sleep(for: .milliseconds(48))
+            let middle = grid.scrollOffset
+            HighlightsBench.require(middle > 0 && middle < start && grid.toolbarVisible, "row did not slide")
+            await HighlightsBench.screenshot("grid-slide", window: host)
+            let stopped = await HighlightsBench.wait { !grid.scrolling }
+            HighlightsBench.require(stopped && grid.scrollOffset == 0, "row did not settle")
+            let page = grid.visibleSourceRange
+            grid.dragScroll(by: 12)
+            let partial = grid.scrollOffset
+            grid.dragScroll(by: 8)
+            HighlightsBench.require(grid.scrollOffset == partial + 8, "trackpad lost points")
+            grid.snapScroll()
+            let snapped = await HighlightsBench.wait { !grid.scrolling }
+            HighlightsBench.require(snapped && page == grid.visibleSourceRange, "short gesture changed page")
+            grid.movePage(-1)
+            grid.movePage(1)
+            let reversed = await HighlightsBench.wait { !grid.scrolling }
+            HighlightsBench.require(reversed && page == grid.visibleSourceRange, "ring reversal")
+            print(String(format: "scroll main_cpu_ms=%.3f start=%.1f middle=%.1f", cost, start, middle))
+        }
+        let full = await HighlightsBench.wait { grid.readyTileCount == grid.visibleTileCount }
+        HighlightsBench.require(full, "zoomed grid did not fill")
+        await HighlightsBench.screenshot("grid-position", window: host)
+        grid.setMotion(.hover)
+        grid.updatePointer(NSPoint(x: 80, y: 120))
+        grid.handlePointing(.framePrevious)
+        let followed = await HighlightsBench.wait { !grid.scrolling && grid.movingSlots == [0] }
+        HighlightsBench.require(followed, "hover did not follow a stationary pointer")
+        grid.updatePointer(nil)
+        grid.setMotion(.posters)
+        for _ in 0..<3 { grid.handlePointing(.seekBackward) }
+        HighlightsBench.require(initial == grid.visibleSourceRange, "roller reversal")
+        await measureGridMotionModes(isolated: grid)
+        grid.setMotion(.all)
+        let playing = await HighlightsBench.wait { grid.simultaneousMovingTiles > 0 }
+        HighlightsBench.require(playing, "play before hide")
+        grid.setWorkAllowed(false)
+        HighlightsBench.require(grid.simultaneousMovingTiles == 0, "hidden grid still moving")
+        grid.setWorkAllowed(true)
+        let resumed = await HighlightsBench.wait { grid.simultaneousMovingTiles > 0 }
+        HighlightsBench.require(resumed, "grid did not resume")
+        grid.close()
+        HighlightsBench.require(grid.retainedImageBytes == 0, "cache retained after close")
+        print("grid toolbar, roller, looping, visibility and release passed")
+    }
+
+    private func measureGridDensity(window: NSWindow, isolated: LivingGridView? = nil) async {
+        if isolated == nil {
+            window.setContentSize(NSSize(width: 1600, height: 1000))
+            prepareLivingGrid()?.setMotion(.posters)
+            openLivingGrid()
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        guard let grid = isolated ?? livingGrid else { exit(EXIT_FAILURE) }
+        let ready = await HighlightsBench.wait(15) { grid.readyTileCount == 12 }
+        HighlightsBench.require(ready, "initial posters")
+        for visit in 1...6 {
+            let start = HighlightsBench.now
+            let cpu = StartupTrace.threadCPU()
+            let bytes = core.readCache?.stats.bytesFromFile ?? 0
+            guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: start, windowNumber: window.windowNumber, context: nil, characters: "d",
+                charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2) else { exit(EXIT_FAILURE) }
+            if visit <= 2 { _ = grid.handleKey(key) }
+            else if let isolated { isolated.handlePointing(.speedHoldDown) }
+            else { pointingCommand("speedHoldDown"); pointingCommand("speedHoldUp") }
+            window.contentView?.layoutSubtreeIfNeeded()
+            HighlightsBench.require(grid.dense == (visit % 2 == 1), "density toggle")
+            let cost = StartupTrace.threadCPU() - cpu
+            let immediate = grid.readyTileCount
+            if visit > 2 { HighlightsBench.require(immediate == grid.visibleTileCount, "rebuilt cached page") }
+            let filled = await HighlightsBench.wait(30) { grid.readyTileCount == grid.visibleTileCount }
+            HighlightsBench.require(filled, grid.benchState)
+            print(String(format: "density visit=%d immediate=%d/%d cpu_ms=%.2f filled_ms=%.2f read=%lld images=%d",
+                visit, immediate, grid.visibleTileCount, cost, (HighlightsBench.now - start) * 1000,
+                Int64(core.readCache?.stats.bytesFromFile ?? 0) - Int64(bytes), grid.retainedImageBytes))
+            if visit == 3, isolated != nil { await HighlightsBench.screenshot("grid-dense", window: window) }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    private func measureGridMotionModes(isolated: LivingGridView? = nil) async {
+        if isolated == nil {
+            prepareLivingGrid()?.setMotion(.posters)
+            openLivingGrid()
+        }
+        guard let grid = isolated ?? livingGrid else { exit(EXIT_FAILURE) }
+        grid.updatePointer(NSPoint(x: 80, y: 100))
+        for mode: GridPreviewScheduler.Motion in [.posters, .hover, .all] {
             let beforeBytes = core.readCache?.stats.bytesFromFile ?? 0
             let beforeUpdates = grid.pictureUpdates
             let beforeCPU = StartupTrace.threadCPU()
@@ -180,13 +355,29 @@ extension PlayerWindowController {
             grid.setMotion(mode)
             let ready = await HighlightsBench.wait { grid.readyTileCount >= 12 }
             HighlightsBench.require(ready, "missing posters for \(mode.title) (\(grid.benchState))")
-            let wanted = mode == .posters ? 0 : mode == .focus ? 1 : mode == .group ? 3 : 12
+            let wanted = mode == .posters ? 0 : mode == .hover ? 1 : 12
             let began = await HighlightsBench.wait { grid.simultaneousMovingTiles >= wanted }
             HighlightsBench.require(began, "motion mode did not reach \(wanted) tiles (\(grid.benchState))")
             let bytes = grid.retainedImageBytes
             let after = HighlightsBench.now
-            let ended = await HighlightsBench.wait { grid.simultaneousMovingTiles == 0 }
-            HighlightsBench.require(ended, "preview wave left its timer active")
+            if let host = isolated?.window, mode == .all { await HighlightsBench.screenshot("grid-all", window: host) }
+            if wanted > 0 {
+                try? await Task.sleep(for: .milliseconds(4250))
+                let transitions = grid.motionTransitions
+                try? await Task.sleep(for: .milliseconds(400))
+                HighlightsBench.require(grid.simultaneousMovingTiles == wanted && grid.motionTransitions > transitions,
+                                        "preview stopped after four seconds")
+                if mode == .hover { grid.updatePointer(nil) }
+                else {
+                    grid.handlePointing(.speedHoldDown)
+                    HighlightsBench.require(grid.dense && grid.movingSlots.isEmpty, "dense view still animated")
+                    print("grid borrowed=\(grid.readyTileCount)/\(grid.visibleTileCount)")
+                    grid.handlePointing(.speedHoldDown)
+                    HighlightsBench.require(!grid.dense && grid.movingSlots.count == wanted, "loop cache not restored")
+                    grid.setMotion(.posters)
+                }
+            }
+            HighlightsBench.require(grid.simultaneousMovingTiles == 0, "preview did not stop")
             let updates = grid.pictureUpdates
             try? await Task.sleep(for: .milliseconds(150))
             HighlightsBench.require(updates == grid.pictureUpdates, "grid produced updates at rest")

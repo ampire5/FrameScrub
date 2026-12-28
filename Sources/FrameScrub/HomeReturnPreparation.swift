@@ -55,6 +55,7 @@ import HomeScreenKit
                 pause()
                 return
             }
+            browser.useGridToolbar()
             self.browser = browser
             step = .window
         case .items:
@@ -89,6 +90,7 @@ import HomeScreenKit
             if home == nil { home = HomeView(source: source) }
             step = .tabs
         case .tabs:
+            home?.usesPreviewTabs = true
             home?.fileTabsEnabled = true
             finish()
         case .done:

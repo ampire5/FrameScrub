@@ -24,7 +24,8 @@ final class OverlayView: NSView {
         label.translatesAutoresizingMaskIntoConstraints = false
         for orientation in [NSLayoutConstraint.Orientation.horizontal, .vertical] {   // the text, not the glass, sizes the overlay
             label.setContentHuggingPriority(.init(999), for: orientation)
-            label.setContentCompressionResistancePriority(.init(999), for: orientation)
+            // Wrap a long filename inside the player instead of expanding its window.
+            label.setContentCompressionResistancePriority(orientation == .horizontal ? .defaultLow : .init(999), for: orientation)
         }
         addSubview(label)
         NSLayoutConstraint.activate([
@@ -68,5 +69,6 @@ final class OverlayView: NSView {
     func hide() {
         hideWork?.cancel()
         alphaValue = 0
+        label.stringValue = ""
     }
 }

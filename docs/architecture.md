@@ -584,7 +584,56 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   the last successful walk provisionally and replaces it once a fresh walk succeeds.
   Folder renames update favorite descendants. Mount changes and Refresh recheck availability with a bounded utility worker pool
   and repaint the sidebar without changing the browser's location.
-  HomeScreenKit owns the opt-in File View tab histories. `PlayerWindowController` records the opening tab ID
+  HomeScreenKit's FilePreviewTabs supplies MissionTabStrip and the File View histories. HomeReturnPreparation
+  and makeHome both enable preview tabs. A selected or already delivered poster supplies the tab art.
+  The browser opts into GridMetal through usesMetalPosters. PosterPlane batches visible video pictures into
+  one document-space surface. AppKit keeps captions, input, focus, selection and the fallback pictures.
+  The kit cancels stale work on hide. The controller merges saved pins without opening their folders. Explicit
+  session restore cancels this merge. Decoding version 1 sessions without pins yields an empty pin set.
+  HomeBrowserView reports the visible photo cards, pointer and preview gestures to the host.
+  HomeStoryboards keeps AppKit layers over the poster plane and one cancellable utility job.
+  Both HomeReturnPreparation and the ordinary window opt into HomeBrowserView.useGridToolbar
+  before attaching the toolbar. HomeGridTools places navigation and grid actions under
+  the tabs, with the same group sizes and wrapping as Loupe. Breadcrumbs, search and
+  application actions stay in the window toolbar. Empty Recent hides the grid row.
+  FrameScrubHomeSource registers HomeStartPage, Recent and Favorites as tab destinations.
+  New Tab and Command-T open the start page. Files goes to Places and Open Folder
+  uses the system folder chooser. HomeStartPage retains up to three recent buttons
+  and reads positions and existing thumbnails sequentially on a utility task.
+  Hiding the page or presenting a new list cancels that task. Opening a card
+  follows the same player callback as Recent. HomeUpdatesBench exercises the
+  buttons, Back and switching to an existing folder tab.
+  HomeToolbarController exposes the optional Video Cards group. MediaPresentation.toolbarSymbol
+  supplies the same icons to FrameScrub and Loupe. HomeStoryboards owns selection,
+  temporary Option override and persisted preferences for both the toolbar and View menu.
+  Its Card Details menu uses the browser’s name callback and stores metadata visibility and
+  duration independently. VideoCaption supplies the grid and the card with matching row metrics.
+  HomeScreenModel.VideoCardScale uses picture points to coordinate GridLayout caption rows,
+  PhotoCard labels and pointer tracking. HomeStoryboards filters out small pictures before
+  scheduling mosaics and drops active skims when resizing crosses the tracking threshold.
+  HomeFileTabs captures size, density, mode and sort together with selection and anchor.
+  HomeBrowserView applies GridFocus during resize and adjusts visible Cinema rows by file aspect.
+  CardStoryboard packs nine independently addressable samples into one JPEG per size. It
+  derives smaller sizes from larger cached atlases. HomeStoryboards retains compatible rasters
+  within 64 MiB, reserving space for remaining visible cards before increasing resolution.
+  CoverLayer and MomentsLayer crop by slot. SceneSignature ranks detail and exposure and
+  separates visually different samples on the utility worker. The optional smart poster
+  can be overridden by a sample number saved per path. An explicit similarity request scans
+  cached posters in the current listing with one utility task and keeps the ten closest matches.
+  Navigation, pause and stop cancel outstanding menu work. ThumbnailStore uses the shared
+  MediaCatalog with versioned layout
+  dimensions, encoding and file identity. Cache hits predecode on the utility worker. The visible set
+  replaces pending demand. Hiding Home, occlusion and Pause Thumbnails cancel outstanding work.
+  PhotoCard detaches the layer on reuse. WindowKeyRouter forwards Option and Space release to
+  PlayerWindowController. A short press opens the sheet on release. A hold shows the selected
+  image above Home until release without opening the player. Home-origin sheets use the parked browser order for adjacent videos.
+  HomeScreenKit handles duplicate folder names in MissionTabStrip and displays codec and
+  overall bitrate from existing FileFacts. The regular double-click follows the same playback
+  path as Return. The card menu, Option-click, middle-click, trackpad preview gestures and
+  the living-grid command use the same paused open. The open completion arms a one-shot
+  request consumed by the first exact index plus picture. Supersession and Home cancel it. Escape from
+  this sheet returns to its opening source. Player-initiated sheets retain their existing transport behavior.
+  `PlayerWindowController` records the opening tab ID
   for playback return and saves a versioned tab snapshot in the user-state termination flush. At launch or on
   File › Last Session, the previous run's snapshot supplies the tabs to restore. Explicit file opens use the same
   player and take precedence over session restore.
@@ -764,8 +813,25 @@ A switch between review and timeline can reuse the entire pool without a flush.
 See [resource measurements](bench/2026-12-13-resource-management.md).
 `GridPreviewDecoder` checks source and rotation, fits
 oversize posters on the worker, and collects each moving tile in one sequential decode.
-The first ready sequence starts one finite timer. Subsequent tiles join its elapsed time and
-cannot restart a completed wave. Changing the view, visibility or file invalidates pending deliveries.
+LivingGridView owns the window's motion preference independently of visibility. All schedules the
+regular grid. Stills keeps loading missing posters. Hover stops the old tile on pointer exit and
+resolves the pointer again after scrolling. Keyboard selection never takes ownership of hover.
+The view requests tile sizes in backing pixels and accepts smaller cached images
+as placeholders while the worker refines them. The visible page owns decoded CGImage sequences in
+memory. A row pan remaps matching time ranges, checks every retained PTS and continues the same
+playback phase. LivingGridView clips moving rows in GridViewport. Only a row or page
+change starts preview work. Intermediate offsets move the clip and ruler together and keep
+at most one viewport of departing stills. A short precise gesture can return to its saved
+layout. The settle timer stops on arrival, projection changes, suspension or close. Zoom uses 1.5× viewport steps anchored at the selected time. GridPositionView
+draws the full-file ruler and commits a jump on release. The header follows the window's existing
+titlebar clearance. Dense stills load in time order after the selected cell. GridPreviewDecoder can
+continue to a later target within the same GOP after verifying the previous frame and timestamp.
+The view keeps one alternate layout for the current viewport, including moving sequences when
+switching from All to dense stills. Changing viewport, closing, losing visibility or receiving memory
+pressure discards this alternate. The first ready sequence starts a shared timer. It loops in memory
+while All is visible or the pointer is over a Hover tile. Hiding, closing, leaving Hover or switching
+to stills stops the timer. Stale deliveries are rejected by generation.
+See [contact sheet measurements](bench/2026-12-28-contact-sheet.md).
 
 `SceneAtlas` plans up to sixty exact-index samples. `SceneAtlasView` requests twelve at a time through
 `GridPreviewScheduler`. Its worker compares scene signatures against stable representatives and
@@ -896,7 +962,10 @@ The window asks AppKit to hide until motion. Wheel scrubbing and Mouse Scrub own
 
 The process-local controller endpoint named `local.framescrub.pointing.v1.<pid>` uses ControlSurfacePort
 to accept one-way discrete PointingCommand values from the login session. The active player rejects
-commands in text fields, sheets and modal windows. The motion toggle uses MotionScrubAxes for right-forward
+commands in text fields, sheets and modal windows. The visible contact sheet releases ball capture.
+PlayerWindowController routes discrete seek, frame, pause and speed-hold commands to LivingGridView,
+which also counts marked native ring reports. Only volume changes pass to playback while browsing.
+The motion toggle uses MotionScrubAxes for right-forward
 horizontal movement scaled by video FPS relative to 30 fps. Vertical input is unused. Modifier down/up
 suspends motion during desktop gestures. Each roller command seeks one second or steps speed on a 0.05 grid. Escape, focus loss or switching
 off resets this mode. The toggle carries a product name for matching a single Game Controller source. Ambiguous or absent
@@ -959,6 +1028,9 @@ The FrameScrub executable links `EverythingSearchUI` in standard and release bui
 source uses HomeScreenKit's page source. The sidebar lists it when Network Everything has saved connection
 settings.
 The app opens resolved file URLs through its normal window controller. Folder results go to File View.
+Separately, the Home sidebar uses the kit's HomeEverything product for Shift-/ folder searches.
+The kit owns cancellation, server-side sorting, indexed byte counts and mapping one page against the
+local mount table. The controller routes search keys before grid commands. Plain / remains local.
 The page owns its search session and suspends requests off-screen. The shared package saves the latest search
 and library in the host app’s preferences.
 

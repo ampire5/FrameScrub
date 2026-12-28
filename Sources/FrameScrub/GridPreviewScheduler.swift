@@ -4,14 +4,29 @@ import FrameScrubCore
 /// One utility decoder for the visible page. Rapid changes replace the only waiting batch.
 final class GridPreviewScheduler: @unchecked Sendable {
     enum Motion: Equatable {
-        case posters, focus, group, all
+        case posters, hover, all
+
+        var next: Self {
+            switch self {
+            case .all: .posters
+            case .posters: .hover
+            case .hover: .all
+            }
+        }
 
         var title: String {
             switch self {
-            case .posters: "Posters Only"
-            case .focus: "One Moving Preview"
-            case .group: "Moving Previews"
-            case .all: "All Moving Previews"
+            case .posters: "Stills"
+            case .hover: "Hover"
+            case .all: "All"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .posters: "photo"
+            case .hover: "cursorarrow"
+            case .all: "play.fill"
             }
         }
     }
@@ -23,6 +38,8 @@ final class GridPreviewScheduler: @unchecked Sendable {
         let detail: Bool
         let hasPoster: Bool
         var requiresExactTarget = false
+        // Only the contact sheet requests display-sized previews.
+        var pixelSide: Int? = nil
     }
 
     enum Update: Sendable {
@@ -30,12 +47,7 @@ final class GridPreviewScheduler: @unchecked Sendable {
         case finished(deferred: Bool, failed: Bool, diagnostic: String?)
     }
 
-    // Provisional limits for the real-window grid bench. Each normal tile can retain 12 pictures
-    // of at most 176 pixels on a side; the default schedules only the focus and its two neighbors.
     static let posterBytes = 160 << 10
-    static let sequenceBytes = 2 << 20
-    static let detailBytes = 3 << 20
-    static let maximumMotion = 3
     static let loopSeconds = 2.0
 
     private struct Batch: Sendable {
@@ -112,12 +124,15 @@ final class GridPreviewScheduler: @unchecked Sendable {
             guard !batch.ticket.cancellation.isCancelled else { return }
             guard !job.hasPoster || job.animated else { continue }
             do {
+                let side = job.pixelSide ?? 160
+                let frequency = job.detail ? 12.0 : 8.0
+                let count = job.animated ? Int(Self.loopSeconds * frequency) + 1 : 1
+                let budget = job.pixelSide == nil ? Self.posterBytes : side * side * 4 * count
                 let images = try autoreleasepool {
-                    try decoder.samples(for: job.cell, width: job.detail ? 208 : job.animated ? 176 : 160,
+                    try decoder.samples(for: job.cell, width: side,
                                         duration: job.animated ? Self.loopSeconds : 0,
-                                        frequency: job.detail ? 12 : 6,
-                                        maximumBytes: job.detail ? Self.detailBytes : job.animated ? Self.sequenceBytes : Self.posterBytes,
-                                        requiresExactTarget: job.requiresExactTarget,
+                                        frequency: frequency, maximumBytes: budget,
+                                        requiresExactTarget: job.requiresExactTarget, minimumPosterSide: job.pixelSide ?? 1,
                                         onPoster: { sample in
                                             if batch.onPoster == nil, !job.hasPoster { send(.pictures(slot: job.slot, [sample], isDetail: job.detail)) }
                                         })

@@ -59,9 +59,8 @@ import FrameScrubCore
         } else if let mosaic, !mosaic.isHidden {
             mosaic.setWorkAllowed(visible && !switchingCamera)
         } else if let grid, !grid.isHidden {
-            let allowed = visible && visit?.gridMotionPaused != true
-            grid.setWorkAllowed(allowed)
-            if allowed { grid.resumeWorkIfNeeded() }
+            grid.setWorkAllowed(visible)
+            if visible { grid.resumeWorkIfNeeded() }
         }
     }
 

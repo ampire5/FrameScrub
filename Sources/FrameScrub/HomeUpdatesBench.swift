@@ -30,11 +30,18 @@ import HomeScreenModel
         let store = ThumbnailStore(directory: temporary.appendingPathComponent("recent"))
         let unreadable = UnreadableFiles()
         let source = FrameScrubHomeSource(folderSorts: FolderSorts(url: nil), defaultSort: { .standard },
-                                         recentURLs: { [] }, resumeStore: ResumeStore(url: temporary.appendingPathComponent("resume.json")),
+                                         recentURLs: { videos }, resumeStore: ResumeStore(url: temporary.appendingPathComponent("resume.json")),
                                          thumbnails: store, thumbnailer: RecentThumbnailer(store: store),
                                          stashPage: { nil }, hasStash: { false }, unreadable: unreadable)
         let home = HomeView(source: source)
         source.view = home.browser
+        source.configureStartPage(in: home)
+        home.browser.useGridToolbar()
+        home.usesPreviewTabs = true
+        home.fileTabsEnabled = true
+        home.browser.setVideoDetailsMenu(NSMenu())
+        home.browser.configureVideoCards(MediaPresentation.allCases.map { ($0.symbol, $0.rawValue, $0.tip) },
+                                         selected: 0, choose: { _ in })
         home.browser.files = .videos
         home.browser.names = .below
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1000, height: 700),
@@ -55,6 +62,16 @@ import HomeScreenModel
                 if String(describing: type(of: view)) == "PhotoCard", !view.isHidden { return view }
                 return view.subviews.lazy.compactMap(firstCard).first
             }
+            window.layoutIfNeeded()
+            let controls = home.browser.subviews.filter { !$0.isHidden && $0.identifier?.rawValue.hasPrefix("home.") == true }
+            guard ["history", "aspect", "previews", "sort", "zoom"].allSatisfy({ name in
+                controls.contains { $0.identifier?.rawValue == "home." + name && !$0.visibleRect.isEmpty }
+            }), let scroll = home.browser.subviews.compactMap({ $0 as? NSScrollView }).first,
+                  controls.allSatisfy({ $0.frame.minY >= scroll.frame.maxY - 1 }),
+                  window.toolbar?.items.contains(where: { $0.view is NSPathControl }) == true else {
+                FileHandle.standardError.write(Data("home-updates: grid toolbar placement failed \(controls.map { ($0.identifier, $0.frame) })\n".utf8))
+                exit(1)
+            }
             var card: NSView?
             for _ in 0..<100 {
                 card = firstCard(home)
@@ -67,7 +84,7 @@ import HomeScreenModel
             }
             var hides = 0
             let observation = card.observe(\.isHidden, options: [.new]) { _, change in
-                if change.newValue == true { hides += 1 }
+                if change.newValue == true { MainActor.assumeIsolated { hides += 1 } }
             }
             try? await Task.sleep(for: .seconds(2))
             let facts = await Task.detached(priority: .utility) {
@@ -139,6 +156,61 @@ import HomeScreenModel
             home.browser.show(.folder(folder), selecting: videos[0].path)
             try? await Task.sleep(for: .seconds(1))
             let returnedCount = cardCount(home)
+            @MainActor func buttons(_ view: NSView) -> [NSButton] {
+                if let button = view as? NSButton { return [button] }
+                return view.subviews.flatMap { buttons($0) }
+            }
+            guard let original = home.selectedFileTabID,
+                  let add = buttons(home).first(where: { $0.toolTip == "New Tab" }) else { exit(1) }
+            let startCPU = StartupTrace.threadCPU()
+            add.performClick(nil)
+            window.layoutIfNeeded()
+            print(String(format: "home-updates: first start %.2f ms CPU", StartupTrace.threadCPU() - startCPU))
+            guard let newID = home.selectedFileTabID, original != newID,
+                  let start = home.browser.subviews.compactMap({ $0 as? HomeStartPage }).first,
+                  home.browser.location == HomeStartPage.location, !start.isHidden else { exit(1) }
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let tabs = home.browser.subviews.compactMap({ $0 as? MissionTabStrip }).first,
+                  abs(tabs.frame.minY - start.frame.maxY) < 1 else {
+                FileHandle.standardError.write(Data("home-updates: stale grid space above start page\n".utf8))
+                exit(1)
+            }
+            if let path = ProcessInfo.processInfo.environment["FRAME_START_SHOT"] {
+                let capture = Process()
+                capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                capture.arguments = ["-x", "-o", "-l", String(window.windowNumber), path]
+                try? capture.run()
+                while capture.isRunning { try? await Task.sleep(for: .milliseconds(20)) }
+            }
+            let actions = buttons(start)
+            guard let recent = actions.first(where: { $0.title == "Recent" }),
+                  let files = actions.first(where: { $0.title == "Files" }),
+                  let continueVideo = actions.first(where: { $0.toolTip == videos.first?.path }) else { exit(1) }
+            var played: URL?
+            source.onOpen = { url, _, _ in played = url }
+            continueVideo.performClick(nil)
+            guard played == videos.first else { exit(1) }
+            recent.performClick(nil)
+            guard home.browser.location == .source(HomeRecent.source), home.selectedFileTabID == newID else { exit(1) }
+            home.browser.goBack()
+            guard home.browser.location == HomeStartPage.location else { exit(1) }
+            files.performClick(nil)
+            guard home.browser.location == .places, home.selectFileTab(original), home.browser.location == .folder(folder),
+                  home.selectFileTab(newID), home.browser.location == .places else { exit(1) }
+            home.browser.goBack()
+            guard home.browser.location == HomeStartPage.location else { exit(1) }
+            for round in 1...3 {
+                let opening = StartupTrace.threadCPU()
+                recent.performClick(nil)
+                window.layoutIfNeeded()
+                let returning = StartupTrace.threadCPU()
+                home.browser.goBack()
+                window.layoutIfNeeded()
+                let end = StartupTrace.threadCPU()
+                guard home.browser.location == HomeStartPage.location, !start.isHidden else { exit(1) }
+                print(String(format: "home-updates: round %d recent %.2f start %.2f ms CPU", round, returning - opening, end - returning))
+            }
+            print("home-updates: new tab, continue, recent, files, back and tab restore PASS")
             source.stopImages()
             try? FileManager.default.removeItem(at: temporary)
             let complete = facts.count == videos.count && facts.values.allSatisfy { $0.duration != nil }

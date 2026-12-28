@@ -874,7 +874,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func refreshHome(_ sender: Any?) { controller?.refreshHome() }
     @objc func toggleHomeSidebar(_ sender: Any?) { controller?.toggleHomeSidebar() }
 
+    @objc private func setStoryboard(_ sender: NSMenuItem) {
+        controller?.storyboards.choose(HomeStoryboards.Mode.allCases[sender.tag])
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(setStoryboard(_:)) {
+            item.state = controller?.storyboards.mode == HomeStoryboards.Mode.allCases[item.tag] ? .on : .off
+            return controller?.showsHome == true
+        }
         if let box = item.representedObject as? CommandBox,
            controller?.isPluginCommandAvailable(box.command) == false {
             if box.command == .toggleSubjectFocus { item.state = .off }
@@ -1150,6 +1158,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let home = viewMenu.addItem(withTitle: "Home", action: #selector(showHome(_:)), keyEquivalent: "h")
         home.keyEquivalentModifierMask = [.command, .shift]
         home.target = self
+        let layouts = NSMenu(title: "Video Cards")
+        for (index, mode) in HomeStoryboards.Mode.allCases.enumerated() {
+            let item = layouts.addItem(withTitle: mode.rawValue, action: #selector(setStoryboard(_:)), keyEquivalent: "")
+            item.tag = index
+            item.target = self
+            item.image = NSImage(systemSymbolName: mode.symbol, accessibilityDescription: nil)
+        }
+        viewMenu.addItem(withTitle: layouts.title, action: nil, keyEquivalent: "").submenu = layouts
         viewMenu.addItem(withTitle: "Refresh", action: #selector(refreshHome(_:)), keyEquivalent: "r").target = self
         let sidebar = viewMenu.addItem(withTitle: "Toggle Home Sidebar", action: #selector(toggleHomeSidebar(_:)), keyEquivalent: "s")
         sidebar.keyEquivalentModifierMask = [.command, .control]

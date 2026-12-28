@@ -952,7 +952,7 @@ extension PlayerWindowController {
         guard home.selectedFileTabID == tab.id, home.browser.location == .folder(folder),
               home.browser.selection == url.path, window.frame == playerFrame,
               window.firstResponder === home.browser, window.toolbar === home.browser.nsToolbar else {
-            WindowLifecycleBench.fail("Home overlay lost the folder tab, selection, frame or keyboard focus")
+            WindowLifecycleBench.fail("Home overlay tab=\(home.selectedFileTabID == tab.id) location=\(home.browser.location == .folder(folder)) selection=\(home.browser.selection == url.path) frame=\(window.frame) expected=\(playerFrame) focus=\(window.firstResponder === home.browser) toolbar=\(window.toolbar === home.browser.nsToolbar)")
         }
         guard returnFromHome() else { WindowLifecycleBench.fail("could not return to the player") }
         window.layoutIfNeeded()
@@ -966,6 +966,248 @@ extension PlayerWindowController {
             WindowLifecycleBench.fail("closing the video lost its file tab, selection or outer frame")
         }
         print("home folder tabs, selection, toolbar, outer frame and first responder passed")
+        guard ProcessInfo.processInfo.environment["FRAMESCRUB_BENCH_HOME_GRID"] == "1" else { return }
+        window.setContentSize(NSSize(width: 1120, height: 720))
+        window.layoutIfNeeded()
+        let pinned = FileTabSession(tabs: [places, tab], selectedID: tab.id, pinnedIDs: [tab.id])
+        benchPresentHome(restoring: pinned)
+        guard await benchWait({
+            let visible = window.occlusionState.contains(.visible)
+            return home.browser.selectedCardPicture != nil && home.browser.selectedEntry?.url == url
+                && home.browser.isShowingMetalPosters == visible
+        }),
+              home.fileTabSession()?.pinsOnly?.selectedID == tab.id,
+              let entry = home.browser.selectedEntry, let source = homeSource,
+              source.menu(for: entry, in: home.browser.location).contains(where: { $0.id == "contact-sheet" }) else {
+            await HighlightsBench.screenshot("grid-failed", window: window)
+            WindowLifecycleBench.fail("grid image=\(home.browser.selectedCardPicture != nil) style=\(home.browser.shownStyle) occluded=\(!window.occlusionState.contains(.visible)) metal=\(home.browser.isShowingMetalPosters) pinned=\(home.fileTabSession()?.pinsOnly?.selectedID == tab.id) selected=\(home.browser.selectedEntry?.url == url) visible=\(home.browser.visibleIDs.count) focus=\(window.firstResponder === home.browser)")
+        }
+        print("home posters mode=\(home.browser.isShowingMetalPosters ? "Metal" : "occluded native fallback")")
+        await HighlightsBench.screenshot("home-grid", window: window)
+        let initialMode = storyboards.mode
+        let batch = home.browser.pilotEntries.filter { source.canShowContactSheet($0, in: home.browser.location) }
+        if !window.occlusionState.contains(.visible) { storyboards.update(batch) }
+        guard let modes = home.browser.subviews.first(where: { $0.identifier?.rawValue == "home.previews" }) as? NSGlassEffectView,
+              let buttons = modes.contentView?.subviews.compactMap({ $0 as? NSButton }),
+              buttons.count == HomeStoryboards.Mode.allCases.count, buttons[initialMode.index].isBordered else {
+            WindowLifecycleBench.fail("video card switch unavailable")
+        }
+        for width in [720, 512, 1120] {
+            window.setContentSize(NSSize(width: width, height: 720))
+            window.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(160))
+            let shown = !modes.isHiddenOrHasHiddenAncestor && modes.visibleRect.width >= modes.bounds.width - 1
+            print("home mode buttons width=\(width) visible=\(shown)")
+            guard shown, buttons.allSatisfy({ !$0.isHidden }) else {
+                WindowLifecycleBench.fail("unexpected video card switch at width \(width)")
+            }
+            if width < 1120 { await HighlightsBench.screenshot("home-width-\(width)", window: window) }
+        }
+        guard let menu = home.browser.subviews.first(where: { $0.identifier?.rawValue == "home.details" })?.menu else {
+            WindowLifecycleBench.fail("missing card details")
+        }
+        let defaults = UserDefaults.standard
+        let keys = ["homeGridNames", "homeVideoMetadata", "homeHideDuration"]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        func chooseDetail(_ title: String) {
+            menu.delegate?.menuNeedsUpdate?(menu)
+            menu.update()
+            guard let item = menu.item(withTitle: title), let action = item.action,
+                  NSApp.sendAction(action, to: item.target, from: item) else {
+                WindowLifecycleBench.fail("missing card detail option " + title)
+            }
+        }
+        chooseDetail("Hide Names")
+        chooseDetail("Hide Metadata")
+        if home.browser.showsVideoDuration { chooseDetail("Show Duration and Progress") }
+        guard home.browser.names == .off, !home.browser.showsCardData, !home.browser.showsVideoDuration else {
+            WindowLifecycleBench.fail("card visibility options")
+        }
+        window.layoutIfNeeded()
+        await HighlightsBench.screenshot("home-clean", window: window)
+        chooseDetail("Show Metadata on Hover")
+        guard home.browser.videoMetadataOnHover else { WindowLifecycleBench.fail("metadata hover option") }
+        chooseDetail("Show Duration and Progress")
+        chooseDetail("Always Show Metadata")
+        chooseDetail("Automatic")
+        print("home card details menu passed")
+        storyboards.choose(.posters, persist: false)
+        storyboards.stop()
+        storyboards.update(batch)
+        window.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(180))
+        await HighlightsBench.screenshot("home-auto", window: window)
+        chooseDetail("On Picture")
+        window.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(180))
+        await HighlightsBench.screenshot("home-overlay-Posters", window: window)
+        chooseDetail("Automatic")
+        let previous = UserDefaults.standard.object(forKey: "homeStoryboardMode")
+        defer { UserDefaults.standard.set(previous, forKey: "homeStoryboardMode") }
+        for mode in [HomeStoryboards.Mode.cover, .strips, .sheets, .scenes, .cover] {
+            let cpu = StartupTrace.threadCPU(), wall = PlaybackDiagnostics.now()
+            let button = buttons[mode.index]
+            guard let action = button.action, NSApp.sendAction(action, to: button.target, from: button), storyboards.mode == mode else {
+                WindowLifecycleBench.fail("video card switch did not choose \(mode)")
+            }
+            let cost = StartupTrace.threadCPU() - cpu
+            if !window.occlusionState.contains(.visible) { storyboards.update(batch) }
+            let immediate = storyboards.shownCount
+            print("home immediate \(mode) layers=\(immediate)")
+            guard await benchWait({ storyboards.shownCount == min(batch.count, 48) && !storyboards.hasPreviewWork }) else {
+                WindowLifecycleBench.fail("missing storyboard overlays in \(mode) count=\(storyboards.shownCount)")
+            }
+            print("home storyboard \(mode) command_cpu=\(cost) ready_ms=\((PlaybackDiagnostics.now() - wall) * 1000)")
+            try? await Task.sleep(for: .milliseconds(320))
+            await HighlightsBench.screenshot("home-\(mode.rawValue)", window: window)
+            chooseDetail("On Picture")
+            window.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(180))
+            await HighlightsBench.screenshot("home-overlay-\(mode.rawValue)", window: window)
+            chooseDetail("Automatic")
+            if mode == .strips {
+                let size = home.browser.cardSize
+                home.browser.cardSize = 150
+                window.setContentSize(NSSize(width: 1360, height: 720))
+                window.layoutIfNeeded()
+                if !window.occlusionState.contains(.visible) { storyboards.update(batch) }
+                try? await Task.sleep(for: .milliseconds(420))
+                await HighlightsBench.screenshot("home-columns", window: window)
+                window.setContentSize(NSSize(width: 1680, height: 720))
+                window.layoutIfNeeded()
+                if !window.occlusionState.contains(.visible) { storyboards.update(batch) }
+                try? await Task.sleep(for: .milliseconds(350))
+                await HighlightsBench.screenshot("home-three", window: window)
+                window.setContentSize(NSSize(width: 1120, height: 720))
+                home.browser.cardSize = size
+                window.layoutIfNeeded()
+                guard immediate == min(batch.count, 48) else { WindowLifecycleBench.fail("empty strips after cached cover") }
+            }
+        }
+        for mode in [HomeStoryboards.Mode.strips, .sheets, .cover] {
+            storyboards.choose(mode, persist: false)
+            if !window.occlusionState.contains(.visible) { storyboards.update(batch) }
+            guard !storyboards.hasPreviewWork, storyboards.shownCount == min(batch.count, 48) else {
+                WindowLifecycleBench.fail("warm mode requested more frames in \(mode)")
+            }
+        }
+        print("home warm modes reused all visible frames")
+        storyboards.choose(.cinema, persist: false)
+        window.layoutIfNeeded()
+        guard storyboards.shownCount == 0, home.browser.previewRect(entry.id) != nil else {
+            WindowLifecycleBench.fail("cinema failed to return to original pictures")
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        await HighlightsBench.screenshot("home-Cinema", window: window)
+        storyboards.choose(.posters, persist: false)
+        storyboards.peek(true)
+        window.layoutIfNeeded()
+        guard storyboards.shownCount > 0, buttons[HomeStoryboards.Mode.sheets.index].isBordered else { WindowLifecycleBench.fail("Option peek failed") }
+        storyboards.peek(false)
+        guard storyboards.shownCount == 0 else { WindowLifecycleBench.fail("Option peek stuck") }
+        home.browser.onPreviewPointer?(entry.id, 0.15)
+        home.browser.onPreviewPointer?(entry.id, 0.65)
+        guard await benchWait({ storyboards.shownCount == 1 }) else { WindowLifecycleBench.fail("hover preview missing") }
+        home.browser.onPreviewPointer?(entry.id, 0.8)
+        try? await Task.sleep(for: .milliseconds(320))
+        await HighlightsBench.screenshot("home-Skim", window: window)
+        let originalSize = home.browser.cardSize
+        for size: CGFloat in [70, 115, 154, 220, 340, 640, 70, 220] {
+            let start = StartupTrace.threadCPU()
+            home.browser.cardSize = size
+            window.layoutIfNeeded()
+            let cpu = StartupTrace.threadCPU() - start
+            guard let frame = home.browser.previewRect(entry.id) else { WindowLifecycleBench.fail("missing video card") }
+            let level = VideoCardScale(frame.size)
+            if !window.occlusionState.contains(.visible) { storyboards.update(batch) }
+            if size == 70 {
+                guard await benchWait({ storyboards.shownCount == 0 && !storyboards.hasPreviewWork }) else {
+                    WindowLifecycleBench.fail("preview survived zoom out")
+                }
+                storyboards.choose(.cover, persist: false)
+            }
+            if level.allowsMosaic {
+                guard await benchWait({ storyboards.shownCount > 0 }) else { WindowLifecycleBench.fail("missing cover") }
+            }
+            if !level.allowsSkim {
+                home.browser.onPreviewPointer?(entry.id, 0.12)
+                home.browser.onPreviewPointer?(entry.id, 0.9)
+                guard await benchWait({ !storyboards.hasPreviewWork }),
+                      level.allowsMosaic || storyboards.shownCount == 0 else { WindowLifecycleBench.fail("small preview work") }
+            }
+            print("home scale target=\(size) width=\(level.width) cpu=\(cpu)")
+            try? await Task.sleep(for: .milliseconds(250))
+            await HighlightsBench.screenshot("home-size-\(Int(size))", window: window)
+        }
+        storyboards.choose(.posters, persist: false)
+        home.browser.cardSize = originalSize
+        window.layoutIfNeeded()
+        home.browser.onPreviewPointer?(entry.id, nil)
+        guard storyboards.shownCount == 0 else { WindowLifecycleBench.fail("hover preview stuck") }
+        storyboards.choose(initialMode, persist: false)
+        guard let rect = home.browser.previewRect(entry.id), let host = window.contentView,
+              let doubleClick = NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: rect.midX, y: rect.midY),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 2, pressure: 0),
+              let card = host.hitTest(host.convert(doubleClick.locationInWindow, from: nil)) else {
+            WindowLifecycleBench.fail("missing poster hit target")
+        }
+        card.mouseUp(with: doubleClick)
+        guard await benchWait({ core.url == url && core.index?.isExact == true && !showsHome && openingURL == nil }),
+              livingGrid?.isHidden != false, sheetReturnTab == nil else {
+            WindowLifecycleBench.fail("double click should open the player directly")
+        }
+        print("home double click opened video directly")
+        showHome(tab: .folders)
+        guard await benchWait({ home.browser.selectedEntry?.url == url && home.browser.previewRect(entry.id) != nil }),
+              let nextRect = home.browser.previewRect(entry.id),
+              let optionClick = NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: nextRect.midX, y: nextRect.midY),
+                modifierFlags: .option, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 0),
+              let target = host.hitTest(host.convert(optionClick.locationInWindow, from: nil)) else {
+            WindowLifecycleBench.fail("missing card after direct playback")
+        }
+        let start = PlaybackDiagnostics.now()
+        target.mouseUp(with: optionClick)
+        guard await benchWait({ livingGrid?.isHidden == false }), core.isPaused, core.url == url else {
+            WindowLifecycleBench.fail("contact sheet did not open on the selected video")
+        }
+        let elapsed = (PlaybackDiagnostics.now() - start) * 1000
+        if batch.count > 1, let index = batch.firstIndex(where: { $0.url == url }) {
+            let direction = index == 0 ? 1 : -1
+            stepHomeSheet(direction)
+            guard await benchWait({ livingGrid?.isHidden == false && core.url == batch[index + direction].url }) else {
+                WindowLifecycleBench.fail("cannot step to adjacent video in sheet")
+            }
+            stepHomeSheet(-direction)
+            guard await benchWait({ livingGrid?.isHidden == false && core.url == url }) else {
+                WindowLifecycleBench.fail("cannot step back in sheet")
+            }
+        }
+        guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53),
+              handleWindowKey(escape), showsHome, home.selectedFileTabID == tab.id, home.browser.selection == url.path,
+              window.firstResponder === home.browser else { WindowLifecycleBench.fail("sheet lost its opening card") }
+        for action in ["cancel", "hold", "tap"] {
+            let now = ProcessInfo.processInfo.systemUptime
+            guard let space = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: now, windowNumber: window.windowNumber, context: nil, characters: " ",
+                    charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49), handleWindowKey(space) else {
+                WindowLifecycleBench.fail("space did not start a preview")
+            }
+            if action == "hold" {
+                guard await benchWait({ gridPeek != nil && showsHome }) else { WindowLifecycleBench.fail("space preview missing") }
+            }
+            releaseSheetPreview(at: now + (action == "tap" ? 0.1 : 0.4))
+            if action == "tap" {
+                guard await benchWait({ livingGrid?.isHidden == false }), handleWindowKey(escape) else { WindowLifecycleBench.fail("tap closed sheet") }
+            }
+            guard showsHome, await benchWait({ home.browser.selection == url.path && window.firstResponder === home.browser })
+                else { WindowLifecycleBench.fail("space lost card on \(action)") }
+        }
+        print(String(format: "home pinned tab, contact sheet and return passed, sheet_ms=%.1f", elapsed))
     }
 
     private func benchReopenDuringWrite(_ bench: WindowLifecycleBench) async {

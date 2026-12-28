@@ -319,8 +319,21 @@ extension PlayerWindowController {
         grid.acceptsPointerPreview = !measuresHighlightsInVisibleWindow
         grid.isHidden = true
         mountBrowser(grid, in: host)
-        grid.onSelect = { [weak self] sample in self?.selectHighlightPicture(pts: sample.pts) }
-        grid.onCancel = { [weak self] in self?.leaveHighlights() }
+        grid.onSelect = { [weak self, weak grid] sample in
+            guard let self else { return }
+            if sheetReturnTab != nil, let rect = grid?.selectedPictureRect {
+                flyPicture(sample.image, card: rect, opening: true)
+            }
+            selectHighlightPicture(pts: sample.pts)
+        }
+        grid.onCancel = { [weak self] in
+            guard let self else { return }
+            if let tab = sheetReturnTab { showHome(tab: tab) }
+            else { leaveHighlights() }
+        }
+        grid.onRootPinch = { [weak self] in
+            if self?.sheetReturnTab != nil { self?.returnFromSheet() }
+        }
         grid.onHighlights = { [weak self] in self?.openHighlightsControls() }
         reviews.grid = grid
         return grid
@@ -335,8 +348,9 @@ extension PlayerWindowController {
         let planned = review?.plan.spans.map { LivingGridLayout.Span(id: $0.id, range: $0.range) }
         let time = review?.playback.pending?.location.sourceTime ?? review?.lastPictureTime ?? visit.seconds
         let visible = allowsHighlightsPictures
+        placeTopOverlays()
         grid.open(source: source, duration: core.durationSeconds, at: time, spans: planned,
-                  allowWork: visible && !visit.gridMotionPaused)
+                  allowWork: visible)
         focusBrowser(grid)
     }
 
@@ -435,6 +449,7 @@ extension PlayerWindowController {
     }
 
     func closeLivingGrid() {
+        sheetReturnTab = nil
         guard let grid = livingGrid, !grid.isHidden else { return }
         grid.close()
         grid.isHidden = true
@@ -478,11 +493,22 @@ extension PlayerWindowController {
             return keyCommand(for: event) == .cyclePause
         }
         if modifiers.isEmpty, event.keyCode == 53 {
-            leaveHighlights()
+            if let tab = sheetReturnTab, livingGrid?.isHidden == false { showHome(tab: tab) }
+            else { leaveHighlights() }
             return true
         }
         if let cameraMosaic, cameraMosaic.handleKey(event) { return true }
-        if let grid = livingGrid, !grid.isHidden, grid.handleKey(event) { return true }
+        if let grid = livingGrid, !grid.isHidden {
+            if sheetReturnTab != nil, modifiers == .option, [123, 124].contains(event.keyCode) {
+                if !event.isARepeat { stepHomeSheet(event.keyCode == 124 ? 1 : -1) }
+                return true
+            }
+            if keyCommand(for: event) == .livingGrid {
+                if !event.isARepeat { _ = runHighlightsCommand(.livingGrid) }
+                return true
+            }
+            if grid.handleKey(event) { return true }
+        }
         if let command = keyCommand(for: event), command == .cyclePause {
             if let phase = visit.instantReplay, phase != .playing { return true }
             if !event.isARepeat {

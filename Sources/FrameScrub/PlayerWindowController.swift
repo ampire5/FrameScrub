@@ -4,6 +4,7 @@ import CoreImage
 import FrameScrubCore
 import FrameScrubSettings
 import HomeChrome
+import HomeEverything
 import HomeScreenKit
 import InfoPanelKit
 import SettingsKit
@@ -113,6 +114,26 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The order is Home's sort of that folder, which its playlist follows while the folder is the playlist.
     private var folderReturn: (folder: URL, file: URL)?
     private var returnFileTabID: UUID?
+    let storyboards = HomeStoryboards()
+    private var peekTask: Task<Void, Never>?
+    private(set) var gridPeek: NSImageView?
+    private var peekID: String?
+    private var sheetPress: TimeInterval? {
+        didSet {
+            if sheetPress == nil {
+                peekTask?.cancel()
+                peekTask = nil
+                peekID = nil
+                gridPeek?.removeFromSuperview()
+                gridPeek = nil
+            }
+        }
+    }
+    private var openingSheet: HomeTab?
+    private var sheetOrigin: CGRect?
+    private var pendingHomeSheet: URL?
+    var sheetReturnTab: HomeTab?
+    private var loadPins: Task<Void, Never>?
     /// Each folder's order, shared with Home's grid.
     private let folderSorts: FolderSorts
     /// The videos the decoders could not read in this run: Home draws them faint, the folder's steps go past them.
@@ -948,6 +969,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Whatever opened or was shown next replaces a file still being read: its answer is dropped and its reads stop.
     private func abandonOpening() {
+        openingSheet = nil
+        sheetPress = nil
+        pendingHomeSheet = nil
         cancelSequentialScrub()
         activeExports?.closeClipSheet()
         suspendMouseScrub()
@@ -1157,9 +1181,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         return false
     }
 
+    private var appliedHomeSize: Double?
     private func applyHomeConfig(_ config: Config) {
         guard let home else { return }
-        home.browser.cardSize = CGFloat(config.homeCardSize)
+        if appliedHomeSize != config.homeCardSize {
+            appliedHomeSize = config.homeCardSize
+            home.browser.cardSize = CGFloat(config.homeCardSize)
+        }
         if home.isSidebarVisible != config.homeSidebar { home.isSidebarVisible = config.homeSidebar }
     }
 
@@ -1397,6 +1425,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func presentHome(tab: HomeTab? = nil, restoring session: FileTabSession? = nil,
                              playback: HomePlaybackNavigation = .automatic) {
         guard let window else { return }
+        let returningFromSheet = sheetReturnTab != nil
+        let returnImage = returningFromSheet ? livingGrid?.selectedSample?.image : nil
+        if openingSheet != nil { abandonOpening() }
+        sheetPress = nil
+        pendingHomeSheet = nil
         discardHighlights(forHome: true)
         closeDirector()
         closeActivity()
@@ -1467,6 +1500,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             selecting = cut.card
         } else if let place = HomeRecent.location(of: shown) {
             location = place
+            if returningFromSheet, shown == .recent, let url = core.url { selecting = "recent:" + url.path }
         } else if showPlaybackFolder, let back {
             location = .folder(back.folder)
             selecting = back.file.path
@@ -1474,9 +1508,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             location = view.browser.lastBrowsed
         }
         if let session {
+            loadPins?.cancel()
             view.restoreFileTabSession(session)
         } else {
             if shown == .folders, let selecting { view.browser.lastOpenedID = selecting }
+            if shown == .recent, let url = core.url, url.isFileURL { view.browser.lastOpenedID = "recent:" + url.path }
             let tabToResume: UUID?
             if shown == .folders, virtualCut == nil, returningToPlaybackOrigin {
                 tabToResume = returnFileTabID
@@ -1509,6 +1545,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             if !isFullScreen, window.frame != outerFrame { window.setFrame(outerFrame, display: false) }
             installHomeToolbar(view.browser.nsToolbar, in: window)
         }
+        // The parked split can lay out with the player's zero titlebar inset.
+        // Re-read the safe area after AppKit installs the browser toolbar.
+        view.needsLayout = true
         if homeLayoutObservation == nil {
             homeLayoutObservation = window.observe(\.contentLayoutRect) { [weak self] _, _ in
                 MainActor.assumeIsolated { self?.reconcileHomeToolbar() }
@@ -1539,6 +1578,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         } else {
             window.makeFirstResponder(view.browser)
         }
+        if let returnImage, let selecting, let rect = view.browser.previewRect(selecting) {
+            flyPicture(returnImage, card: rect, opening: false)
+        }
         // Submit the first visible Home before queued sidebar and thumbnail updates can invalidate it again.
         if (first && playback == .returning) || StartupTrace.enabled {
             window.layoutIfNeeded()
@@ -1564,6 +1606,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             guard let self else { return }
             defer { homeToolbarRepairPending = false }
             guard showsHome, let window, let home, !isTerminating else { return }
+            home.needsLayout = true
             let toolbar = home.browser.nsToolbar
             guard window.toolbar !== toolbar || !toolbar.isVisible else { return }
             keepingFrame(window.frame, of: window) { installHomeToolbar(toolbar, in: window) }
@@ -1581,6 +1624,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let cpu = StartupTrace.threadCPU(), wall = Date()
         videoView.isParkedOnHome = false
         homeHost.isHidden = true
+        storyboards.stop()
         seekBar.isHidden = core.url == nil
         if seekBar.keepsControlsForVoiceOver { revealSeekBar(linger: false) }
         else { refreshRestingPlaybackControls() }
@@ -1681,12 +1725,36 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             if core.isExporting, let url = core.url { sources.append(url) }
             return sources
         }
+        view.sidebarSearchEnabled = true
+        view.sidebarIndexedFolders = IndexedFolderSearch.folders
+        source.configureStartPage(in: view)
+        view.usesPreviewTabs = true
         view.fileTabsEnabled = true
+        view.browser.usesMetalPosters = true
+        if lastFileTabSessionData != nil {
+            let saved = lastFileTabSession
+            loadPins = Task { [weak view] in
+                guard let session = await saved.value, !Task.isCancelled else { return }
+                view?.addSavedPins(session)
+            }
+        }
+        view.browser.useGridToolbar()
+        storyboards.install(view.browser, source: source)
+        view.browser.onPreview = { [weak self, weak source, weak view] entry in
+            guard let self, let location = view?.browser.location,
+                  source?.canShowContactSheet(entry, in: location) == true else { return false }
+            openHomeContactSheet(entry.url, in: location)
+            return true
+        }
+        source.onContactSheet = { [weak self] url, location in
+            self?.openHomeContactSheet(url, in: location)
+        }
         view.browser.unreadable = unreadable
-        source.onOpen = { [weak self, weak view] url, location, _ in   // not looked up: a share answers over the network
+        source.onOpen = { [weak self, weak view] url, location, order in   // not looked up: a share answers over the network
             guard let self else { return }
             if case .folder(let folder) = location {
-                // The playlist follows the grid's order (FolderSorts).
+                // A restored tab can have a different order from the last tab in this folder.
+                if folderSort(folder) != order { folderSorts.set(order, for: folder) }
                 self.open(url, homeFolder: folder, homeFileTabID: view?.selectedFileTabID)
             } else {
                 self.open(url)
@@ -1697,6 +1765,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         source.onRecentEmpty = { [weak self, weak browser] empty in
             guard let self, let browser, browser.location == .source(HomeRecent.source) else { return }
             if empty, recentEmptyState == nil { recentEmptyState = HomeRecentEmptyState(in: browser) }
+            browser.setGridToolbarHidden(empty)
             recentEmptyState?.show(empty, toolbar: browser.nsToolbar)
         }
         browser.files = .videos   // 16:9 slots, "videos" in the counts, the length and progress on each picture
@@ -1717,13 +1786,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let width = defaults.double(forKey: "homeSidebarWidth")
         if width > 0 { view.sidebarWidth = CGFloat(width) }
         view.onSidebarWidthChange = { width in defaults.set(Double(width.rounded()), forKey: "homeSidebarWidth") }
-        browser.cardSizeRange = 60...480   // home-card-size's
+        browser.cardSizeRange = 60...960   // home-card-size's
         browser.onLocation = { [weak self, weak browser] location in
+            self?.storyboards.locationChanged(location)
             guard let browser else { return }
             let isFileView = FileViewClipboard.folder(in: location) != nil
             browser.allowsMultipleSelection = isFileView
             browser.selectsOnHover = !isFileView
             if location != .source(HomeRecent.source) {
+                browser.setGridToolbarHidden(false)
                 self?.recentEmptyState?.show(false, toolbar: browser.nsToolbar)
             }
         }
@@ -1785,7 +1856,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// column, the toolbar's slider, ⌘0 the default), saved as `home-card-size`.
     func resizeHomeCards(_ resize: HomeResize) {
         guard let browser = home?.browser, showsHome else { return }
-        let size = browser.cardSize(after: resize, range: 60...480).map(Double.init) ?? Config().homeCardSize
+        let size = browser.cardSize(after: resize, range: 60...960).map(Double.init) ?? Config().homeCardSize
+        browser.cardSize = CGFloat(size)
         do { try preferences.update(["home-card-size"]) { $0.homeCardSize = size } } catch {
             showMessage("Cannot save settings: \(error)", duration: 4)
         }
@@ -1793,6 +1865,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func recentMenuChosen(_ url: URL, _ item: String) {
         switch item {
+        case "poster-slot", "similar":
+            if let homeSource { storyboards.cardAction(item, url: url, source: homeSource) }
         case "finder": NSWorkspace.shared.activateFileViewerSelecting([url])
         case "copy":
             copyPath(of: url)
@@ -1843,7 +1917,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Lists Recent again after it changed (Clear Menu) while Home shows it.
     func recentChanged() {
-        if showsHome, home?.browser.location == HomeRecent.location(of: .recent) { home?.browser.reload() }
+        if showsHome, let browser = home?.browser, [HomeStartPage.location, .source(HomeRecent.source)].contains(browser.location) { browser.reload() }
     }
 
     /// Shows the window above other apps' windows, restoring it if minimized.
@@ -1960,6 +2034,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         homePreparation?.cancel()
         homePreparation = nil
         filmstripLoader?.stop()
+        await loadPins?.value
         let fileSession = home?.fileTabSession()
         core.setViewingVisible(false)
         stashOpens += 1
@@ -1980,11 +2055,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if let fileSession {
             let data = await Task.detached(priority: .utility) { try? JSONEncoder().encode(fileSession) }.value
             if let data { UserDefaults.standard.set(data, forKey: Self.fileTabSessionKey) }
+        } else if home != nil {
+            UserDefaults.standard.removeObject(forKey: Self.fileTabSessionKey)
         }
     }
 
     /// Stops rendering and shuts the core down (cancels export, filler threads, audio).
     func shutdown() {
+        storyboards.stop()
         activeEditor?.forgetOriginal()
         shutdownExternalCatalogs()
         cuts.shutdown()
@@ -2774,6 +2852,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             self.focusVideo()
         }
         keyHelp.onClose = { [weak self] in self?.setShortcutHelp(open: false) }
+        keyboard.onFlags = { [weak self, weak window] event in
+            guard let self, let window, showsHome else { return }
+            let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
+            storyboards.peek(flags == .option && window.firstResponder === home?.browser && window.attachedSheet == nil)
+        }
+        keyboard.onRelease = { [weak self] event in
+            if event.keyCode == 49 { self?.releaseSheetPreview(at: event.timestamp) }
+        }
         keyboard.install(in: window, video: videoView,
                          handleWindow: { [weak self] in self?.handleWindowKey($0) ?? false },
                          handleVideo: { [weak self] in self?.handleKey($0) },
@@ -3194,6 +3280,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     func handleWindowKey(_ event: NSEvent) -> Bool {
+        if sheetPress != nil {
+            if event.keyCode == 49 && event.isARepeat { return true }
+            sheetPress = nil
+            if event.keyCode == 53 { return true }
+        }
+        if pendingHomeSheet != nil || openingSheet != nil, event.keyCode == 53 {
+            returnFromSheet()
+            return true
+        }
         if let handled = keyboard.handleHelp(event, help: keyHelp, close: { setShortcutHelp(open: false) }) {
             return handled
         }
@@ -3222,12 +3317,37 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                                    reveal: { showTimelineControls(animated: false) }, forward: { handleKey(event) }) {
             return true
         }
+        if showsHome, window?.attachedSheet == nil, homeSource?.everythingHasKeyboardFocus != true,
+           home?.handleSidebarSearchKey(event) == true { return true }
         guard showsHome, !(window?.firstResponder is NSText),
               homeSource?.everythingHasKeyboardFocus != true else { return false }
         if event.keyCode == 53, returnFromHome() { return true }
         if event.keyCode == 51, focusedFileView != nil,
            event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command {
             if !event.isARepeat { trashFileViewSelection() }
+            return true
+        }
+        if event.keyCode == 49, event.modifierFlags.intersection([.shift, .control, .command, .option]).isEmpty,
+           let browser = home?.browser, window?.firstResponder === browser, window?.attachedSheet == nil,
+           !browser.isTypingName(at: event.timestamp), let entry = browser.selectedEntry,
+           homeSource?.canShowContactSheet(entry, in: browser.location) == true {
+            if !event.isARepeat {
+                sheetPress = event.timestamp
+                peekID = entry.id
+                peekTask = Task { [weak self, weak browser] in
+                    try? await Task.sleep(for: .milliseconds(320))
+                    guard !Task.isCancelled, let self, let browser, showsHome, browser.selection == entry.id,
+                          let image = browser.selectedCardPicture else { return }
+                    let preview = NSImageView(frame: browser.bounds)
+                    preview.autoresizingMask = [.width, .height]
+                    preview.imageScaling = .scaleProportionallyUpOrDown
+                    preview.image = NSImage(cgImage: image, size: .zero)
+                    preview.wantsLayer = true
+                    preview.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.88).cgColor
+                    browser.addSubview(preview)
+                    gridPeek = preview
+                }
+            }
             return true
         }
         // A window shortcut may start with a letter, but never interrupt an active name search.
@@ -3237,6 +3357,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if onGrid, browser?.isTypingName(at: event.timestamp) == true,
            event.modifierFlags.isDisjoint(with: [.command, .control, .option]) { return false }
         switch command {
+        case .livingGrid:
+            guard onGrid, let browser, let entry = browser.selectedEntry,
+                  homeSource?.canShowContactSheet(entry, in: browser.location) == true else { return false }
+            if !event.isARepeat { openHomeContactSheet(entry.url, in: browser.location) }
+            return true
         case .showKeys: break
         case .toggleSubjectFocusPanel where canUseSubjectFocus: break
         case .cycleFullscreen, .setFullscreen, .cycleOntop:
@@ -3910,8 +4035,20 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             return
         }
         let parts = request.split(separator: ":", maxSplits: 1)
-        guard canCaptureMouseScrub, let name = parts.first,
-              let command = PointingCommand(rawValue: String(name)) else { return }
+        guard let name = parts.first, let command = PointingCommand(rawValue: String(name)) else { return }
+        // The sheet releases raw ball capture. Keep discrete controls local to the
+        // visible review and never forward a ring turn to the underlying player.
+        if let grid = livingGrid, !grid.isHidden {
+            guard allowsHighlightsPictures, window?.attachedSheet == nil, !keyHelp.isOpen,
+                  !(window?.firstResponder is NSText), highlightsPopover?.isShown != true else { return }
+            if command == .volumeUp || command == .volumeDown {
+                let percent = parts.count == 2 ? Int(parts[1]) : nil
+                guard parts.count == 1 || (1...60).contains(percent ?? 0) else { return }
+                if let action = command.playback(speed: core.speed, percent: percent) { runInput(action, from: .mouse) }
+            } else { grid.handlePointing(command) }
+            return
+        }
+        guard canCaptureMouseScrub else { return }
         capturedClick.drag()
         if command == .speedHoldDown {
             guard !remoteSpeedHeld, !ringShuttle.engaged else { return }
@@ -4585,7 +4722,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     func revealSeekBar(linger: Bool = true) {
-        guard canShowPlaybackControls else { return }
+        guard canShowPlaybackControls, !reviews.browsing else { return }
         navigationRibbon.showWithFullFilm(seekBar.showsFilmstrip)
         updateSeekBar()
         backButton.title = switch returnTab {
@@ -4641,6 +4778,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let covered = max(titlebarInset, max(0, content.bounds.maxY - layoutTop))
         let visibleTopInset = max(0, visibleEdges[2].constant)
         let clearance = max(0, covered - visibleTopInset)
+        livingGrid?.topClearance = clearance
         let back = 16 + clearance
         let available = visibleArea.frame
         let compactExport = activeExports?.layoutPrompt(heightAboveTimeline: available.maxY - seekBar.frame.maxY) ?? false
@@ -6727,9 +6865,74 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         signalControlPosition()
         pushPluginState(force: false)
         recomputeAutoColorIfDue(frame)
+        if pendingHomeSheet != nil { presentHomeSheetIfReady() }
+    }
+
+    func releaseSheetPreview(at timestamp: TimeInterval) {
+        guard let press = sheetPress else { return }
+        let id = peekID
+        sheetPress = nil
+        if timestamp - press < 0.32, showsHome, let browser = home?.browser,
+           let entry = browser.selectedEntry, entry.id == id {
+            openHomeContactSheet(entry.url, in: browser.location)
+        }
+    }
+
+    func returnFromSheet() {
+        if let tab = openingSheet ?? sheetReturnTab { showHome(tab: tab) }
+        else if pendingHomeSheet != nil { showHome(tab: folderReturn == nil ? .recent : .folders) }
+    }
+
+    func stepHomeSheet(_ direction: Int) {
+        guard sheetReturnTab != nil, let browser = home?.browser, let url = core.url else { return }
+        let entries = browser.pilotEntries
+        guard let current = entries.firstIndex(where: { $0.url == url }) else { return }
+        var i = current + direction
+        while entries.indices.contains(i) {
+            if homeSource?.canShowContactSheet(entries[i], in: browser.location) == true {
+                openHomeContactSheet(entries[i].url, in: browser.location)
+                return
+            }
+            i += direction
+        }
+        NSSound.beep()
+    }
+
+    private func openHomeContactSheet(_ url: URL, in location: BrowserLocation) {
+        sheetOrigin = showsHome ? home?.browser.selectedEntry.flatMap { home?.browser.previewRect($0.id) } : nil
+        let folder = FileViewClipboard.folder(in: location)
+        open(url, landing: LinkTarget(paused: true), homeFolder: folder,
+             homeFileTabID: folder == nil ? nil : home?.selectedFileTabID) { [weak self] outcome in
+            guard let self else { return }
+            openingSheet = nil
+            guard case .opened = outcome, !showsHome, core.url == url else { return }
+            pendingHomeSheet = url
+            if core.index?.isExact != true { showMessage("Preparing contact sheet…") }
+            presentHomeSheetIfReady()
+        }
+        if openingURL == url { openingSheet = folder == nil ? .recent : .folders }
+    }
+
+    private func presentHomeSheetIfReady() {
+        guard let url = pendingHomeSheet, core.url == url else { return }
+        if core.indexStatus == .failed {
+            pendingHomeSheet = nil
+            showMessage("Contact sheet unavailable without an exact frame index")
+            return
+        }
+        guard lastFrame != nil, core.index?.isExact == true else { return }
+        pendingHomeSheet = nil
+        openLivingGrid()
+        if let grid = livingGrid, !grid.isHidden {
+            sheetReturnTab = folderReturn == nil ? .recent : .folders
+            grid.onStepVideo = { [weak self] step in self?.stepHomeSheet(step) }
+            if let sheetOrigin { grid.reveal(from: sheetOrigin) }
+        }
+        sheetOrigin = nil
     }
 
     func playerStateDidChange(_ player: PlayerCore) {
+        if pendingHomeSheet != nil { presentHomeSheetIfReady() }
         if let landing = highlightsLanding, core.cache.isUndecodable(landing.frame) {
             setPendingTimelinePicture(nil)
             completeHighlightsLanding(shown: false)
@@ -6886,6 +7089,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         stopViewingCursorHide()
     }
     func windowDidResignKey(_ notification: Notification) {
+        storyboards.peek(false)
+        sheetPress = nil
         suspendMouseScrub()
         if !measuresHighlightsInVisibleWindow {
             reviews.resignFocus()
@@ -6900,8 +7105,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         updatePrecisionWheel()
     }
     private func updateViewingVisibility() {
-        homeSource?.setWatchingVisible(showsHome && window?.isVisible == true && window?.isMiniaturized == false
-                                      && window?.occlusionState.contains(.visible) == true)
+        let homeVisible = showsHome && window?.isVisible == true && window?.isMiniaturized == false
+            && window?.occlusionState.contains(.visible) == true
+        if !homeVisible { storyboards.cancelAction() }
+        homeSource?.setWatchingVisible(homeVisible)
         let visible = !isTerminating && !showsHome && failureView.isHidden && window?.isVisible == true
             && window?.isMiniaturized == false && window?.occlusionState.contains(.visible) == true
         core.setViewingVisible(visible)

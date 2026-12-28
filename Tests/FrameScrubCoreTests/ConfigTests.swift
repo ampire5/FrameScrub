@@ -219,6 +219,7 @@ import Testing
         #expect(warnings.isEmpty)
         #expect(c.homeCardSize == 300 && c.recentCount == 12 && !c.homeSidebar)
         #expect(c.text(forKey: "home-card-size") == "300" && c.text(forKey: "recent-count") == "12")
+        #expect(Config.parse("home-card-size=960").0.homeCardSize == 960)
         #expect(Config.parse("home-card-size=1000").0.homeCardSize == 220)
         #expect(Config.parse("recent-count=0").0.recentCount == 50)
         for key in ["home-tab", "home-card-size", "recent-count", "home-sidebar", "icon-set"] { #expect(Config.keys.contains(key)) }

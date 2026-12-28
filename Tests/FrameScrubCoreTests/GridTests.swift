@@ -13,11 +13,26 @@ import Testing
         #expect(grid.selected(in: cells) == 3)
         let zoomed = grid.zoom(to: cells[3])
         #expect(zoomed)
-        #expect(grid.range == 30..<40)
+        #expect(grid.range == 12..<92)
         let returned = grid.back()
         #expect(returned)
         #expect(grid.selected(in: grid.cells(capacity: 12, index: nil)) == 3)
         #expect(grid.focus == 36)
+    }
+
+    @Test func rulerJumpsKeepScaleAndClampTheViewport() throws {
+        var grid = try #require(LivingGridLayout(duration: 120, focus: 0))
+        grid.zoom(to: grid.cells(capacity: 12, index: nil)[0])
+        grid.center(on: 60)
+        #expect(grid.range == 20..<100)
+        #expect(grid.focus == 60)
+        grid.center(on: 120)
+        #expect(grid.range == 40..<120)
+        #expect(grid.range.contains(grid.focus))
+        grid.center(on: -1)
+        #expect(grid.range == 0..<80)
+        grid.back()
+        #expect(grid.range == 0..<120)
     }
 
     @Test func overlappingPageMovesOneRowWithoutWrapping() throws {
@@ -29,13 +44,35 @@ import Testing
         #expect(zoomed)
         let forward = grid.pan(rows: 1, columns: 4, capacity: 12)
         #expect(forward)
-        #expect(abs(grid.range.lowerBound - 10.0 / 3) < 0.00001)
-        #expect(grid.range.overlaps(cell.range))
+        #expect(abs(grid.range.lowerBound - (5.0 / 3 + 80.0 / 3)) < 0.00001)
+        #expect(grid.range.contains(32))
         let backward = grid.pan(rows: -1, columns: 4, capacity: 12)
         #expect(backward)
-        #expect(grid.range == 0..<10)
+        #expect(abs(grid.range.lowerBound - 5.0 / 3) < 0.00001)
+        let reachedBeginning = grid.pan(rows: -1, columns: 4, capacity: 12)
+        #expect(reachedBeginning)
+        #expect(grid.range == 0..<80)
         let movedAtBeginning = grid.pan(rows: -1, columns: 4, capacity: 12)
         #expect(!movedAtBeginning)
+    }
+
+    @Test func gradualZoomKeepsPointedTileAcrossDensities() throws {
+        for count in [6, 12, 60] {
+            var grid = try #require(LivingGridLayout(duration: 90, focus: 0))
+            let slot = count - 2
+            let cell = grid.cells(capacity: count, index: nil)[slot]
+            grid.select(cell.target)
+            for _ in 0..<6 {
+                let before = grid.range.upperBound - grid.range.lowerBound
+                let changed = grid.zoom(to: grid.cells(capacity: count, index: nil)[slot])
+                #expect(changed)
+                #expect(abs(grid.range.upperBound - grid.range.lowerBound - before / 1.5) < 1e-9)
+                #expect(grid.selected(in: grid.cells(capacity: count, index: nil)) == slot)
+            }
+            for _ in 0..<6 { grid.back() }
+            #expect(grid.range == 0..<90)
+            #expect(grid.focus == cell.target)
+        }
     }
 
     @Test func threeDistinctVFRFramesWithDuplicateAndNonzeroStart() throws {

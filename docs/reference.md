@@ -490,7 +490,7 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   in it, a bar for how far it was watched and "12:34 / 45:10". A file that cannot be reached now (a share not
   mounted) shows faint. The arrows move the selection, typing a name selects it, Return opens it; a right click
   offers Show in Finder, Copy Path and Remove from Recent (the file comes back when opened again; Open Recent →
-  Clear Menu clears both). The cards' size: ⌘= / ⌘− (also ⌘ + wheel, a pinch, or the MX side wheel) one column
+  Clear Menu clears both). The cards' size: ⌘= / ⌘− (also ⌘ + wheel, ⌘ + pinch, or the MX side wheel) one column
   more or fewer, ⌘0 the default, saved as `home-card-size` (File → Larger Cards / Smaller Cards / Default Card
   Size). The mouse's back and forward go through Home's history. File → Copy Path (⌥⌘C) copies the open video's
   path. The pictures are JPEGs of up to 1280 pixels in the SQLite media cache
@@ -502,12 +502,57 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
 - **Favorites** keeps folders above Places. Use a folder card or sidebar row's context menu to add or remove it.
   Drag favorites to reorder them or use **Move Up** and **Move Down** in the context menu. Unavailable folders
   stay in the list and can be removed or reordered.
-- **File View tabs** keep each folder's navigation history, selection and scroll position. Use **+** for another
-  tab at the current folder, or **Open in New Tab** from a folder's context menu. The tabs stay available above
+- **File View tabs** keep each folder's navigation history, selection and scroll position. Use **+** or **⌘T** for a new
+  tab with Continue Viewing, Files, Recent and Favorites, or **Open in New Tab** from a folder's context menu. The tabs stay available above
   Recent and Stash. Closing a video opened from a folder returns to its tab. In **Settings → Home & Interface**,
   set **At launch** to **Last Session** to reopen the saved tabs when starting without a video. **File → Last
   Session** replaces the current tabs from Home. The saved session includes the active tab, selections and scroll
-  positions.
+  positions. Use the pin on a tab or **Pin Tab** in its menu to keep it on the left across launches,
+  even with **Last Session** off. Unpin before closing. Drag within the pinned or ordinary group to reorder,
+  scroll along the strip with the wheel and drag its lower edge to resize the previews.
+  If two tabs have the same folder name, the smallest distinguishing parent path appears
+  alongside the name. Hover for the full path. Long titles keep both ends visible.
+- **Video Cards** in the toolbar and **View → Video Cards** remember the same presentation.
+  Posters shows the original picture. Cover keeps it on the left with three moments on the right.
+  Sheets shows a 3×3 overview. Strips adapts to show 3, 5, 7 or 9 moments.
+  Scenes shows up to four visually different samples in chronological order. Brief cuts between
+  samples can be missed. Cinema fits original proportions into rows with shared caption baselines. Hold Option with
+  the grid focused for temporary sheets. Release it to restore the previous presentation.
+  Move horizontally over a poster, cover or sheet to skim nine sample positions. A stationary
+  pointer does not start playback. Samples can repeat on clips with widely spaced keyframes.
+  A very narrow browser uses a single toolbar menu button for the six modes.
+  Each folder tab remembers its size, spacing, presentation, sort, selection and scroll position.
+  The card slider and keyboard shortcuts reach 960 points. Blue with a check indicates selection.
+  Amber identifies the last opened item. Both can appear together.
+- **Card Details** beside the video modes remembers the name position (Automatic,
+  Below Picture, On Picture or Hide Names), metadata visibility (always, on hover or hidden)
+  and whether to show duration and progress. A check by the time indicates at least 95% progress.
+  Choose spacing, hover-only Minimal mode, Visible Fields and Move Badge to Front here.
+  Smart Posters ranks detail and exposure across the nine samples. Choose Poster in the context
+  menu sets a particular sample for Posters and Cover. Automatic Poster clears the override.
+  Find Similar Videos ranks up to ten cached posters from the current list by colour and layout.
+  Choose a result to select it in the grid.
+  Automatic places the name and duration beneath most pictures and keeps technical details
+  on a separate line. On Picture uses a compact translucent band for the codec, overall file
+  bitrate, resolution, HDR and frame rate as space permits. Wider captions can also show
+  exact dimensions and file size. Hover-only details never move neighbouring cards.
+  As posters shrink, skimming and technical badges disappear below 192 points. Below 152
+  points the grid shows plain posters without names. Below 104 points it hides duration and
+  progress too. Enlarging restores the selected mode. Short strips use their height to
+  limit overlays and keep captions outside the frame in Automatic.
+  Strips and sheets reuse the same sample positions and refine resolution as needed.
+  The previews share the media catalog's thumbnail disk budget. Pausing thumbnails pauses
+  preview preparation too. Changes to a video's identity invalidate the saved pictures.
+- **Open Contact Sheet** in Recent and File View opens the video paused. Middle-click a video,
+  Option-click, spread on its poster, or use the trackpad smart zoom gesture
+  (double-tap with two fingers). Hold Command while pinching to resize cards over a video.
+  Double-click, Return or **Play Video** opens the player directly. With the grid focused, tap Space or press ⌘K
+  (or your contact sheet shortcut). Hold Space for 320 ms to enlarge the selected poster in place.
+  Release to dismiss it without opening the player.
+  The sheet needs the exact frame index and first picture. Escape cancels preparation or returns
+  to the opening grid. Choose a tile to visit its exact frame. Option-Left and Option-Right step
+  through videos in grid order. At the outermost zoom level a horizontal two-finger swipe steps
+  through videos and a pinch inward returns to the grid. At deeper levels pinch inward to zoom out.
 - **Places** in Home's sidebar are the home folder and the mounted volumes; each opens as a tree, and a folder shows
   its subfolders and its videos (the other files are left out) as cards with a keyframe from a tenth of the way in,
   the length and how far it was watched. The keyframes are made in the background, one file at a time, and kept in
@@ -618,11 +663,24 @@ Open **Playback → Highlights…** or click the grid icon on the playback contr
 **More Playback Controls**. Highlights works with indexed 2D files on local disks and mounted shares. Finish an
 export or clear the active playback restriction to use the review.
 
-- **Living Contact Sheet** opens directly with `⌃⇧G`. A few cells play short silent previews and then return
-  to their posters. Hover to inspect a cell, or use the arrow keys to select it. Option-scroll, pinch or use
-  **+** to zoom. Scroll through a zoomed range or over the pages of a review plan. Use **−** to return to the
-  previous level, the grid button for a dense poster view, and Replay to see the motion again. Click or press
-  Return to open the exact pictured frame with the original play or pause state.
+- **Living Contact Sheet** opens and closes with `⌘K` or `⌃⇧G`. The first visit starts in **All**.
+  Press Space or click the mode button to cycle through **Stills** (1), **Hover** (2) and **All** (3).
+  Hover plays only the tile under the pointer and stops it on exit. All starts each preview as it becomes
+  ready and loops the decoded pictures while the sheet is visible. **R** restarts All.
+  **D** switches to dense stills and back to the previous regular mode. Dense view supports Stills and Hover.
+  Choosing All restores the regular grid. The other layout stays in memory for quick switches on the same page.
+  Select with the arrow keys. Option-scroll, pinch or press **+** to zoom in 1.5× steps around the pointed or selected time.
+  Scroll through a zoomed range or the pages of a review plan. The wheel slides one row or page
+  per step. On a trackpad, drag and release to settle on the nearest row or page. Reduce Motion
+  switches to immediate steps. Use **−** to return to the previous level.
+  The ruler shows the visible range across the whole file. The white mark is the original position and the
+  blue dot is the selection. Click or drag on the ruler to jump without changing the zoom in a source grid.
+  Click or press Return to open the exact pictured frame with the original play or pause state.
+  Right-click a tile to cycle preview modes. With the TB900 remote profile, the ring moves the selection
+  in the overview, scrolls rows when zoomed and turns review pages. Three clicks of the left seek roller
+  zoom one step around the pointer. Reversing direction or waiting one second clears a partial step.
+  The upper-left speed-hold button switches between dense stills and the regular grid. To open or close the sheet, assign ⌘K to an available button or hold
+  action in the FrameScrub profile in MouseService.
 - **Pulse** offers a time budget in minutes or an interval in seconds between excerpts. The estimate uses the
   indexed frame boundaries. Open Highlights from a zoomed source grid to use its visible range.
 - **Heatmap** is the activity track below the timeline. Toggle it with `Ctrl+Shift+H`, **Playback → Show
@@ -744,7 +802,7 @@ playlist-sort=name              # name | date | size — the folder's order (dat
 playlist-font-size=14           # 9…32 points, text size of the playlist panel (F8)
 playlist-view=list              # list | strip: the playlist as names, or as a vertical strip of pictures
 playlist-strip-return=3         # 0…30 seconds: the strip goes back to the playing video after browsing; 0 never
-home-card-size=220              # 60…480 points, width of Home's cards (⌘= / ⌘− / ⌘0 on Home)
+home-card-size=220              # 60…960 points, width of Home's cards (⌘= / ⌘− / ⌘0 on Home)
 recent-count=50                 # 1…200, recent videos Home's Recent shows
 home-sidebar=yes                # Home's sidebar (⌃⌘S)
 icon-set=sf                     # the line icons: lucide | sf (SF Symbols); read at launch
@@ -1035,6 +1093,13 @@ there so FrameScrub can open the same files and folders from your Mac. [Network 
 
 Select **Everything** in Home’s sidebar and enter a search. Open a video result to play it, or open a folder
 result to browse it in File View.
+
+For folder results directly in the tree, show the sidebar and press **Shift-/** or choose **Everything**
+in the folder search field. **Size** shows the largest indexed folders first. Click again for the smallest.
+The second line shows the parent path and the size supplied by the index. A dash in Size order means
+the server supplied no size. The sidebar shows up to 100 distinct mapped folders from one result page.
+Use ↑ and ↓ to choose a folder, Return to open it or Escape to return to the tree. Plain **/** searches
+only the loaded branches and does not contact Everything.
 
 ### Stash
 

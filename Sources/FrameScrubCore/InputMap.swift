@@ -627,6 +627,7 @@ public struct InputMap: Equatable {
     Meta+c copy-frame
     Meta+O reveal-frames
     Meta+g go-to
+    Meta+k living-contact-sheet
     Ctrl+Shift+g living-contact-sheet
     Ctrl+Shift+m camera-mosaic
     Ctrl+Shift+r instant-replay
@@ -723,6 +724,7 @@ public struct InputMap: Equatable {
     o show-progress
     ? show-keys
     Meta+g go-to
+    Meta+k living-contact-sheet
     Ctrl+Shift+g living-contact-sheet
     Ctrl+Shift+m camera-mosaic
     Ctrl+Shift+r instant-replay

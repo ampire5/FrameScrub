@@ -4,6 +4,8 @@ import SettingsKit
 
 /// One monitor and one key state for the window, including keys forwarded by a plugin.
 @MainActor final class WindowKeyRouter {
+    var onFlags: ((NSEvent) -> Void)?
+    var onRelease: ((NSEvent) -> Void)?
     private var monitor: Any?
     private var routing = PlayerKeyRouting()
     private var endSpeed: (() -> Void)?
@@ -12,9 +14,11 @@ import SettingsKit
                  handleVideo: @escaping (NSEvent) -> Void, endSpeed: @escaping () -> Void) {
         stop()
         self.endSpeed = endSpeed
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self, weak window] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self, weak window] event in
             guard let self, let window, event.window === window else { return event }
+            if event.type == .flagsChanged { onFlags?(event); return event }
             if event.type == .keyUp {
+                onRelease?(event)
                 release(event)
                 return event
             }

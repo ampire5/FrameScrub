@@ -11,7 +11,6 @@ final class HighlightsSession {
     let transport: PlayerCore.ReviewTransport
     weak var responder: NSResponder?
     var review: Review?
-    var gridMotionPaused = false
     var previousCameraMode: CameraDecisionPolicy.Mode?
     enum ReplayPhase { case preparing, playing, suspended, returning }
     var instantReplay: ReplayPhase?

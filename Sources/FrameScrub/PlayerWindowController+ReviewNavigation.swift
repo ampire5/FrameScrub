@@ -99,9 +99,7 @@ extension PlayerWindowController {
     func toggleHighlightsPlayback() {
         guard let visit = highlights else { return }
         guard let review = visit.review, review.presentation != .grid else {
-            visit.gridMotionPaused.toggle()
-            if visit.gridMotionPaused { livingGrid?.setWorkAllowed(false) }
-            else { refreshHighlightsWork(); livingGrid?.replayWave() }
+            livingGrid?.togglePreviewMotion()
             return
         }
         if review.finished, let request = review.playback.seek(0, playing: true) {

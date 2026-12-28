@@ -66,6 +66,7 @@ import Testing
         #expect(primary.readyPoster(for: cell, maximumBytes: .max) == nil)
         pool.set(image, pts: 110, widthPixels: 320)
         #expect(primary.readyPoster(for: cell, maximumBytes: .max, requiresExactTarget: true) == nil)
+        #expect(primary.readyPoster(for: cell, maximumBytes: .max, minimumSide: 448) == nil)
         let nearby = try decoder.samples(for: cell, width: 160, duration: 0, frequency: 6,
                                          maximumBytes: budget, requiresExactTarget: false)
         #expect(nearby.first?.pts == 110 && nearby.first?.seconds == 0.1)
@@ -74,6 +75,8 @@ import Testing
         #expect(source(rotation: 0, mediaURL: url).readyPoster(for: cell, maximumBytes: .max) == nil)
         #expect(source(mediaURL: url.appendingPathExtension("new")).readyPoster(for: cell, maximumBytes: .max) == nil)
         #expect(primary.readyPoster(for: cell, maximumBytes: budget) == nil)
+        #expect(primary.readyPoster(for: cell, maximumBytes: .max, minimumSide: 448) == nil)
+        #expect(primary.readyPoster(for: cell, maximumBytes: .max, minimumSide: 320)?.pts == 150)
         let exact = try decoder.samples(for: cell, width: 160, duration: 0, frequency: 6, maximumBytes: budget)
         let hit = try #require(exact.first)
         #expect(hit.pts == 150 && hit.seconds == 0.5)
@@ -85,6 +88,24 @@ import Testing
         #expect(covering.pts == 110 && covering.bytes <= budget)
         #expect(pool.image(pts: 110, widthPixels: 320) === image)
         #expect(bytes.reads.value == 0)
+    }
+
+    @Test func densePostersStayExactAcrossForwardReverseAndKeyframeBoundaries() throws {
+        let url = Fixtures.url(Fixtures.h264)
+        let (media, index) = try openIndexed(Fixtures.h264)
+        let cache = try ReadCache(url: url, budgetBytes: 4 << 20)
+        cache.probe = StreamProbe(media)
+        let source = GridPreviewSource(url: url, index: index, rotationClockwise: 0,
+                                       sampleAspect: 1, readCache: cache, policy: .local,
+                                       imagePool: nil, frameCache: nil)
+        let decoder = GridPreviewDecoder(source: source, cancellation: GridPreviewCancellation())
+        for frame in [2, 9, 30, 87, 44, 249, 250, 251, 274, 111] {
+            let time = index.seconds(forFrame: frame)
+            let cell = LivingGridLayout.Cell(range: time..<index.seconds(forFrame: frame + 1),
+                                             target: time, spanID: nil, canZoom: false)
+            let images = try decoder.samples(for: cell, width: 320, duration: 0, frequency: 8, maximumBytes: 1 << 20)
+            #expect(images.map(\.pts) == [index.pts(forFrame: frame)])
+        }
     }
 
     @Test func sequentialPreviewKeepsExactInRangePresentationTimes() throws {
