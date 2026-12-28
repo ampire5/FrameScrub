@@ -12,14 +12,17 @@ import HomeScreenModel
         }
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let folder = temporary.appendingPathComponent("folder")
-        let videos = (0..<5).map { folder.appendingPathComponent("video-\($0).mp4") }
+        let checkCover = CommandLine.arguments.contains("--verify-cover")
+        let videos = (0..<(checkCover ? 28 : 5)).map { folder.appendingPathComponent("video-\($0).mp4") }
         let damaged = folder.appendingPathComponent("z-damaged.mp4")
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             for video in videos {
                 try FileManager.default.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/withaudio_gop25.mp4"), to: video)
             }
-            try Data().write(to: damaged)
+            if checkCover {
+                try FileManager.default.copyItem(at: folder, to: temporary.appendingPathComponent("other"))
+            } else { try Data().write(to: damaged) }
         } catch {
             FileHandle.standardError.write(Data("home-updates: cannot prepare fixture: \(error)\n".utf8))
             exit(2)
@@ -54,6 +57,24 @@ import HomeScreenModel
         window.makeKeyAndOrderFront(nil)
         app.activate()
         Task { @MainActor in
+            if checkCover {
+                window.level = .floating
+                window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+                window.orderFrontRegardless()
+                try? await Task.sleep(for: .milliseconds(200))
+                let boards = HomeStoryboards()
+                let browser = home.browser
+                browser.usesMetalPosters = true
+                boards.install(browser, source: source)
+                boards.choose(.cover, persist: false)
+                browser.cardSize = 232
+                window.setContentSize(NSSize(width: 1540, height: 1020))
+                let a = FileTabSession.Tab(id: UUID(), folder: folder, selection: nil, anchor: nil)
+                let other = temporary.appendingPathComponent("other")
+                let b = FileTabSession.Tab(id: UUID(), folder: other, selection: nil, anchor: nil)
+                home.restoreFileTabSession(FileTabSession(tabs: [a, b], selectedID: a.id))
+                await verifyCover(home, boards, a.id, b.id)
+            }
             let cpu = StartupTrace.threadCPU()
             // Navigate while the parent's folder-cover work and listing cancellation can still be finishing.
             try? await Task.sleep(for: .milliseconds(100))
@@ -225,5 +246,63 @@ import HomeScreenModel
         }
         app.run()
         exit(2)
+    }
+
+    private static func verifyCover(_ home: HomeView, _ boards: HomeStoryboards, _ a: UUID, _ b: UUID) async -> Never {
+        let browser = home.browser
+        // A covered window suspends delivery. Drive the same viewport explicitly in that case.
+        let covered = home.window?.occlusionState.contains(.visible) != true
+        if covered { browser.onPreviewViewport = nil }
+        func viewport() -> [String] {
+            let ids = browser.visibleIDs
+            if covered { boards.update(ids.compactMap { browser.pilotEntry($0) }) }
+            return ids
+        }
+        func ready() async -> [String: CGRect] {
+            for _ in 0..<300 {
+                try? await Task.sleep(for: .milliseconds(20))
+                let ids = viewport()
+                let covers = boards.benchCovers
+                if ids.count > 16, ids.allSatisfy({ covers[$0] != nil && browser.previewPicture($0) != nil }) {
+                    return Dictionary(uniqueKeysWithValues: ids.map { ($0, browser.previewRect($0)!) })
+                }
+            }
+            print("Cover grid did not settle")
+            exit(1)
+        }
+        let first = await ready()
+        home.selectFileTab(b)
+        let second = await ready()
+        for id in browser.visibleIDs.suffix(10) {
+            let before = boards.benchCovers
+            browser.onPreviewPointer?(id, 0.1)
+            browser.onPreviewPointer?(id, 0.6)
+            try? await Task.sleep(for: .milliseconds(300))
+            let after = boards.benchCovers
+            guard before[id] != nil, after[id] == nil,
+                  before.allSatisfy({ $0.key == id || after[$0.key] === $0.value }) else {
+                print("Cover skim failed or changed a neighbour")
+                exit(1)
+            }
+            browser.onPreviewPointer?(id, nil)
+        }
+        for (tab, expected) in [(a, first), (b, second), (a, first)] {
+            let start = StartupTrace.threadCPU()
+            home.selectFileTab(tab)
+            print("Cover tab switch CPU \(StartupTrace.threadCPU() - start)")
+            for _ in 0..<15 {
+                try? await Task.sleep(for: .milliseconds(16))
+                let ids = viewport()
+                let covers = boards.benchCovers
+                guard ids.count == expected.count, ids.allSatisfy({
+                    covers[$0]?.superlayer != nil && browser.previewPicture($0) != nil && browser.previewRect($0) == expected[$0]
+                }) else {
+                    print("Cover changed on tab return: \(covers.count) of \(expected.count)")
+                    exit(1)
+                }
+            }
+        }
+        print("Cover: \(first.count) + \(second.count) cards, 10 skims, 3 returns passed (covered=\(covered))")
+        exit(0)
     }
 }

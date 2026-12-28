@@ -616,6 +616,11 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   CardStoryboard packs nine independently addressable samples into one JPEG per size. It
   derives smaller sizes from larger cached atlases. HomeStoryboards retains compatible rasters
   within 64 MiB, reserving space for remaining visible cards before increasing resolution.
+  Cover sizes its base atlases independently of the pointer, budgeting for two viewports
+  and one temporary skim. Leaving a card releases the extra skim raster. FrameScrubHomeSource
+  seeds folder cards from a separate 32 MiB poster cache keyed by path and checked against
+  listing date and size. This restores picture geometry while PictureQueue validates the
+  original on its normal worker. See the [Cover window check](bench/2026-12-28-home-preview.md#cover-tab-and-pointer-stability).
   CoverLayer and MomentsLayer crop by slot. SceneSignature ranks detail and exposure and
   separates visually different samples on the utility worker. The optional smart poster
   can be overridden by a sample number saved per path. An explicit similarity request scans

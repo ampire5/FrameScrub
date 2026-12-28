@@ -85,6 +85,24 @@ import HomeScreenModel
     private let favorites = FolderFavorites()
     private var watchingVisible = true
     var onPausePreviews: ((Bool) -> Void)?
+    // Two 28-video folders at 480×270 RGBA take 27.7 MiB in --verify-cover.
+    // Seed the aspect fit before the first layout. PictureQueue still validates the file.
+    private final class Poster {
+        let date: Date
+        let size: Int64
+        let image: CGImage
+        init(_ date: Date, _ size: Int64, _ image: CGImage) {
+            self.date = date
+            self.size = size
+            self.image = image
+        }
+    }
+    private let warmPosters: NSCache<NSString, Poster> = {
+        let cache = NSCache<NSString, Poster>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+
     private var thumbnailsPaused = false {
         didSet { if thumbnailsPaused != oldValue { onPausePreviews?(thumbnailsPaused) } }
     }
@@ -159,6 +177,10 @@ import HomeScreenModel
         for queue in [recentPictures, folderPictures] {
             queue.onPicture = { [weak self] id, image in
                 guard let self, let view, !view.isHiddenOrHasHiddenAncestor else { return }
+                if id.hasPrefix("/"), let entry = view.pilotEntry(id), let date = entry.date, let size = entry.size {
+                    warmPosters.setObject(Poster(date, size, image), forKey: id as NSString,
+                                          cost: image.bytesPerRow * image.height)
+                }
                 view.setImage(image, for: id)
 #if DEBUG
                 if let benchRecentPicture, id.hasPrefix("recent:"), view.visibleIDs.contains(id) {
@@ -449,6 +471,11 @@ import HomeScreenModel
             }
             folderVideos = videos
             inViewVideos = inView
+            for id in ids {
+                guard let poster = warmPosters.object(forKey: id as NSString), let entry = view.pilotEntry(id),
+                      entry.date == poster.date, entry.size == poster.size else { continue }
+                view.setImage(poster.image, for: id)
+            }
             folderPictures.want(ids.filter { $0.hasPrefix("/") }, rest: thumbnailsPaused ? [] : videos,
                                 allowGeneration: !thumbnailsPaused)
             wantFolderCards(ids, in: folder)

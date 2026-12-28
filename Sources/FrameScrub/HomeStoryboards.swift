@@ -35,6 +35,7 @@ extension MediaPresentation {
     private var visible: [Card] = []
     private var scaleWidth: CGFloat = 0
     private var cache: [Request: CGImage] = [:]
+    private var transientSkim: Request?
     private var moments: [Request: [Int]] = [:]
     private var smart: Bool { UserDefaults.standard.bool(forKey: "homeSmartPoster") }
     private var manual = UserDefaults.standard.dictionary(forKey: "homePosterSlots") as? [String: Int] ?? [:]
@@ -52,6 +53,10 @@ extension MediaPresentation {
     private var effective: Mode { temporary ? .sheets : mode }
     private(set) var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "homeStoryboardMode") ?? "") ?? .posters
     var shownCount: Int { overlays.count }
+
+    var benchCovers: [String: CALayer] {
+        overlays.compactMapValues { $0.1 as? CoverLayer }
+    }
 
     var hasPreviewWork: Bool { worker != nil || delay != nil || hover != nil }
 
@@ -281,6 +286,7 @@ extension MediaPresentation {
         temporary = false
         update([])
         browser?.selectVideoCards(mode.index)
+        transientSkim = nil
         cache.removeAll()
         moments.removeAll()
         cancelAction()
@@ -386,6 +392,21 @@ extension MediaPresentation {
             result.append(Request(card: card, format: format))
             remaining -= format.bytes
         }
+        if effective == .cover {
+            // Keep two grids of covers and one foreground skim. Moving the pointer
+            // must never change the requested resolution of a neighbouring card.
+            let grids = budget - CardStoryboard.Format.largeSkim.bytes
+            let available = max(grids / 2, min(grids, visible.count * CardStoryboard.Format.compactSheet.bytes))
+            let format: CardStoryboard.Format = [.skim, .sheet, .compactSheet].first {
+                visible.count * $0.bytes <= available
+            } ?? .compactSheet
+            let active = result.first
+            for card in visible.prefix(available / format.bytes) {
+                let base = Request(card: card, format: format)
+                if base != active { result.append(base) }
+            }
+            return result
+        }
         guard effective != .cinema else { return result }
         let skim = result.first?.card
         let count = visible.count - result.count
@@ -395,7 +416,7 @@ extension MediaPresentation {
             var format = base
             // A small viewport can retain the skim master immediately. Reserve a
             // sheet for every remaining thumbnail before upgrading the next one.
-            if effective == .cover || effective == .sheets {
+            if effective == .sheets {
                 let reserve = (visible.count - result.count - 1) * format.bytes
                 if remaining >= CardStoryboard.Format.skim.bytes + reserve { format = .skim }
             } else {
@@ -431,6 +452,11 @@ extension MediaPresentation {
         var spare = budget - wanted.reduce(0) { $0 + $1.format.bytes }
         var sources: [Request: Request] = [:]
         for target in wanted {
+            // A skim is a temporary replacement, never the backing atlas of a cover.
+            if effective == .cover {
+                if cache[target] != nil { sources[target] = target }
+                continue
+            }
             guard let match = resident(target) else { continue }
             let extra = match.format.bytes - target.format.bytes
             guard extra <= spare else { continue }
@@ -447,6 +473,12 @@ extension MediaPresentation {
             return
         }
         let wanted = requests()
+        // Retire only the extra raster. The cover underneath remains ready on mouse exit.
+        if let transientSkim, !wanted.contains(transientSkim) {
+            cache[transientSkim] = nil
+            moments[transientSkim] = nil
+            self.transientSkim = nil
+        }
         let ready = sources(for: wanted)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -456,6 +488,7 @@ extension MediaPresentation {
         }
         for request in wanted {
             let id = request.card.id
+            if effective == .cover, id == hover, scrub != nil, delay == nil, request != wanted.first { continue }
             let strip = effective == .strips
             let source = ready[request] ?? (id != hover ? resident(request, preview: true) : nil)
             let skimming = id == hover && delay == nil && scrub != nil && request.format != .sheet
@@ -532,6 +565,10 @@ extension MediaPresentation {
                     bytes -= old.format.bytes
                 }
                 assert(bytes <= budget)
+                if effective == .cover, request == wanted.first,
+                   wanted.dropFirst().contains(where: { $0.card == request.card }) {
+                    transientSkim = request
+                }
                 cache[request] = image
                 moments[request] = picks
             } else { failed.insert(request) }

@@ -190,3 +190,27 @@ restoration from JSON and explicit folder opens.
 On the same Mac, the real Home window in --bench-home-updates took 39.12 ms
 of main-thread CPU for the first New Tab including layout. Three Recent visits
 took 16.49, 15.76 and 17.52 ms. Back to Start took 5.04, 8.74 and 6.48 ms.
+
+## Cover tab and pointer stability
+
+Run `.build/debug/FrameScrub --bench-home-updates --verify-cover` on macOS.
+The Apple silicon Debug run used a visible 1540 × 1020 pt window, 232 pt target size
+and two folders of 28 fixture copies each. Each viewport contained 25 cards.
+The test sends the preview pointer callback directly and samples card frames and
+attached layers every 16 ms for 15 samples per return. These are view measurements,
+not display scan-out times.
+
+| Check | Before | After |
+|---|---:|---:|
+| Other cover layers replaced during one skim | 1 | 0 |
+| Ready covers at first sample on folder return | 0/25 | 25/25 |
+| Ready after ten skims (intermediate build retained old skims) | 19/25 | 25/25 |
+
+The three warm tab switches used 9.35, 8.79 and 8.19 ms of main-thread CPU
+inside selectFileTab. No physical Intel measurement was available.
+A cold aspect-fit placeholder measured 218.2 pt across and shrank to 206.2 pt
+when its poster arrived. The warm cache restores the fitted rect before display.
+At the default 480 × 270 BGRA poster size, two folders of 28 cost 27.7 MiB
+before row padding. The folder NSCache targets 32 MiB. Larger posters, more tabs
+or memory pressure can cause misses. Within the separate 64 MiB storyboard budget,
+two sets of 25 sheets at 576 × 324 and one 2880 × 1620 skim cost 53.4 MiB.
