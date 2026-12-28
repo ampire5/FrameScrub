@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 ffmpeg_revision=05c674c9132eb13e65e3fb6e9b4cf1cad1219fd5
 ffmpeg_version=master-${ffmpeg_revision:0:12}
 # renovate: datasource=github-tags depName=videolan/dav1d
-dav1d_version=1.5.5
+dav1d_version=1.6.0
 min=26.0
 arch=${DEPS_ARCH:-$(uname -m)}
 case $arch in
