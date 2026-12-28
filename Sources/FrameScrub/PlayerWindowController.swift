@@ -23,6 +23,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private let gestures: GestureRouter
     private var sequentialScrub = SequentialScrubCoordinator()
     private let mouseMotionInput = PointingMotionCapture()
+    private var capturedClick = VideoClick()
     private var fineScrub = false
     private var remoteSpeedHeld = false
     private var ringShuttle = RingShuttle()
@@ -456,27 +457,42 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         videoView.vrExportTracksForeground = { [weak core] in core?.vrExportTracksForeground ?? false }
         core.onWebPlaybackInterrupted = { [weak self] in self?.webPlaybackInterrupted() }
         buildViews(in: window)
+        window.homeRoot = homeHost
         window.onFirstResponderChange = { [weak self] previous, current in
-            guard let self, seekBar.containsKeyboardFocus(previous) != seekBar.containsKeyboardFocus(current) else { return }
-            refreshRestingPlaybackControls()
+            guard let self else { return }
+            if mouseScrubRequested || motionAxes.held, (previous is NSText) != (current is NSText) { refreshMouseScrub() }
+            if seekBar.containsKeyboardFocus(previous) != seekBar.containsKeyboardFocus(current) {
+                refreshRestingPlaybackControls()
+            }
         }
         window.onRemoteInput = { [weak self, weak window] event in
             guard let self, let window else { return false }
-            let eligible = mouseMotionInput.isActive && canCaptureMouseScrub &&
+            let eligible = capturesPointerButtons &&
                 !(window.firstResponder is NSText) && !slots.isPlaylistShown
+            if event.type == .rightMouseDown, ringShuttle.engaged, canCaptureMouseScrub,
+               !slots.isPlaylistShown {
+                capturedClick.drag()
+                ringShuttle.toggleRelease()
+                showShuttleRelease()
+                return true
+            }
             if event.type == .leftMouseUp {
                 fineScrub = false
                 motionRate = PointingRate()
+                guard eligible else { capturedClick = VideoClick(); return true }
+                if capturedClick.end() == 2 { runBinding(KeyChord(key: "MBTN_LEFT_DBL")) }
                 return true
             }
             guard eligible else { return false }
+            if event.type != .leftMouseDown { capturedClick.drag() }
             switch event.type {
             case .leftMouseDown:
+                capturedClick.begin(count: event.clickCount)
                 fineScrub = true
                 motionRate = PointingRate()
             case .otherMouseDown where event.buttonNumber == 2:
                 runBinding(KeyChord(key: "MBTN_MID"))
-            case .rightMouseDown: runInput(.cyclePause, from: .mouse)
+            case .rightMouseDown: runBinding(KeyChord(key: "MBTN_RIGHT"))
             case .scrollWheel where NativeWheel.isTimed(event.cgEvent):
                 handleScroll(event)
             default: return false
@@ -998,6 +1014,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         updateGeometry(reshapeWindow: false, applyToPicture: virtualBounds == nil)
         if virtualBounds == nil { startCropSampler() }
         videoView.scaleMode = core.config.scaleMode
+        videoView.configureDeinterlacing(core.info?.interlacedFields, config: core.config, cache: core.cache)
         videoView.sharpen = core.config.sharpen
         videoView.artifactSettings = core.config.artifactFilters
         updateColorCorrection()
@@ -1490,8 +1507,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             if !isFullScreen, window.frame != outerFrame { window.setFrame(outerFrame, display: false) }
-            window.toolbar = view.browser.nsToolbar
+            installHomeToolbar(view.browser.nsToolbar, in: window)
         }
+        if isFullScreen { reconcileHomeToolbar() }
         StartupTrace.cost("install Home toolbar and restore frame", cpu: chromeCPU, wall: chromeWall)
         if first {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -1521,6 +1539,22 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             window.layoutIfNeeded()
             window.displayIfNeeded()
             StartupTrace.cost(first ? "home shown (first)" : "home shown", cpu: cpu, wall: wall)
+        }
+    }
+
+    private func installHomeToolbar(_ toolbar: NSToolbar, in window: NSWindow) {
+        if window.toolbar !== toolbar { window.toolbar = toolbar }
+        if !toolbar.isVisible { toolbar.isVisible = true }
+    }
+
+    // AppKit can restore the toolbar from the start of the transition after the
+    // delegate callback. Check the current screen again once that work has finished.
+    private func reconcileHomeToolbar() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, showsHome, let window, let home, !isTerminating else { return }
+            let toolbar = home.browser.nsToolbar
+            guard window.toolbar !== toolbar || !toolbar.isVisible else { return }
+            keepingFrame(window.frame, of: window) { installHomeToolbar(toolbar, in: window) }
         }
     }
 
@@ -2057,7 +2091,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             configureCutEditing()
         }
         if previous.subjectFocusEnabled != global.subjectFocusEnabled { configureSubjectFocus() }
-        if !global.navigationFilmstrip, !miniFilmstripPinned, !fullNavigationFilmVisible { navigationRibbon.clear() }
+        if !global.navigationFilmstrip || previous.navigationFilmstripSeeksOnly != global.navigationFilmstripSeeksOnly,
+           !miniFilmstripPinned, !fullNavigationFilmVisible { navigationRibbon.clear() }
         if previous.navigationFilmstripWidth != global.navigationFilmstripWidth {
             navigationRibbonSize.width.isActive = false
             navigationRibbonSize.width = makeNavigationWidthConstraint(percent: global.navigationFilmstripWidth)
@@ -2114,6 +2149,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         mouseBridge?.apply(config: config, map: inputMap)
         updatePrecisionWheel()   // wheel-precision may have changed
         videoView.scaleMode = config.scaleMode
+        videoView.configureDeinterlacing(core.info?.interlacedFields, config: config, cache: core.cache)
         videoView.sharpen = config.sharpen
         videoView.artifactSettings = core.config.artifactFilters
         artifactFilterPanel?.refresh()
@@ -2620,6 +2656,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
         configureMarkEditing()
         seekBar.onFilmScrubBegan = { [weak self] in
+            self?.dismissSeekOnlyRibbon()
             self?.virtualCut?.playback.wantsPlayback = false
             self?.core.pause()
         }
@@ -2704,7 +2741,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 return virtualCut == nil ? "Enter a time like 1:23.5 or a frame like f1234." : "Enter a time like 1:23.5."
             }
             if virtualCut != nil, case .frame = target { return "Enter a time within the cut, such as 1:23.5." }
-            let origin = navigationPosition
+            let origin: Double?
+            if case .seconds = target { origin = navigationPosition }
+            else { origin = nonSeekNavigationOrigin() }
             defer { recordNavigation(from: origin) }
             positionWillMove()
             core.inputIsFresh = true
@@ -2861,13 +2900,18 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             }
             self?.activityAnalysis?.resumeIfPossible()
         }
-        core.onDisplayReferencesChange = { [weak self] in self?.refreshLowLatency() }
+        core.onDisplayReferencesChange = { [weak self] in
+            guard let self else { return }
+            if core.isPaused { videoView.refinePausedFields(at: core.position) }
+            refreshLowLatency()
+        }
         videoView.effectClock = { [weak self] in self?.core.clock.seconds ?? 0 }
         videoView.onTick = { [weak self] trace, refresh in
             self?.core.tick(traceRefresh: trace, displayRefresh: refresh)
         }
         seekBar.onSeek = { [weak self] fraction in
             guard let self else { return }
+            dismissSeekOnlyRibbon()
             if highlights != nil {
                 watchFromHighlights(seconds: fraction * core.durationSeconds, withContext: false)
                 return
@@ -3114,7 +3158,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     // MARK: Input
 
     func focusVideo() {
-        guard !keyHelp.isOpen, let window, window.firstResponder !== videoView else { return }
+        guard !showsHome, !keyHelp.isOpen, let window, window.firstResponder !== videoView else { return }
         window.makeFirstResponder(videoView)
     }
 
@@ -3159,10 +3203,18 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             if !event.isARepeat { trashFileViewSelection() }
             return true
         }
-        // Home's cards own keyboard navigation. These bindings act on the whole window.
-        guard let command = keyCommand(for: event),
-              command == .showKeys || (command == .toggleSubjectFocusPanel && canUseSubjectFocus) else {
-            return false
+        // A window shortcut may start with a letter, but never interrupt an active name search.
+        guard let command = keyCommand(for: event), window?.attachedSheet == nil else { return false }
+        let browser = home?.browser
+        let onGrid = browser != nil && window?.firstResponder === browser
+        if onGrid, browser?.isTypingName(at: event.timestamp) == true,
+           event.modifierFlags.isDisjoint(with: [.command, .control, .option]) { return false }
+        switch command {
+        case .showKeys: break
+        case .toggleSubjectFocusPanel where canUseSubjectFocus: break
+        case .cycleFullscreen, .setFullscreen, .cycleOntop:
+            guard onGrid else { return false }
+        default: return false
         }
         dispatchKey(event, command: command, stillDown: true)
         return true
@@ -3268,6 +3320,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private func beginSpeedHold() {
+        guard !ringShuttle.engaged else { return }
         core.beginHoldSpeed()
         showPlaybackFeedback(.speed(core.speed * Double(core.direction)), hold: true)
     }
@@ -3412,7 +3465,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             return
         }
         cancelSequentialScrub()
-        let origin = navigationRibbon.isPresenting ? navigationPosition : nil
+        let origin = navigationRibbon.isPresenting ? nonSeekNavigationOrigin() : nil
         if !navigationRibbon.isPresenting { navigationRibbon.clear() }
         sceneFrameOSDToDrop = nil
         seekBar.cancelFilmScroll()
@@ -3432,8 +3485,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         default: break
         }
         let origin: Double? = switch command {
-        case .seek, .keyframeStep, .keyframeBackStep, .markNext, .markPrev, .revertSeek: navigationPosition
-        case .frameStep, .frameBackStep: navigationRibbon.isPresenting ? navigationPosition : nil
+        case .seek, .revertSeek: navigationPosition
+        case .keyframeStep, .keyframeBackStep, .markNext, .markPrev: nonSeekNavigationOrigin()
+        case .frameStep, .frameBackStep: navigationRibbon.isPresenting ? nonSeekNavigationOrigin() : nil
         default: nil
         }
         defer { recordNavigation(from: origin) }
@@ -3533,6 +3587,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             saveArtifactFilters()
         case .toggleArtifactFilterPanel:
             slots.toggleArtifactFilterPanel()
+        case .toggleDeinterlace:
+            preferences.updateCoalesced(["deinterlace"], onError: { [weak self] error in
+                self?.showMessage("Cannot save settings: \(error)", duration: 4)
+            }) { $0.deinterlace.toggle() }
+            showMessage("Deinterlacing: \(videoView.deinterlacingStatus)")
+            refreshStats()
         case .toggleUpscaler:
             do { try preferences.update(["ll-sr"]) { $0.lowLatency.scale = $0.lowLatency.scale == .off ? .auto : .off } }
             catch { showMessage("Cannot save settings: \(error)", duration: 4) }
@@ -3684,7 +3744,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         switch result {
         case let .found(frame):
             sceneFrameOSDToDrop = nil
-            let origin = navigationPosition
+            let origin = nonSeekNavigationOrigin()
             core.jumpToScene(frame: frame)   // exact, keeps play / pause, sets the revert point; glued to locked segments
             sceneFrameOSDToDrop = core.position
             if !recordNavigation(from: origin) {
@@ -3723,7 +3783,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             if !dragging { watchFromHighlights(seconds: seconds, withContext: false) }
             return
         }
-        let originTime = navigationPosition
+        let originTime = nonSeekNavigationOrigin()
         defer { recordNavigation(from: originTime) }
         if seekVirtualCut(to: seconds, continuous: seekBar.isContinuousSeek) {
             if !seekBar.isScrollingFoldedFilm { revealSeekBar() }
@@ -3790,8 +3850,19 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                      rightButton: NSEvent.pressedMouseButtons & 0b10 != 0, phased: !event.phase.isEmpty)
     }
 
+    private var capturesPointerButtons: Bool {
+#if DEBUG
+        if lifecycleBench?.mode == .trackball { return canCaptureMouseScrub }
+#endif
+        return mouseMotionInput.isActive && canCaptureMouseScrub
+    }
+
     private var canCaptureMouseScrub: Bool {
-        playerInFront && core.index != nil && openingURL == nil && !keyHelp.isOpen && !isTerminating
+#if DEBUG
+        if lifecycleBench?.mode == .trackball { return !showsHome && core.index != nil && !(window?.firstResponder is NSText) }
+#endif
+        return playerInFront && core.index != nil && openingURL == nil && !keyHelp.isOpen && !isTerminating
+            && !(window?.firstResponder is NSText)
     }
 
     private func endRemoteSpeed() {
@@ -3805,17 +3876,18 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if request == "speedHoldUp" { endRemoteSpeed(); return }
         // Release must work even after a focus change or while a sheet is opening.
         if request == "modifierUp" {
-            stopRingShuttle()
+            stopRingShuttle(released: canCaptureMouseScrub && motionAxes.held)
             motionAxes.held = false
             motionRate = PointingRate()
             if mouseMotionInput.isActive { CGAssociateMouseAndMouseCursorPosition(0) }
             return
         }
         let parts = request.split(separator: ":", maxSplits: 1)
-        guard canCaptureMouseScrub, !(window?.firstResponder is NSText), let name = parts.first,
+        guard canCaptureMouseScrub, let name = parts.first,
               let command = PointingCommand(rawValue: String(name)) else { return }
+        capturedClick.drag()
         if command == .speedHoldDown {
-            guard !remoteSpeedHeld else { return }
+            guard !remoteSpeedHeld, !ringShuttle.engaged else { return }
             gestures.cancelScrubMomentum()
             remoteSpeedHeld = true
             beginSpeedHold()
@@ -3835,13 +3907,18 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         } else if command == .shuttleEarlier || command == .shuttleLater {
             guard motionAxes.held else { return }
             if !ringShuttle.engaged {
+                ringShuttle = RingShuttle(step: globalConfig.ringShuttleStep, keepPlaying: globalConfig.ringShuttleKeepPlaying)
+                endRemoteSpeed()
                 mouseScrubFlush?.cancel()
                 mouseScrubFlush = nil
                 mouseScrubFrames = 0
                 cancelSequentialScrub()
                 gestures.cancelScrubMomentum()
             }
-            core.ringShuttle(rate: ringShuttle.turn(forward: command == .shuttleLater))
+            let previous = ringShuttle.rate
+            let rate = ringShuttle.turn(forward: command == .shuttleLater)
+            if rate != previous { core.ringShuttle(rate: rate) }
+            if previous == 0 || rate == 0 { showShuttleRelease() }
         } else if command == .switchCamera {
             runInput(.switchCamera, from: .mouse)
         } else if let playback = command.playback(speed: core.speed) {
@@ -3854,10 +3931,21 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
-    private func stopRingShuttle() {
+    private func showShuttleRelease() {
+        if ringShuttle.rate == 0 {
+            showMessage("Shuttle · Paused")
+        } else {
+            showMessage(ringShuttle.keepPlaying
+                ? "Continue on release · Right-click to pause on release"
+                : "Pause on release · Right-click to keep playing")
+        }
+    }
+
+    private func stopRingShuttle(released: Bool = false) {
         guard ringShuttle.engaged else { return }
+        let keep = released && ringShuttle.keepPlaying && ringShuttle.rate != 0
         ringShuttle = RingShuttle()
-        core.endRingShuttle()
+        core.endRingShuttle(keepPlaying: keep)
     }
 
     private func toggleMouseScrub(remember: Bool) {
@@ -3883,7 +3971,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func refreshMouseScrub(announce: Bool = false) {
         guard mouseScrubRequested, canCaptureMouseScrub else {
-            if mouseMotionInput.isActive || (ringShuttle.engaged && !canCaptureMouseScrub) {
+            if mouseMotionInput.isActive || ((motionAxes.held || ringShuttle.engaged) && !canCaptureMouseScrub) {
                 suspendMouseScrub()
                 if announce { showMessage("Mouse Scrub off") }
             }
@@ -3921,6 +4009,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private func suspendMouseScrub() {
+        capturedClick = VideoClick()
         fineScrub = false
         endRemoteSpeed()
         stopRingShuttle()
@@ -3937,6 +4026,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func receiveMouseMotion(_ sample: PointingMotionSample) {
         guard canCaptureMouseScrub else { suspendMouseScrub(); return }
+        applyMouseMotion(sample)
+    }
+
+    private func applyMouseMotion(_ sample: PointingMotionSample) {
         guard !motionAxes.held, !remoteSpeedHeld else { return }
         let motion = sample.scaled(fallback: globalConfig.legacyMotionCalibration,
                                    defaultSensitivity: globalConfig.mouseScrubSensitivity,
@@ -3945,6 +4038,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let frames = motionAxes.frames(x: travel, fps: core.info?.frameRate ?? 30, sensitivity: motion.sensitivity)
         let time = sample.time
         guard frames != 0 else { return }
+        capturedClick.drag()   // The parked pointer may never send a mouseDragged event.
         mouseScrubFrames += frames
         guard mouseScrubFlush == nil else { return }
         // Account for every movement sample. Render the first step immediately and combine closely spaced steps.
@@ -4053,7 +4147,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func applyDeviceScrub(_ frames: Int, ticks: Bool, from source: MouseHaptics.Source, fresh: Bool,
                                   exactPictureOnly: Bool = false) {
-        let origin = navigationPosition
+        let origin = nonSeekNavigationOrigin()
         core.inputIsFresh = fresh
         haptics.from(source) {
             if !scrubVirtualCut(frames) { core.scrub(by: frames, ticks: ticks, skippingUndecodable: !exactPictureOnly) }
@@ -5578,6 +5672,21 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         seekBar.showsFilmstrip && !seekBar.isHidden && seekBar.alphaValue > 0.01
     }
 
+    /// Restrict automatic reveals only. A manually visible timeline still tracks every move.
+    private var seekOnlyRibbon: Bool {
+        globalConfig.navigationFilmstripSeeksOnly && !miniFilmstripPinned && !fullNavigationFilmVisible
+    }
+
+    private func dismissSeekOnlyRibbon() {
+        if seekOnlyRibbon, navigationRibbon.journey != nil { navigationRibbon.clear() }
+    }
+
+    private func nonSeekNavigationOrigin() -> Double? {
+        guard seekOnlyRibbon else { return navigationPosition }
+        dismissSeekOnlyRibbon()
+        return nil
+    }
+
     private var navigationPosition: Double? {
         guard globalConfig.navigationFilmstrip || miniFilmstripPinned || fullNavigationFilmVisible, !showsHome, failureView.isHidden,
               window?.occlusionState.contains(.visible) == true else { return nil }
@@ -6479,7 +6588,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                                                          interval: core.config.autoColorInterval,
                                                          autoDelta: autoColorDelta, saved: core.config.saveColor,
                                                          origin: colorOrigin),
-            sceneSearch: sceneNavigation.statusText)
+            sceneSearch: sceneNavigation.statusText, deinterlacing: videoView.deinterlacingStatus)
         var stash: StashDetailsState?
         if case let .stash(sceneID, _) = origin, let details = stashSession?.details, details.sceneID == sceneID {
             stash = details.state
@@ -6616,6 +6725,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         filmstripLoader?.resume()
         videoView.diagnosticPlaybackChanged(playing: !core.isPaused)
         videoView.setVRTransportPlaying(!core.isPaused)
+        if core.isPaused && !wasPaused { videoView.refinePausedFields(at: core.position) }
         refreshLowLatency()
         pushPluginState(force: virtualCut == nil || core.isPaused != wasPaused)
         if core.isPaused != wasPaused {
@@ -6705,9 +6815,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             LLPresentation.canInterpolate(frame: frame.number, next: $0.number, start: start, end: end,
                                           playing: !core.isPaused, speed: core.speed, direction: core.direction)
         } ?? false
-        var settings = core.config.lowLatency.forPlayback(playing: !core.isPaused)
+        // LL consumes raw buffers and would replace the corrected picture with a combed one.
+        let correctingFields = core.config.deinterlace && core.info?.interlacedFields != nil
+        var settings = correctingFields ? LowLatencyVideoSettings() : core.config.lowLatency.forPlayback(playing: !core.isPaused)
         if core.config.videoSync == .displayResample { settings.intermediateFrames = 0 }
-        videoView.lowLatency.noiseOnPause = core.config.lowLatency.noiseActive && !settings.noiseActive
+        videoView.lowLatency.noiseOnPause = !correctingFields && core.config.lowLatency.noiseActive && !settings.noiseActive
         var noiseReferences: [TemporalNoiseReference] = []
         if settings.noiseActive {
             // M4 Max/macOS27.2 TNF query: one previous, two next frames. At most three retained references.
@@ -6746,7 +6858,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         stopViewingCursorHide()
     }
     func windowDidResignKey(_ notification: Notification) {
-        endRemoteSpeed()
+        suspendMouseScrub()
         if !measuresHighlightsInVisibleWindow {
             reviews.resignFocus()
         }
@@ -6806,6 +6918,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
     func windowDidBecomeKey(_ notification: Notification) {
+        if let window, window.attachedSheet == nil, window.firstResponder == nil || window.firstResponder === window,
+           playerInFront, core.index != nil { focusVideo() }
         updatePrecisionWheel()
         updateViewingVisibility()
         refreshViewingCursor()
@@ -6821,6 +6935,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func windowDidEnterFullScreen(_ notification: Notification) {
         seekBar.transport.updateFullscreen(true)
         followFullScreenTitlebar(true)
+        reconcileHomeToolbar()
         refreshViewingCursor()
         refreshRestingPlaybackControls()
         updatePrecisionWheel()
@@ -6832,6 +6947,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         // Home shown, full screen, back to the video, out of full screen: the video's window has its title bar again,
         // and its content (the back button, the OSD, the slots' tops) must start below it, not under it.
         if !showsHome { window?.styleMask.remove(.fullSizeContentView) }
+        else { reconcileHomeToolbar() }
         refreshRestingPlaybackControls()
         updatePrecisionWheel()
     }
@@ -6910,9 +7026,14 @@ private final class PlaybackControlsWindow: NSWindow {
         if tracksRelease, NSEvent.pressedMouseButtons == 0 { onPointerActivity?(.leftMouseUp) }
     }
 
+    weak var homeRoot: NSView?
     var onFirstResponderChange: ((NSResponder?, NSResponder?) -> Void)?
 
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        // A delayed browser reload or filter completion can still request focus after
+        // the grid was parked. Preserve the active editor, controls or video instead.
+        if let homeRoot, homeRoot.isHidden, let view = responder as? NSView,
+           view === homeRoot || view.isDescendant(of: homeRoot) { return false }
         let previous = firstResponder
         let accepted = super.makeFirstResponder(responder)
         if previous !== firstResponder { onFirstResponderChange?(previous, firstResponder) }
@@ -7579,6 +7700,15 @@ extension PlayerWindowController {
     func useBenchHover(_ sample: PreviewImage) { hoverOriginal = sample }
     var benchAnalysisWaiterCount: Int { pluginAnalysisVersionWaiters.count }
 #if DEBUG
+    func benchSetMiniPin(_ pinned: Bool) {
+        miniFilmstripPinned = pinned
+        applyMiniFilmstripSelection()
+        if !pinned { navigationRibbon.clear() }
+    }
+    var benchFineScrub: Bool { fineScrub }
+    func benchBallMovement() {
+        applyMouseMotion(PointingMotionSample(x: 800, y: 0, time: ProcessInfo.processInfo.systemUptime))
+    }
     var benchEditorLoaded: Bool { activeEditor != nil }
     var benchSubjectFocusLoaded: Bool { activeSubjectFocus != nil }
     var benchOriginalReady: Bool { activeEditor?.original?.originalReady == true }

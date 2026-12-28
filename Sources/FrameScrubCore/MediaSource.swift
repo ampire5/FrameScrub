@@ -10,6 +10,7 @@ public final class MediaSource {
     public let width: Int
     public let height: Int
     public let bitDepth: Int
+    public let interlacedFields: FieldOrder?
     public let rotationClockwise: Int
     /// Width / height of one coded pixel (SAR); 1 when the file does not say.
     public let sampleAspect: Double
@@ -36,7 +37,7 @@ public final class MediaSource {
 
     init(url: URL, readCache: ReadCache? = nil, cached: Bool = true, noParse: Bool = false, readAhead: Bool = true,
          hlsSession: HLSMediaSession?, hlsRead: HLSReadInterrupt? = nil, audioOnly: Bool = false,
-         preferredAudio: Int32? = nil) throws {
+         preferredAudio: Int32? = nil, videoWorker: Bool = false) throws {
         let cache: ReadCache?
         let reader: AVIOReader?
         let hls: HLSDemuxInput?
@@ -57,6 +58,12 @@ public final class MediaSource {
             var context: UnsafeMutablePointer<AVFormatContext>? = allocated
             var options: OpaquePointer?
             defer { av_dict_free(&options) }
+            // A video worker consumes a separate FrameIndex. Metadata, track selection,
+            // exact index scans and clip remuxes must still see the complete container.
+            if videoWorker && !noParse && !audioOnly {
+                av_dict_set(&options, "skip_attachments", "1", 0)
+                av_dict_set(&options, "lazy_frag_index", "1", 0)
+            }
             if url.pathExtension.lowercased() == "gif" {
                 // A positive GIF delay can be one centisecond. Keep the demuxer's default for missing/zero delays.
                 av_dict_set(&options, "min_delay", "1", 0)
@@ -100,6 +107,11 @@ public final class MediaSource {
         audioStreamIndex = audio >= 0 ? audio : nil
         width = Int(parameters.width)
         height = Int(parameters.height)
+        switch parameters.field_order {
+        case AV_FIELD_TT, AV_FIELD_TB: interlacedFields = .topFirst
+        case AV_FIELD_BB, AV_FIELD_BT: interlacedFields = .bottomFirst
+        default: interlacedFields = nil
+        }
         bitDepth = Int(cff_pix_fmt_depth(parameters.format))
         rotationClockwise = Int(cff_stream_rotation_cw(stream))
         let sar = audioOnly ? AVRational(num: 1, den: 1) : av_guess_sample_aspect_ratio(fc, stream, nil)

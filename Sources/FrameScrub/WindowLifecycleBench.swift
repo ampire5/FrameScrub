@@ -7,6 +7,7 @@ import Synchronization
 final class WindowLifecycleBench: Sendable {
     enum Mode: String {
         case home, launch, picture, open, close, hover, cursor
+        case trackball, toolbar
         case localCut = "local-cut"
         case infoPanel = "info-panel"
         case sequentialScrub = "sequential-scrub"

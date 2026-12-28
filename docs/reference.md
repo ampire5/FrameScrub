@@ -21,7 +21,10 @@ To open a video, find a frame, return after a seek and save a still, follow [Fin
 | Input | Action |
 |---|---|
 | Two-finger horizontal swipe (trackpad) | Pause and step frames (faster swipe = bigger steps) |
-| ⌃⌥S | Toggle Mouse Scrub for the current video. Horizontal mouse movement steps frames with the pointer hidden. Esc leaves the mode. |
+| ⌃⌥S | Toggle Mouse Scrub. Capture follows video and camera changes and hides the playlist. Horizontal mouse movement steps frames with the pointer hidden. Esc leaves the mode. |
+| Y | Switch between paired cameras. |
+| Mouse Scrub | Hold left for ¼-speed linear scrubbing. Double-click without scrubbing to show the video in its folder. Right click toggles playback by default. The TB900 remote profile assigns upper left to hold-speed and left + ring to auto color strength. MouseService sets the percentage per step for correction and volume. |
+| TB900 with the remote profile | Top row 2 switches cameras. Hold the shuttle button (lower left in the TB900 ring profile) and turn the ring in either direction. Upper right remains the modifier. Each click changes speed by 0.05× up to 1× by default, then 1.25, 1.5, 2, 3, 4, 6, 8×. Release to pause by default. Right-click while moving to switch between pausing and continuing for this release only. The centre always pauses. See Settings → Scrolling → Ring shuttle. |
 | ⌃⌥⇧S | Toggle Mouse Scrub on file open. Settings → Scrolling has the sensitivity and auto-activation switch. |
 | Playback → Mouse Scrub Sensitivity | Pick a multiplier or use Custom to enter an exact value in Settings → Scrolling. |
 | … with Shift (trackpad) | Fast frame scrubbing (×`scrub-fast-multiplier`) |
@@ -408,7 +411,9 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   The same actions are in its context menu. Folding by command suppresses immediate re-opening until the pointer
   leaves the zone. Pinning the film does not force the playback chrome to remain visible.
 - **Settings → Speed & Seeking → Auto-Show Mini Filmstrip** is on by default. It shows the first
-  origin and latest landing of a series of jumps or scrubs on a whole-file scale, with nearby cached pictures when
+  origin and latest landing of a series of jumps or scrubs on a whole-file scale. Enable **Time Jumps Only**
+  to show it for time seeks (←/→, Go To time or revert seek) and dismiss it on scrub or frame step.
+  The master shortcut ⌥⌘L preserves this choice. The strip uses nearby cached pictures when
   available. The center tile marks the landing. Width and height can be set independently in the same settings section.
   The pin button opens and pins the full filmstrip. An open filmstrip shows the two marks on its own track.
   Mouse-wheel scrolling selects adjacent loaded thumbnails already displayed in the film (vertical mouse direction
@@ -653,7 +658,7 @@ export or clear the active playback restriction to use the review.
   change the interval, hold a tile or press Space to compare the two angles, and press R to replay.
   Click or press Return to open the pictured frame. Esc returns to the original frame and playback state.
 - **Smart Director** pairs synchronously started files in one folder with matching titles and distinct
-  camera markers such as `CAM1` and `CAM 2`. Press `Ctrl+Shift+C` or choose **Playback → Switch Camera**.
+  camera markers such as `CAM1` and `CAM 2`. Press `Y` or `Ctrl+Shift+C`, or choose **Playback → Switch Camera**.
   The first press finds the pair and changes to the other angle at the current source time. Press again to
   return at the new playhead time. The switch preserves play or pause and requires the destination MP4 or MOV
   to provide an exact index and cover that time. In Highlights, **Find Pair…** exposes explicit camera selection
@@ -686,8 +691,16 @@ scrub-accel=yes                 # no: no acceleration — one frame per wheel no
 scrub-sequential=no             # yes: show ready source frames in order and skip ahead when the cache or display falls behind
 scrub-trackpad-momentum=no     # yes: let a horizontal two-finger scrub over the video continue after release
 scrub-trackpad-momentum-distance=1  # 0.5…2: distance multiplier after release
+ring-shuttle-step=0.05          # 0.02 (starts at 0.04×), 0.05, 0.1 or 0.25 below normal speed, forward and reverse
+ring-shuttle-keep-playing=no    # yes continues at the selected speed and direction on release
 mouse-scrub-auto=no             # yes: enable Mouse Scrub when opening a video
-mouse-scrub-sensitivity=0.25    # 0.05…10: multiplier on raw horizontal mouse movement before scrub acceleration
+tb900-ball-stroke-units=0      # median absolute horizontal Game Controller travel, 240…24000 or 0 for general sensitivity
+tb900-ball-seconds=1           # linear seconds per calibrated stroke, 0.1…10 or 0 for general sensitivity
+tb900-ball-acceleration=no     # enable after calibrating linear mouse scrub sensitivity
+tb900-ball-threshold=12000     # 100…200000 horizontal input units/s, full boost at 3x threshold
+tb900-ball-max-gain=2.5        # 1…2.5 times linear travel
+tb900-ring-acceleration=yes    # timed ring frame commands from MouseService
+mouse-scrub-sensitivity=0.25    # 0.001…10: horizontal mouse travel, 240 input units per second of video at 1×, independent of trackpad settings
 wheel-precision=no              # yes: Logitech mice get free spin and Precision Scroll (or the ratchet, by SmartShift) in the player
 wheel-precision-mode=frames     # frames | fps — Precision Scroll scrubs wheel-precision-frames a notch, or wheel-precision-time of video
 wheel-precision-frames=6        # 0.5…6: frames a notch of Precision Scroll moves a plain scrub (6 = a frame per wheel event)
@@ -715,6 +728,7 @@ export-threads=4                # 1…64, frames the A-B export encodes at once
 volume=100                      # 0…100
 seek-mode=keyframe              # keyframe | exact (relative seeks and seek-bar clicks)
 navigation-filmstrip=yes        # yes | no — briefly show nearby frames and position during timeline navigation
+navigation-filmstrip-seeks-only=no # yes limits automatic reveals to time jumps and excludes scrubbing
 navigation-filmstrip-width=49%  # 10–100% of the available video width
 navigation-filmstrip-height=106 # 60–320 pt — height of the temporary filmstrip
 scene-threshold=45             # 0…255 — how different two keyframes must be to check for a scene cut between them (Shift+↑ / Shift+↓)
@@ -786,6 +800,9 @@ ll-interpolation=1             # 1 (off) | 2 | 4 times source frame rate; forwar
 temporal-noise=no              # Apple temporal noise reduction at native resolution, including supported 4K/HDR
 temporal-noise-strength=0.5    # 0…1; higher can smooth fine texture
 temporal-noise-mode=paused    # paused | always; paused refines after stopping, always is experimental
+deinterlace-method=match        # match | bwdif | bwdecomb | yadif, one output picture per source timestamp
+deinterlace-temporal=yes        # Field Match only, use the previous frame if cached
+deinterlace=yes                 # automatically correct combing on screen for interlaced sources, including pause and scrub
 sharpen=0.3                     # 0…1, extra sharpness after upscaling on screen
 artifact-enabled=yes            # yes | no; A/B master switch, modes default off
 artifact-antiring=off           # off | luma | edge | directional; edge cleanup
@@ -1101,6 +1118,15 @@ and copied frames (`save-color=yes`) get the file's colour.
   becomes available; it never starts another decoder or holds the clock. Missing/late/unsupported results keep the
   original. Noise reduction is not a dedicated deblocking algorithm and may smooth textures. Frame interpolation is
   explicitly bypassed while this experiment is enabled. Settings > Display or View > Apple Low Latency controls it.
+- ⇧D (`toggle-deinterlace`) switches automatic deinterlacing on or off globally. Settings → Display
+  → Picture → Deinterlacing method chooses Field Match (default), BWDIF Metal for
+  interlaced motion, BWDecomb Metal for mixed material or YADIF Metal. Only Field Match can turn off
+  use of the previous frame. All Metal methods need the previous and next frames in
+  cache. Field Match covers missing neighbours and pending results, including while
+  scrubbing. On pause the picture updates when the neighbours arrive. All three retain
+  the source frame rate. Press `i` and check Picture → Deinterlacing for the active method. The artifact filter
+  switch (`n`) leaves this setting alone. On interlaced sources automatic
+  deinterlacing takes priority over Apple low-latency effects.
 - `u` toggles Apple LL SR off/automatic; `U` cycles off/automatic/1.5/2/4. Additional scaling sharpening is
   bypassed for Apple-processed output to avoid sharpening twice.
 - Colour correction (`v`, `c`) is applied on screen only, after HDR tone mapping and before scaling ; on a 4K frame it costs about 0.3 ms of GPU time per frame, and `c` analyses

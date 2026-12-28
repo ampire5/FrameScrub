@@ -251,7 +251,7 @@ public final class GridPreviewDecoder {
             [cancellation, shouldYield = source.shouldYield] in
             cancellation.isCancelled || shouldYield()
         }
-        let media = try MediaSource(url: source.url, readCache: cache, readAhead: false)
+        let media = try MediaSource(url: source.url, readCache: cache, readAhead: false, hlsSession: nil, videoWorker: true)
         let cursor = try VideoDecoder(source: media, index: source.index, preferHardware: true,
                                       allowVideoToolboxBackend: true, softwareThreads: 1)
         cursor.diagnosticRole = "highlights-grid"

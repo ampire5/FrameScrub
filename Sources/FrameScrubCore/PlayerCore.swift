@@ -531,7 +531,10 @@ public final class PlayerCore {
                                  estimatedFrameBytes: source.estimatedFrameBytes,
                                  playbackLookahead: max(8, Int(source.frameRate * 2)),
                                  preferHardware: config.hwdec.prefersHardware, readCache: readCache,
-                                 policy: networkPolicy, frameRate: source.frameRate, prefersPackedOutput: cacheCompression,
+                                 policy: networkPolicy, frameRate: source.frameRate,
+                                 // FFmpeg Metal needs P010 integer texture views, even when switching
+                                 // methods after opening the file. Keep packed HEVC for progressive sources.
+                                 prefersPackedOutput: cacheCompression && source.interlacedFields == nil,
                                  hlsSession: prepared.hlsSession)
         filler.onInsert = { [weak self] n in
             DispatchQueue.main.async { self?.frameInserted(n, session: current) }
@@ -1389,7 +1392,7 @@ public final class PlayerCore {
         case .toggleSegmentLock: toggleSegmentLock()
         case .scrub, .cycleFullscreen, .setFullscreen, .cycleOntop, .stats, .quit, .ignore,
              .zoom, .zoomReset, .vrAuto, .vr180, .vr360, .vrOrdinary, .vrNextEye, .vrStabilization, .vrLevelView, .vrTiltLeft, .vrTiltRight, .vrRaiseViewer, .vrLowerViewer,
-             .playlistPrev, .playlistNext, .togglePlaylist, .cyclePlaylistSort, .playlistFilter, .deleteFile, .closeFile, .showInFolder, .cycleABLoopMode, .toggleArtifactFilters, .saveArtifactFilters, .toggleArtifactFilterPanel, .toggleUpscaler, .cycleUpscaler, .cycleMouseProfile, .toggleVibrance, .toggleAutoColor, .saveAutoColor, .saveVibrance, .resetColor, .toggleScrubAudio, .toggleScrubAudioPitch, .toggleSubjectFocus, .cycleSubjectFocus, .toggleSubjectFocusPanel, .cycleAspect, .windowScale, .windowFit,
+             .playlistPrev, .playlistNext, .togglePlaylist, .cyclePlaylistSort, .playlistFilter, .deleteFile, .closeFile, .showInFolder, .cycleABLoopMode, .toggleArtifactFilters, .saveArtifactFilters, .toggleArtifactFilterPanel, .toggleDeinterlace, .toggleUpscaler, .cycleUpscaler, .cycleMouseProfile, .toggleVibrance, .toggleAutoColor, .saveAutoColor, .saveVibrance, .resetColor, .toggleScrubAudio, .toggleScrubAudioPitch, .toggleSubjectFocus, .cycleSubjectFocus, .toggleSubjectFocusPanel, .cycleAspect, .windowScale, .windowFit,
              .revealFrames, .goTo, .holdSpeed, .showKeys, .sceneStep, .sceneBackStep,
              .highlights, .livingGrid, .cameraMosaic, .instantReplay, .sceneAtlas, .activityMap, .nextActivity, .previousActivity, .switchCamera,
              .addAutoColorStrength, .addVibranceStrength, .addArtifactStrength, .scrubEdge, .pluginAction: break
@@ -1586,15 +1589,20 @@ public final class PlayerCore {
     /// Signed playback rate selected by a spring-return jog/shuttle control.
     public func ringShuttle(rate: Double) {
         guard index != nil, rate.isFinite else { return }
+        heldFrom = nil   // A later hold release must not restore the pre-shuttle rate.
         applyShuttle(PlayState(paused: rate == 0, direction: rate < 0 ? -1 : 1, speed: abs(rate)))
+        delegate?.playerStateDidChange(self)
     }
 
-    public func endRingShuttle() {
+    public func endRingShuttle(keepPlaying: Bool = false) {
         guard index != nil else { return }
+        shuttleSpeed = false
+        if keepPlaying && !isPaused { return }  // Keep the running clock and audio continuous.
         pause()
         direction = 1
-        setSpeed(1)
+        applySpeed(1)
         feedback(.pause)
+        delegate?.playerStateDidChange(self)
     }
 
     private func applyShuttle(_ next: PlayState) {
@@ -1748,9 +1756,13 @@ public final class PlayerCore {
     private func frameInserted(_ n: Int, session current: Int) {
         guard current == session else { return }
         defer { if n == position { updateExportForegroundDecode() } }
-        if config.lowLatency.forPlayback(playing: !isPaused).noiseActive, n != position, n >= position - 1, n <= position + 2 {
-            onDisplayReferencesChange?()
-        }
+        let metalFields = config.deinterlaceMethod != .match
+        let fieldReady = isPaused && displayedFrame == position && config.deinterlace &&
+            (n == position - 1 && (config.deinterlaceTemporal || metalFields) || n == position + 1 && metalFields) &&
+            info?.interlacedFields != nil
+        let noiseReady = n != position && n >= position - 1 && n <= position + 2 &&
+            config.lowLatency.forPlayback(playing: !isPaused).noiseActive
+        if fieldReady || noiseReady { onDisplayReferencesChange?() }
         guard n == position || n == pendingScreenshot?.frame || n == pendingCopy?.frame || seekTimer.isRunning,
               let frame = cache.frame(n) else { return }
         // Spec §3.2: while a seek series has not reached its target, a decoded frame between the picture and

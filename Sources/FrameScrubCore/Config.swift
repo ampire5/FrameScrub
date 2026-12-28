@@ -118,6 +118,8 @@ public struct Config: Equatable, Sendable {
     /// Legacy configuration values retained when no service profile has been supplied.
     public var legacyMotionCalibration = PointingMotionCalibration()
     public var legacyTimedWheelAcceleration = true
+    public var ringShuttleStep = RingShuttle.Step.fine
+    public var ringShuttleKeepPlaying = false
     public var mouseScrubAuto = false
     public var mouseScrubSensitivity = 0.25
     public static let mouseScrubSensitivityRange = 0.001...10.0
@@ -150,6 +152,9 @@ public struct Config: Equatable, Sendable {
     public var sceneCheckTime = 1.0
     /// Seconds one press may search; then it stops and says how far it looked.
     public var sceneSearchTime = 4.0
+    public var deinterlace = true
+    public var deinterlaceTemporal = true
+    public var deinterlaceMethod = DeinterlaceMethod.match
     public var hwdec = HardwareDecoding.auto
     /// Gentle reading of network volumes (`NetworkPolicy`).
     public var networkMode = NetworkMode.auto
@@ -230,6 +235,7 @@ public struct Config: Equatable, Sendable {
     public var pluginOpenAllowed = ""
     public var preview = true
     public var navigationFilmstrip = true
+    public var navigationFilmstripSeeksOnly = false
     public var navigationFilmstripWidth = 49.0
     public var navigationFilmstripHeight = 106.0
     public var previewWidth = 240.0
@@ -331,6 +337,7 @@ public struct Config: Equatable, Sendable {
         "cache-size", "read-cache", "volume", "resume-playback", "playlist-autoadvance", "autoplay", "activate-on-open", "playlist-sort", "playlist-font-size", "playlist-view", "playlist-strip-return", "home-card-size", "recent-count", "home-sidebar", "session-restore", "icon-set", "single-instance", "home-tab", "stash-url", "stash-api-key", "stash-path-map", "stash-stream", "cut-editor", "export-tools", "mark-editing", "subject-focus", "external-catalogs", "stash-library", "plugin-startup", "plugin-open-allowed", "slot-left", "slot-right", "slot-bottom", "slot-reveal-distance", "slot-flash", "mouse-profile", "seek-mode", "scene-threshold", "scene-lookahead", "scene-check-time", "scene-search-time", "hwdec", "network-mode",
         "scrub-px-per-frame", "scrub-accel-from", "scrub-accel-max", "scrub-invert", "scrub-fast-multiplier", "scrub-accel",
         "scrub-sequential",
+        "ring-shuttle-step", "ring-shuttle-keep-playing",
         "mouse-scrub-auto", "mouse-scrub-sensitivity", LegacyPointingPreferences.motionAcceleration, LegacyPointingPreferences.timedWheelAcceleration,
         LegacyPointingPreferences.motionThreshold, LegacyPointingPreferences.motionGain, LegacyPointingPreferences.motionUnits, LegacyPointingPreferences.motionSeconds,
         "scrub-trackpad-momentum", "scrub-trackpad-momentum-distance", "wheel-precision", "wheel-precision-mode", "wheel-precision-frames", "wheel-precision-time",
@@ -338,8 +345,8 @@ public struct Config: Equatable, Sendable {
         "frame-format", "jpeg-quality", "heic-quality", "frame-dir", "frame-template", "export-threads",
         "export-mode", "export-every", "export-fps", "export-scale", "export-sharp", "export-skip-blurry", "export-sharp-threshold", "export-sharp-neighbours",
         "export-skip-duplicates", "export-duplicate-change", "clip-template", "clip-read-limit", "clip-mode", "clip-confirm",
-        "preview", "preview-width", "navigation-filmstrip", "navigation-filmstrip-width", "navigation-filmstrip-height",
-        "scale", "sharpen", "prefer-stream-bitrate",
+        "preview", "preview-width", "navigation-filmstrip", "navigation-filmstrip-seeks-only", "navigation-filmstrip-width", "navigation-filmstrip-height",
+        "scale", "sharpen", "deinterlace", "deinterlace-method", "deinterlace-temporal", "prefer-stream-bitrate",
         "artifact-grain", "artifact-grain-amount", "artifact-grain-size", "artifact-grain-base", "artifact-grain-adaptation", "artifact-enabled", "artifact-antiring", "artifact-deband", "artifact-chroma", "artifact-strength", "artifact-antiring-strength", "artifact-deband-strength", "artifact-deband-threshold", "artifact-deband-radius", "artifact-deband-iterations", "artifact-texture-protection", "artifact-chroma-strength", "artifact-compare", "artifact-dither",
         "ll-sr", "ll-interpolation", "temporal-noise", "temporal-noise-strength", "temporal-noise-mode", "save-scale",
         "vibrance", "vibrance-on", "auto-color", "auto-color-strength", "auto-color-filters", "auto-color-vibrance-gain", "auto-color-interval", "auto-color-threshold", "auto-color-full", "save-color", "ontop", "stats-font-size",
@@ -401,6 +408,9 @@ public struct Config: Equatable, Sendable {
         case "scene-lookahead": return String(sceneLookahead)
         case "scene-check-time": return formatNumber(sceneCheckTime)
         case "scene-search-time": return formatNumber(sceneSearchTime)
+        case "deinterlace-method": return deinterlaceMethod.rawValue
+        case "deinterlace-temporal": return yesNo(deinterlaceTemporal)
+        case "deinterlace": return yesNo(deinterlace)
         case "hwdec": return hwdec.rawValue
         case "network-mode": return networkMode.rawValue
         case "prefer-stream-bitrate": return yesNo(preferStreamBitrate)
@@ -411,6 +421,8 @@ public struct Config: Equatable, Sendable {
         case LegacyPointingPreferences.motionGain: return formatNumber(legacyMotionCalibration.maximumGain)
         case LegacyPointingPreferences.motionAcceleration: return yesNo(legacyMotionCalibration.accelerates)
         case LegacyPointingPreferences.timedWheelAcceleration: return yesNo(legacyTimedWheelAcceleration)
+        case "ring-shuttle-step": return ringShuttleStep.rawValue
+        case "ring-shuttle-keep-playing": return yesNo(ringShuttleKeepPlaying)
         case "mouse-scrub-auto": return yesNo(mouseScrubAuto)
         case "mouse-scrub-sensitivity": return formatNumber(mouseScrubSensitivity)
         case "scrub-accel-from": return formatNumber(scrub.accelFrom)
@@ -452,6 +464,7 @@ public struct Config: Equatable, Sendable {
         case "clip-confirm": return yesNo(clipConfirm)
         case "preview": return yesNo(preview)
         case "navigation-filmstrip": return yesNo(navigationFilmstrip)
+        case "navigation-filmstrip-seeks-only": return yesNo(navigationFilmstripSeeksOnly)
         case "navigation-filmstrip-width": return formatNumber(navigationFilmstripWidth) + "%"
         case "navigation-filmstrip-height": return formatNumber(navigationFilmstripHeight)
         case "preview-width": return formatNumber(previewWidth)
@@ -581,6 +594,8 @@ public struct Config: Equatable, Sendable {
         case LegacyPointingPreferences.motionGain: guard let v = double(1...2.5) else { return false }; legacyMotionCalibration.maximumGain = v
         case LegacyPointingPreferences.motionAcceleration: guard let v = bool() else { return false }; legacyMotionCalibration.accelerates = v
         case LegacyPointingPreferences.timedWheelAcceleration: guard let v = bool() else { return false }; legacyTimedWheelAcceleration = v
+        case "ring-shuttle-step": guard let v = RingShuttle.Step(rawValue: value) else { return false }; ringShuttleStep = v
+        case "ring-shuttle-keep-playing": guard let v = bool() else { return false }; ringShuttleKeepPlaying = v
         case "mouse-scrub-auto": guard let v = bool() else { return false }; mouseScrubAuto = v
         case "mouse-scrub-sensitivity":
             guard let v = double(Self.mouseScrubSensitivityRange) else { return false }
@@ -618,6 +633,11 @@ public struct Config: Equatable, Sendable {
         case "scene-lookahead": guard let v = int(0...1000) else { return false }; sceneLookahead = v
         case "scene-check-time": guard let v = double(0...30) else { return false }; sceneCheckTime = v
         case "scene-search-time": guard let v = double(0.5...120) else { return false }; sceneSearchTime = v
+        case "deinterlace-method":
+            guard let v = DeinterlaceMethod(rawValue: value.lowercased()) else { return false }
+            deinterlaceMethod = v
+        case "deinterlace-temporal": guard let v = bool() else { return false }; deinterlaceTemporal = v
+        case "deinterlace": guard let v = bool() else { return false }; deinterlace = v
         case "hwdec": guard let v = HardwareDecoding(rawValue: value.lowercased()) else { return false }; hwdec = v
         case "network-mode": guard let v = NetworkMode(rawValue: value.lowercased()) else { return false }; networkMode = v
         case "prefer-stream-bitrate": guard let v = bool() else { return false }; preferStreamBitrate = v
@@ -671,6 +691,7 @@ public struct Config: Equatable, Sendable {
         case LegacyPointingPreferences.editingModifiersSwap: guard let v = bool() else { return false }; editingControllerSwapsKnobModifiers = v
         case "preview": guard let v = bool() else { return false }; preview = v
         case "navigation-filmstrip": guard let v = bool() else { return false }; navigationFilmstrip = v
+        case "navigation-filmstrip-seeks-only": guard let v = bool() else { return false }; navigationFilmstripSeeksOnly = v
         case "navigation-filmstrip-width":
             let hasPercent = value.hasSuffix("%")
             let number = hasPercent ? String(value.dropLast()).trimmingCharacters(in: .whitespaces) : value

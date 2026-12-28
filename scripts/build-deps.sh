@@ -11,10 +11,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Pin the development branch by commit so the prebuilt archive still identifies an exact build.
-ffmpeg_revision=5846b863c809e37b3493732008e1917b3678c792
+ffmpeg_revision=d65878e7c9faa64797dcbed7d0a9ba478ac559fe
 ffmpeg_version=master-${ffmpeg_revision:0:12}
 # renovate: datasource=github-tags depName=videolan/dav1d
-dav1d_version=1.5.5
+dav1d_version=1.6.0
 min=26.0
 arch=${DEPS_ARCH:-$(uname -m)}
 case $arch in
@@ -22,11 +22,12 @@ case $arch in
     x86_64) cpu_family=x86_64 ;;
     *) echo "error: DEPS_ARCH is $arch, not arm64 or x86_64" >&2; exit 1 ;;
 esac
+xcrun metal --version >/dev/null || { echo "Install Xcode Metal Toolchain (xcodebuild -downloadComponent MetalToolchain)" >&2; exit 1; }
 prefix=${FRAMESCRUB_DEPS:-$PWD/.deps/$arch}
 rm -rf "$prefix"
 src=$prefix/src
 mkdir -p "$src"
-jobs=${DEPS_JOBS:-$(sysctl -n hw.ncpu)}
+jobs=${DEPS_JOBS:-$(( ( $(sysctl -n hw.physicalcpu) + 1 ) / 2 ))}
 # Only this prefix: Homebrew's libraries must not leak into the static link.
 export PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig
 unset PKG_CONFIG_PATH
@@ -36,6 +37,7 @@ git -c advice.detachedHead=false clone -q --depth 1 -b "$dav1d_version" https://
 git init -q "$src/ffmpeg"
 git -C "$src/ffmpeg" fetch -q --depth 1 https://github.com/FFmpeg/FFmpeg.git "$ffmpeg_revision"
 git -C "$src/ffmpeg" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+git -C "$src/ffmpeg" apply "$PWD"/third_party/ffmpeg/*.patch
 # Expose the pinned snapshot through av_version_info().
 echo "$ffmpeg_version" >"$src/ffmpeg/FF_VERSION"
 
@@ -60,16 +62,16 @@ endian = 'little'
 EOF
 meson setup "$src/dav1d/build" "$src/dav1d" --cross-file "$src/$arch.meson" --prefix "$prefix" --libdir lib \
     --buildtype release --default-library static -Denable_tools=false -Denable_tests=false >/dev/null
-ninja -C "$src/dav1d/build" install >/dev/null
+ninja -j "$jobs" -C "$src/dav1d/build" install >/dev/null
 
 (
     cd "$src/ffmpeg"
     ./configure --prefix="$prefix" --arch="$cpu_family" --target-os=darwin --enable-cross-compile --cc="clang -arch $arch" \
         --extra-cflags="-mmacosx-version-min=$min" --extra-ldflags="-mmacosx-version-min=$min" \
         --pkg-config=pkg-config --pkg-config-flags=--static --enable-static --disable-shared \
-        --disable-autodetect --enable-videotoolbox --enable-audiotoolbox --enable-zlib --enable-bzlib --enable-iconv \
+        --disable-autodetect --enable-metal --enable-videotoolbox --enable-audiotoolbox --enable-zlib --enable-bzlib --enable-iconv \
         --enable-libdav1d --disable-programs --disable-doc --disable-avdevice \
-        --disable-filters --enable-filter=abuffer,abuffersink,aformat,aresample,dynaudnorm \
+        --disable-filters --enable-filter=abuffer,abuffersink,aformat,aresample,dynaudnorm,buffer,buffersink,yadif_videotoolbox,bwdif_videotoolbox,bwdecomb_videotoolbox \
         --enable-network --enable-securetransport \
         --disable-encoders >/dev/null
     make -j"$jobs" >/dev/null
@@ -92,6 +94,10 @@ for pc in "$pcdir"/*.pc; do mv "$pc.flat" "$pc"; done
 
 [[ $(lipo -archs "$prefix/lib/libavcodec.a") == "$arch" ]] \
     || { echo "error: libavcodec.a is not $arch only: $(lipo -archs "$prefix/lib/libavcodec.a")" >&2; exit 1; }
+symbols=$(nm -gU "$prefix/lib/libavfilter.a")
+for filter in yadif bwdif bwdecomb; do
+    [[ "$symbols" == *"_ff_vf_${filter}_videotoolbox"* ]] || { echo "error: missing $filter Metal filter" >&2; exit 1; }
+done
 symbols=$(nm -gU "$prefix/lib/libavformat.a")
 for protocol in http https; do
     [[ "$symbols" == *"_ff_${protocol}_protocol"* ]] \

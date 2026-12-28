@@ -2346,6 +2346,41 @@ final class HapticLog {
         #expect(delegate.messages.last == "Start of file")
     }
 
+    @Test func ringReleaseDoesNotFlashNormalSpeedOrRestoreAnOldHold() async throws {
+        let (player, delegate, _) = try makePlayer()
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true })
+        player.seek(toFrame: 300)
+        player.perform(.setSpeed(1.5))
+        player.beginHoldSpeed()
+        player.ringShuttle(rate: -0.5)
+        delegate.feedback.removeAll()
+        player.endRingShuttle()
+        player.endHoldSpeed()
+        #expect(player.isPaused && player.direction == 1)
+        #expect(player.speed == 1)
+        #expect(delegate.feedback.count == 1)
+        #expect(delegate.feedback.last == .pause)
+    }
+
+    @Test func ringReleaseCanKeepSignedPlaybackAcrossPause() async throws {
+        let (player, _, _) = try makePlayer()
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true })
+        player.seek(toFrame: 300)
+        for rate in [0.05, -0.1, 1.25, -3] {
+            player.ringShuttle(rate: rate)
+            player.endRingShuttle(keepPlaying: true)
+            #expect(!player.isPaused && player.clock.rate == rate)
+            player.pause()
+            player.play()
+            #expect(player.clock.rate == rate)
+        }
+        player.ringShuttle(rate: 0)
+        player.endRingShuttle(keepPlaying: true)
+        #expect(player.isPaused && player.direction == 1 && player.speed == 1)
+    }
+
     @Test func ringRemoteReturnsToForwardAfterReverse() async throws {
         let (player, _, _) = try makePlayer()
         defer { player.close() }

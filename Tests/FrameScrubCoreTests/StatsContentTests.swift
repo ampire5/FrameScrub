@@ -80,6 +80,14 @@ import Testing
         #expect(portrait["Dimensions"] == "1080 × 1920")   // as shown
     }
 
+    @Test func fieldCorrectionHasItsOwnStatusWhenFiltersAreOff() {
+        var info = picture
+        info.scaler = "MetalFX; Filters: off"
+        info.deinterlacing = "Auto · Top first"
+        let sections = StatsContent.sections(player: player(), file: nil, picture: info, stash: nil)
+        #expect(rows(sections, "Picture")["Deinterlacing"] == "Auto · Top first")
+    }
+
     @Test func labelledLinesAreSplit() {
         let sections = StatsContent.sections(player: player(seek: "Seek: 12 ms avg"), file: nil, picture: picture, stash: nil)
         let d = rows(sections, "Diagnostics")

@@ -29,6 +29,8 @@ extension SettingsPanel {
                         symbol: "playpause", description: "Default off. Controls stay visible while paused in a window and appear on hover during playback or in full screen."),
                 .toggle("navigation-filmstrip", "Auto-Show Mini Filmstrip", symbol: "film",
                         description: "Show a brief filmstrip while navigating, with nearby frames and your position. Default on."),
+                .toggle("navigation-filmstrip-seeks-only", "Time Jumps Only", symbol: "goforward",
+                        description: "Limit Auto-Show Mini Filmstrip to time jumps such as ← and →. Scrubbing and frame steps stay clear. Default off."),
                 .button("Filmstrip Settings", "Open…", symbol: "slider.horizontal.3",
                         description: "Adjust the timeline view, thumbnails and Mini Filmstrip while a video is open.") {
                     context?.openFilmstripSettings()

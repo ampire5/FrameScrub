@@ -103,6 +103,133 @@ final class VideoView: NSView, SubjectFocusVideo {
     private var drawableRefresh: Int?
     private let outputColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
     private var image: CIImage?
+    private var interlacedFields: FieldOrder?
+    private weak var fieldCache: FrameCache?
+    private var reconstruction: FieldReconstruction?
+    private var requestedReconstruction = false
+    private var preparingFields = false
+    private var automaticFields = false
+    private var usedPreviousField = false
+    private var fieldMethod = DeinterlaceMethod.match
+    private var metalPicture: DecodedFrame?
+    private var fieldFailure = false
+    private var submittedField = false
+    private struct FieldRequest: Sendable {
+        let previous, frame, next: DecodedFrame
+        let method: DeinterlaceMethod
+        let order: FieldOrder
+    }
+
+    // A filter can wait for Metal. Only the serial worker does that. During a miss or
+    // rapid seek Field Match stays visible until the latest requested picture is ready.
+    private lazy var fieldWork = makeFieldWork()
+
+    private func makeFieldWork() -> LatestVideoWork<FieldRequest?, DecodedFrame?> {
+        let processor = MetalFieldProcessor()
+        let work = LatestVideoWork<FieldRequest?, DecodedFrame?> { request in
+            guard let request else { await processor.reset(); return nil }
+            return try? await processor.process(request.frame, previous: request.previous, next: request.next,
+                                                method: request.method, order: request.order)
+        }
+        work.onResult = { [weak self] request, result in
+            guard let self, let request, currentFrame?.pixelBuffer === request.frame.pixelBuffer else { return }
+            fieldFailure = result == nil
+            metalPicture = result
+            if result != nil { refreshFields() }
+        }
+        return work
+    }
+
+    private func resetMetalFields() {
+        if fieldMethod != .match {
+            fieldWork.invalidate()
+            fieldWork.submit(nil)
+        }
+        metalPicture = nil
+        submittedField = false
+        fieldFailure = false
+    }
+
+    private func requestMetalFields() {
+        guard !vrActive, fieldMethod != .match, !submittedField, !fieldFailure,
+              let order = interlacedFields, let frame = currentFrame,
+              let previous = fieldCache?.frame(frame.number - 1), let next = fieldCache?.frame(frame.number + 1),
+              FieldReconstruction.canPair(frame, with: previous), FieldReconstruction.canPair(next, with: frame) else { return }
+        submittedField = true
+        fieldWork.submit(FieldRequest(previous: previous, frame: frame, next: next, method: fieldMethod, order: order))
+    }
+
+    // Both drawable acquisition and submission check this, including a drawable already in flight.
+    var waitingForFields: Bool { !vrActive && interlacedFields != nil && preparingFields && metalPicture == nil }
+
+    var deinterlacingStatus: String {
+        guard automaticFields else { return "Off" }
+        guard !vrActive else { return "Auto · VR bypass" }
+        guard let interlacedFields else { return "Auto · No interlace flag" }
+        if metalPicture != nil { return "Auto · " + fieldMethod.title }
+        if preparingFields { return "Auto · Preparing" }
+        guard reconstruction != nil else { return "Unavailable" }
+        let order = interlacedFields == .topFirst ? "Top first" : "Bottom first"
+        let method = usedPreviousField ? "Previous + current" : "Current only"
+        if fieldFailure { return fieldMethod.title + " unavailable · Field Match" }
+        return "Auto · Field Match · \(order) · \(method)"
+    }
+
+    func configureDeinterlacing(_ source: FieldOrder?, config: Config, cache: FrameCache) {
+        automaticFields = config.deinterlace
+        let fields = config.deinterlace ? source : nil
+        let references = config.deinterlaceTemporal || config.deinterlaceMethod != .match ? cache : nil
+        guard interlacedFields != fields || fieldCache !== references || fieldMethod != config.deinterlaceMethod else { return }
+        resetMetalFields()
+        fieldMethod = config.deinterlaceMethod
+        fieldCache = references
+        interlacedFields = fields
+        if fields != nil, !requestedReconstruction {
+            requestedReconstruction = true
+            preparingFields = true
+            Task { [weak self] in
+                let filter = await Task.detached(priority: .userInitiated) { FieldReconstruction() }.value
+                guard let self else { return }
+                self.reconstruction = filter
+                self.preparingFields = false
+                if self.interlacedFields != nil { self.refreshFields() }
+            }
+        }
+        requestMetalFields()
+        refreshFields()
+    }
+
+    /// A seek can deliver the target before the backward worker reaches its neighbour.
+    func refinePausedFields(at position: Int) {
+        guard currentFrame?.number == position else { return }
+        requestMetalFields()
+        guard !vrActive, interlacedFields != nil, reconstruction != nil, !usedPreviousField,
+              let frame = currentFrame, frame.number == position,
+              let previous = fieldCache?.frame(position - 1),
+              FieldReconstruction.canPair(frame, with: previous) else { return }
+        refreshFields()
+    }
+
+    private func refreshFields() {
+        guard currentFrame != nil else { return }
+        rebuildImage()
+        needsRender = true
+        schedulePausedRender()
+    }
+
+    private func picture(_ frame: DecodedFrame, plan: ToneMapPlan, preview: Bool = false) -> CIImage {
+        if !preview, !vrActive, let metalPicture {
+            return FrameImageRenderer.displayImage(for: metalPicture, rotationClockwise: rotationClockwise, plan: plan)
+        }
+        if !vrActive, let interlacedFields, let reconstruction {
+            let candidate = fieldCache?.frame(frame.number - 1)
+            let previous = candidate.flatMap { FieldReconstruction.canPair(frame, with: $0) ? $0 : nil }
+            if !preview { usedPreviousField = previous != nil }
+            return reconstruction.displayImage(for: frame, previous: previous,
+                                               order: interlacedFields, rotationClockwise: rotationClockwise, plan: plan)
+        }
+        return FrameImageRenderer.displayImage(for: frame, rotationClockwise: vrActive ? 0 : rotationClockwise, plan: plan)
+    }
     let lowLatency = LowLatencyDisplay()
     var effectClock: (() -> Double)?
     private var llImage: CIImage? { lowLatency.image }
@@ -330,6 +457,8 @@ final class VideoView: NSView, SubjectFocusVideo {
         cancelFilmSeekPreview()
         if !active { tracksCaptureAfterVR = presentedCapture != nil || submittedPicture > confirmedPicture }
         vrActive = active
+        resetMetalFields()
+        requestMetalFields()
         vrUsesScaler = false
         if !active { frameLink?.isPaused = isParkedOnHome }
         lowLatency.clear()
@@ -374,6 +503,8 @@ final class VideoView: NSView, SubjectFocusVideo {
             zoomPan.reset()
         }
         currentFrame = nil
+        resetMetalFields()
+        usedPreviousField = false
         pictureEpoch &+= 1
         submittedPicture = 0
         confirmedPicture = 0
@@ -458,7 +589,13 @@ final class VideoView: NSView, SubjectFocusVideo {
         }
         skipCounter.frameArrived()
         retainingOldDrawable = false
+        if currentFrame?.pixelBuffer !== frame.pixelBuffer || currentFrame?.number != frame.number {
+            if submittedField && metalPicture == nil { fieldWork.invalidate() }
+            metalPicture = nil
+            submittedField = false
+        }
         currentFrame = frame
+        requestMetalFields()
         rebuildImage()
         needsRender = true
         framePlaying = playing
@@ -597,7 +734,7 @@ final class VideoView: NSView, SubjectFocusVideo {
     private func rebuildImage() {
         guard let frame = currentFrame else { return }
         let plan = ToneMapPlan.resolve(range: frame.dynamicRange, displayHeadroom: headroom)
-        image = FrameImageRenderer.displayImage(for: frame, rotationClockwise: vrActive ? 0 : rotationClockwise, plan: plan)
+        image = picture(frame, plan: plan)
         imageIsHDR = plan != .none && plan != .toSDR
         syncPictureSize()
     }
@@ -762,7 +899,7 @@ final class VideoView: NSView, SubjectFocusVideo {
     }
 
     private var hasVisibleRenderDemand: Bool {
-        needsRender && !retainingOldDrawable && !benchHoldVRPresentation && !isParkedOnHome &&
+        needsRender && !waitingForFields && !retainingOldDrawable && !benchHoldVRPresentation && !isParkedOnHome &&
             frameLink != nil && window?.occlusionState.contains(.visible) == true
     }
 
@@ -826,7 +963,7 @@ final class VideoView: NSView, SubjectFocusVideo {
         let hdr: Bool
         if let previewFrame {
             let plan = ToneMapPlan.resolve(range: previewFrame.dynamicRange, displayHeadroom: headroom)
-            sourceImage = FrameImageRenderer.displayImage(for: previewFrame, rotationClockwise: vrActive ? 0 : rotationClockwise, plan: plan)
+            sourceImage = picture(previewFrame, plan: plan, preview: true)
             hdr = plan != .none && plan != .toSDR
         } else {
             sourceImage = image

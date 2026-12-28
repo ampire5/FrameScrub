@@ -129,6 +129,7 @@ public enum KeyHelp {
         case let .addArtifactStrength(delta):
             return (.picture, delta < 0 ? 16 : 17, "Artifact filter strength \(delta < 0 ? "−" : "+")\(formatNumber(abs(delta)))")
         case .toggleArtifactFilterPanel: return (.picture, 15, "Artifact filter panel")
+        case .toggleDeinterlace: return (.picture, 28, "Automatic deinterlacing on/off")
         case .toggleUpscaler: return (.picture, 2, "Apple LL super resolution on / off")
         case .cycleUpscaler: return (.picture, 3, "Cycle Apple LL SR factor")
         case .toggleSubjectFocus: return (.picture, 5, "Subject Focus on/off (background around the people)")

@@ -28,6 +28,13 @@ extension SettingsPanel {
                 .number("mouse-scrub-sensitivity", "Mouse scrub sensitivity", unit: "×", step: 0.001, symbol: "ruler",
                         description: "0.001–10, default 0.25. Try 0.02× for fine control. Use ↑/↓ for 0.001× steps. Independent of cursor and trackpad speed.")
             ]),
+            SettingsSection("Ring shuttle", rows: [
+                .choice("ring-shuttle-step", "Speed step below 1×",
+                        RingShuttle.Step.allCases.map { (word: $0.rawValue, title: $0.rawValue + "×") },
+                        symbol: "dial.medium", description: "Each click changes speed in either direction. Default 0.05×. With 0.02× steps, playback starts at 0.04× to support audio."),
+                .toggle("ring-shuttle-keep-playing", "Keep playing on release", symbol: "play.circle",
+                        description: "Default off. While holding the shuttle button, click the right mouse button to change this choice for one release. The centre always pauses.")
+            ]),
             SettingsSection("Trackpad and wheel", rows: [
                 .number("scrub-px-per-frame", "Points per frame", unit: "pt", step: 0.5, symbol: "ruler",
                         description: "How far a scroll goes for one frame. 0.5–500, default 8."),

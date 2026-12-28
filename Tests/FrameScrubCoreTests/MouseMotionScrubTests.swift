@@ -176,7 +176,7 @@ func pointingScrubCoversEqualTimeAtEachRate(fps: Int) {
 }
 
 @Test func ringRemoteHasNeutralAndSymmetricDetents() {
-    var wheel = RingShuttle()
+    var wheel = RingShuttle(step: .coarse)
     #expect(!wheel.engaged)
     #expect((0..<4).map { _ in wheel.turn(forward: true) } == [0.25, 0.5, 0.75, 1])
     #expect((0..<5).map { _ in wheel.turn(forward: false) } == [0.75, 0.5, 0.25, 0, -0.25])
@@ -200,4 +200,38 @@ func pointingScrubCoversEqualTimeAtEachRate(fps: Int) {
     #expect(PointingCommand.volumeDown.playback(speed: 1, percent: 7) == .addVolume(-7))
     #expect(PointingCommand.correctionUp.playback(speed: 1, percent: 5) == .addAutoColorStrength(0.05))
     #expect(PointingCommand.correctionDown.playback(speed: 1, percent: 2) == .addAutoColorStrength(-0.02))
+}
+
+@Test func ringShuttlePreciseDetents() {
+    let (config, warnings) = Config.parse("ring-shuttle-step=0.02")
+    #expect(warnings.isEmpty && config.ringShuttleStep == .precise)
+    var wheel = RingShuttle(step: config.ringShuttleStep)
+    for forward in [true, false] {
+        let sign = forward ? 1.0 : -1.0
+        for n in 2...50 { #expect(wheel.turn(forward: forward) == sign * Double(n) / 50) }
+        #expect(wheel.turn(forward: forward) == sign * 1.25)
+        for n in (2...50).reversed() { #expect(wheel.turn(forward: !forward) == sign * Double(n) / 50) }
+        #expect(wheel.turn(forward: !forward) == 0)
+    }
+}
+
+@Test func ringShuttleFineStepsAndOneShotRelease() {
+    #expect(Config().ringShuttleStep == .fine)
+    #expect(!Config().ringShuttleKeepPlaying)
+    for (step, count) in [(RingShuttle.Step.fine, 20), (.normal, 10), (.coarse, 4)] {
+        var wheel = RingShuttle(step: step)
+        for n in 1...count { #expect(wheel.turn(forward: true) == Double(n) / Double(count)) }
+        #expect(wheel.turn(forward: true) == 1.25)
+        wheel.toggleRelease()
+        #expect(wheel.keepPlaying)
+        for _ in 0...count { _ = wheel.turn(forward: false) }
+        #expect(wheel.rate == 0)
+        for n in 1...count { #expect(wheel.turn(forward: false) == -Double(n) / Double(count)) }
+        #expect(wheel.turn(forward: false) == -1.25)
+        wheel.toggleRelease()
+        #expect(!wheel.keepPlaying)
+    }
+    let (config, warnings) = Config.parse("ring-shuttle-step=0.05\nring-shuttle-keep-playing=yes")
+    #expect(warnings.isEmpty && config.ringShuttleStep == .fine && config.ringShuttleKeepPlaying)
+    #expect(!Config.parse("ring-shuttle-step=0").1.isEmpty)
 }

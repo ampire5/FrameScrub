@@ -1,5 +1,6 @@
 import CFFmpeg
 import CoreVideo
+import Darwin
 
 /// libavcodec decoding, in software or through FFmpeg's VideoToolbox hwaccel.
 final class FFmpegBackend: DecoderBackend {
@@ -25,6 +26,15 @@ final class FFmpegBackend: DecoderBackend {
         var f: UnsafeMutablePointer<AVFrame>? = frame
         av_frame_free(&f)
     }
+
+    // Two independent cache workers may decode together. On 14-core M4 Max, four
+    // threads per VC-1 decoder improved all three FATE streams (see playback bench).
+    private static let vc1Threads: Int32 = {
+        var cores: Int32 = 1
+        var size = MemoryLayout<Int32>.size
+        sysctlbyname("hw.physicalcpu", &cores, &size, nil, 0)
+        return min(4, max(1, cores / 3))
+    }()
 
     private func open(stream: UnsafeMutablePointer<AVStream>, hardware: Bool, softwareThreads: Int32) throws {
         avcodec_free_context(&codecContext)
@@ -63,7 +73,10 @@ final class FFmpegBackend: DecoderBackend {
                 useHardware = false
             }
         }
-        if !useHardware { context.pointee.thread_count = softwareThreads }
+        if !useHardware {
+            let vc1 = id == AV_CODEC_ID_VC1 || id == AV_CODEC_ID_WMV3
+            context.pointee.thread_count = vc1 && softwareThreads == 0 ? Self.vc1Threads : softwareThreads
+        }
         try check(avcodec_open2(context, codec, nil), "open decoder")
 
         kind = useHardware ? .ffmpegVideoToolbox : .software

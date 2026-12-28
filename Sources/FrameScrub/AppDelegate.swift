@@ -112,7 +112,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 #else
         resumeStore = ResumeStore()
 #endif
-        let controller = PlayerWindowController(config: preferences.config, inputMap: inputMap, preferences: preferences,
+#if DEBUG
+        let windowBindings = lifecycleBench?.mode == .trackball ? InputMap() : inputMap
+#else
+        let windowBindings = inputMap
+#endif
+        let controller = PlayerWindowController(config: preferences.config, inputMap: windowBindings, preferences: preferences,
                                                 folderColors: folderColors, folderSorts: folderSorts,
                                                 unreadable: UnreadableFiles(), resumeStore: resumeStore)
 #if DEBUG
@@ -972,6 +977,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             if controller?.canUseSubjectFocus != true { return false }
         }
+        if let box = item.representedObject as? CommandBox, box.command == .toggleDeinterlace {
+            item.state = preferences?.config.deinterlace == true ? .on : .off
+        }
         if let box = item.representedObject as? CommandBox, box.command == .toggleUpscaler, let config = preferences?.config {
             item.state = config.lowLatency.scale != .off ? .on : .off
         }
@@ -1177,6 +1185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             currentSwitch: { [weak self] in self?.controller?.artifactFilterSwitch },
             toggleCurrent: { [weak self] in self?.controller?.runCommand(.toggleArtifactFilters) },
             onError: { [weak self] message in self?.controller?.showMessage(message, duration: 4) }))
+        viewMenu.addItem(commandItem("Automatic Deinterlacing", .toggleDeinterlace, key: "", modifiers: []))
         viewMenu.addItem(commandItem("Toggle Apple LL Super Resolution", .toggleUpscaler, key: "", modifiers: []))   // U stays an input.conf binding
         if SubjectFocusRegistration.make != nil { viewMenu.addItem(makeSubjectFocusMenu()) }
         viewMenu.addItem(commandItem("Next Aspect Ratio", .cycleAspect, key: "", modifiers: []))   // a stays an input.conf binding

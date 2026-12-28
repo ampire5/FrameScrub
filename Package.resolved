@@ -1,5 +1,5 @@
 {
-  "originHash" : "210536f085438dca9a9a80a3aaa3ad740ec1186d0d7b382169c8ed11496fb351",
+  "originHash" : "b91e1f1442260dc6725dab5544b093ead8ab0a6b6f679b82eddbe79ee89d2fdd",
   "pins" : [
     {
       "identity" : "everythingmac",
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ampire5/MouseService.git",
       "state" : {
-        "revision" : "b41650dcbb5f8391aae49e9053dcdb8b7c31e125",
-        "version" : "0.5.0"
+        "revision" : "efe1a7fe31133474faca4e7734765e3213ad5332",
+        "version" : "0.5.1"
       }
     },
     {
@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jpsim/Yams.git",
       "state" : {
-        "revision" : "a2bfbce1e81b25c497111762e8082d1062c9cee0",
-        "version" : "6.3.0"
+        "revision" : "ec58c1dfc0eed69642d2a68458449e72edcdcabf",
+        "version" : "6.4.1"
       }
     }
   ],

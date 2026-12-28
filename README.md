@@ -364,7 +364,8 @@ macOS 26 or later and the Command Line Tools (`xcode-select --install`). FrameSc
 (static, for the Mac's own architecture): the first build downloads the prebuilt ones into `.deps/<arch>`
 (`scripts/deps.sh`), or builds them from source (`scripts/build-deps.sh`, with the tools below) when the recipe has no
 prebuilt archive yet. `DEPS_ARCH=x86_64` before the scripts builds for Intel Macs on Apple Silicon (with `nasm` too; the
-tests then run under Rosetta).
+tests then run under Rosetta). Building FFmpeg from source also requires Xcode with the Metal Toolchain
+(`xcodebuild -downloadComponent MetalToolchain`) for the [Metal deinterlacing filters](third_party/ffmpeg/README.md).
 
 One branch, two toolchains: CI builds arm64 with the newest Xcode and x86_64 (Intel Macs, which stop at macOS 26) with
 Xcode 26. Code for a newer macOS goes under `if #available(macOS 27, *)`, and an API that only the newer SDK has also

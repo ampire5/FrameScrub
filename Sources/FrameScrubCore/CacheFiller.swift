@@ -841,7 +841,7 @@ public final class CacheFiller: @unchecked Sendable {
                 }
                 slot.decoder = try VideoDecoder(source: MediaSource(url: url, readCache: readCache,
                                                         readAhead: slot.forward || policy.sideReadAhead,
-                                                        hlsSession: hlsSession, hlsRead: hlsRead),
+                                                        hlsSession: hlsSession, hlsRead: hlsRead, videoWorker: true),
                                                 index: currentIndex,
                                                 preferHardware: hardware, prefersPackedOutput: prefersPackedOutput)
                 slot.decoder?.diagnosticRole = slot.forward ? "forward" : "reverse"

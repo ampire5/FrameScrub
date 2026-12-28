@@ -302,7 +302,7 @@ public final class PreviewProvider: @unchecked Sendable {
             let start = PlaybackDiagnostics.now()
             defer { measure("decoder_open_ms", since: start) }
             do {
-                decoder = try VideoDecoder(source: MediaSource(url: url, readCache: readCache, readAhead: readAhead),
+                decoder = try VideoDecoder(source: MediaSource(url: url, readCache: readCache, readAhead: readAhead, hlsSession: nil, videoWorker: true),
                                            index: current, preferHardware: true, allowVideoToolboxBackend: true,
                                            softwareThreads: softwareThreads)
             } catch {

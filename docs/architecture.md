@@ -205,6 +205,8 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   when it would cover the top back button. The full filmstrip uses mode icons with accessible names and switches
   to a single menu when there is too little room beside the transport.
 - With `navigation-filmstrip=yes`, the window controller records the actual positions before and after user navigation.
+  With `navigation-filmstrip-seeks-only=yes`, only relative time seeks, Go To time and revert seek start
+  automatic reveals. Scrubbing cancels a transient reveal. Pinned and full strips still follow all moves.
   `NavigationRibbonView` keeps the first origin and uses one expiry job for the burst. The folded
   presentation clips an aspect-sized row to the available width. Narrow images use more closely spaced samples, within
   the same screenful limit as the full strip. `SeekBarView` chooses the samples and interpolates the actual
@@ -378,6 +380,27 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   selecting pictures while the wait is in progress. On return it encodes the latest eligible state and
   drops the drawable if the view is hidden, detached or its backing size changed. The diagnostics can
   configure a two-drawable layer to measure the effect of the drawable pool depth on presentation.
+- For interlaced streams, MediaSource records the first coded field. Settings → Display →
+  Automatic deinterlacing controls the main 2D VideoView. Its lazy FieldReconstruction kernel
+  runs before rotation and scaling on playback, paused frames and cached frame previews.
+  It compares the current field pair against a weave with one resident predecessor from
+  FrameCache. A GPU reduction over an 8×8 sampling grid selects a whole field only on a
+  decisive difference in alternating-line contrast. Uncertain pairs use local correction.
+  A miss uses spatial correction without scheduling a decode. On pause, PlayerCore's
+  session-checked frame insertion callback lets VideoView refine the same picture once
+  either neighbour arrives. For all three Metal methods, VideoView submits a
+  resident triplet to LatestVideoWork (one active and one replaceable request).
+  MetalFieldProcessor owns a serial libavfilter graph via Sources/CFFmpeg/fields.h.
+  Adjacent pictures reuse the window. Seeks, changed buffers and method switches start
+  a fresh window. The current picture alone can accept a completed result. Field Match
+  covers missing references, pending work and graph failure. Interlaced sources use
+  unpacked P010 for 10-bit Metal access, which may reduce cache depth.
+  Progressive and unknown streams bypass the kernel. VideoView defers drawable submission during first-use kernel
+  preparation and rebuilds the latest picture when ready. PictureStats reports the field
+  order and available reference independently of the artifact filter switch. Apple LL consumes uncorrected buffers, so it yields while field
+  correction is selected. Frame numbers, timestamps, thumbnails and exports stay unchanged.
+  See `Tests/FrameScrubCoreTests/FieldReconstructionTests.swift`, `MetalFieldTests.swift`
+  and the [Metal comparison](bench/metal-deinterlacing.md).
 - `VideoView` applies optional Subject Focus before display scaling. `SubjectMasker` owns one mask worker and one
   replaceable pending job; recurrent model state stays on that worker. Models remain user supplied outside the repo.
   `SubjectMatting` keeps native half-float conversion on Apple Silicon; Intel uses Core's `HalfPrecisionAlpha` to convert raw IEEE binary16
@@ -406,6 +429,12 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   capture is sealed and written asynchronously at quit.
 - Byte input → `ReadCache`/`ByteSource` → `MediaSource`/`VideoDecoder` → `DecoderBackend` (`VTBackend` or
   `FFmpegBackend`) → decoded frames → `FrameCache`. `CacheFiller` plans background work around the position.
+  CacheFiller, PreviewProvider, GridPreviewDecoder and OnDemandVideo open a video worker
+  MediaSource. Only these workers opt into skipping MKV attachments and lazy fMP4 indexing.
+  They take their timeline from the player. Edit lists force full fragment indexing.
+  Metadata, audio, stream selection, scans, remuxes and the HLS demuxer retain full opens.
+  FFmpegBackend limits automatic VC-1/WMV3 software frame threads per decoder.
+  See [the playback measurements](bench/ffmpeg-playback.md) and StreamProbeTests.
   For indexes with repeatedly collapsed timestamp pairs, libavcodec supplies codec picture order while using
   VideoToolbox acceleration when available. Both pictures of a pair are retained for exact landings and assigned
   their successive timestamp slots in codec order, including when a decoder is re-indexed after opening.
@@ -676,6 +705,15 @@ See PlaybackDiagnosticsTests, PlayerCoreTests, ConfigTests, PagesTests and Store
 `WindowKeyRouter` owns the local event monitor and routes help, playback-control focus and key releases.
 `PlayerKeyRouting` in Core decides repeat handling, delayed plugin key responses and mutually exclusive
 keyboard and TourBox speed holds. The window handles modal precedence, command execution and feedback.
+Home reuses its browser toolbar, restoring its visibility on attachment. One main queue pass after full-screen
+transitions reconciles toolbar ownership if Home is still visible. The debug lifecycle mode `toolbar` checks both
+native transitions and a simulated lost attachment.
+PlaybackControlsWindow rejects late focus requests from the parked Home subtree. The visible browser
+keeps name search once typing starts. Window shortcuts for full screen and window level precede a new search.
+Captured primary clicks use VideoClick on release. A frame step from the ball, another pointer command,
+capture suspension or focus loss invalidates the pair. Text editing suspends capture. The debug
+`--bench-window-lifecycle trackball STATE_DIRECTORY VIDEO` substitutes button capture for a physical device
+and exercises the window, browser and player responders.
 Closing removes the monitor and ends any active hold. See `PlayerKeyRoutingTests`, `--bench-key-help`
 and [integrated lifecycle checks](bench/2026-12-13-window-routing.md).
 
@@ -870,8 +908,12 @@ swap preserve the requested input source. Home, failure, disconnect and explicit
 Auto activation applies on a normal open with no pending request. A successful capture dismisses the playlist.
 PlaybackControlsWindow routes captured buttons and tagged ring events before hit testing at the parked cursor.
 Left hold scales linear travel. MouseService profiles send percentage deltas and paired speedHoldDown/Up commands. Focus loss and suspension also release the speed hold.
-MouseService sends relative shuttle steps between modifierDown and modifierUp. RingShuttle owns the signed
-detent position, PlayerCore applies playback rates, and release or suspension pauses and resets forward speed.
+MouseService sends relative shuttle steps between modifierDown and modifierUp. Each command moves one
+detent without a timing threshold or acceleration. The 0.02× setting starts at 0.04× to stay within AudioOutput’s range. RingShuttle owns the signed
+detent position and snapshots the low-speed step and release preference on the first turn. A secondary click
+during shuttle toggles the release choice for this gesture. PlayerCore takes over from any temporary speed hold.
+A normal release pauses and resets to forward 1× unless continued playback was chosen. Continuing clears
+the temporary shuttle flag without restarting the clock. Neutral and suspension always reset to forward 1×.
 
 The active player window requests external viewing input through MouseClient's ViewingControlClient.
 It converts legacy dial inputs into ViewingControlAction; FrameScrub maps those semantic actions to player

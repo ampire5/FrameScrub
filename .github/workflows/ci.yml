@@ -23,7 +23,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .deps/arm64
-          key: deps-arm64-${{ hashFiles('scripts/build-deps.sh') }}
+          key: deps-arm64-${{ hashFiles('scripts/build-deps.sh', 'third_party/ffmpeg/*.patch') }}
       - name: FFmpeg (prebuilt, or built from source)
         run: scripts/deps.sh fetch
       - name: Test fixtures
@@ -77,7 +77,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .deps/x86_64
-          key: deps-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
+          key: deps-x86_64-${{ hashFiles('scripts/build-deps.sh', 'third_party/ffmpeg/*.patch') }}
       - name: FFmpeg (prebuilt, or built from source)
         run: scripts/deps.sh fetch
       - name: Test fixtures

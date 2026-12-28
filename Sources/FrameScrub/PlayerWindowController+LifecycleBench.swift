@@ -17,6 +17,8 @@ extension PlayerWindowController {
                 WindowLifecycleBench.fail("window never became visible on a display")
             }
             switch bench.mode {
+            case .toolbar: await benchFullScreenToolbar(bench.urls[0])
+            case .trackball: await benchTrackball(bench.urls[0])
             case .localCut: await benchLocalCut(bench.urls)
             case .home: await benchHomeReturn(bench)
             case .picture:
@@ -56,6 +58,165 @@ extension PlayerWindowController {
             await withCheckedContinuation { answer in PlaybackDiagnostics.shared.flush { answer.resume() } }
             exit(EXIT_SUCCESS)
         }
+    }
+
+    private func benchFullScreenToolbar(_ url: URL) async {
+        showInitialHome()
+        openBenchFile(url)
+        guard let window, let home, await benchWait({ !showsHome && videoView.displayedImage != nil }) else {
+            WindowLifecycleBench.fail("toolbar test needs a video")
+        }
+        window.level = .normal
+        window.collectionBehavior = [.fullScreenPrimary]
+        let toolbar = home.browser.nsToolbar
+        func visible() -> Bool { window.toolbar === toolbar && toolbar.isVisible && !toolbar.items.isEmpty }
+        func toggle(_ entering: Bool) async {
+            window.toggleFullScreen(nil)
+            guard await benchWait({ isFullScreen == entering }) else { WindowLifecycleBench.fail("full screen transition") }
+            try? await Task.sleep(for: .milliseconds(850))
+        }
+        await toggle(true)
+        showHome()
+        try? await Task.sleep(for: .milliseconds(100))
+        let during = visible()
+        await toggle(false)
+        let after = visible()
+        // Simulate AppKit retaining a collapsed toolbar or restoring the player's nil toolbar.
+        toolbar.isVisible = false
+        _ = returnFromHome()
+        showHome()
+        let reused = visible()
+        window.toolbar = nil
+        windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
+        try? await Task.sleep(for: .milliseconds(60))
+        let restored = visible()
+        print("Grid toolbar in full screen=\(during) after exit=\(after) reused=\(reused) restored=\(restored)")
+        guard during && after && reused && restored else { WindowLifecycleBench.fail("Grid toolbar missing") }
+    }
+
+    private func benchTrackball(_ url: URL) async {
+        showInitialHome()
+        openBenchFile(url)
+        guard let window, let home, await benchWait({ !showsHome && core.index != nil && videoView.displayedImage != nil }) else {
+            WindowLifecycleBench.fail("no player for trackball test home=\(showsHome) file=\(core.index != nil) frame=\(videoView.displayedImage != nil)")
+        }
+        func button(_ type: NSEvent.EventType, _ count: Int) {
+            window.sendEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: 110, y: 110), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: count, pressure: 0)!)
+        }
+        func key(_ text: String, _ code: UInt16, repeatKey: Bool = false) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: repeatKey, keyCode: code)!
+        }
+        window.orderOut(nil)
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        window.level = .floating
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
+        guard await benchWait({ window.occlusionState.contains(.visible) }) else {
+            WindowLifecycleBench.fail("mini strip needs a visible window active=\(NSApp.isActive) space=\(window.isOnActiveSpace) ordered=\(window.isVisible)")
+        }
+        benchSetMiniPin(false)
+        let savedConfig = globalConfig
+        var jumps = savedConfig
+        jumps.navigationFilmstrip = true
+        jumps.navigationFilmstripSeeksOnly = true
+        applyConfig(jumps)
+        seekBar.foldForMiniFilmstrip()
+        core.seek(toFrame: 10)
+        runInput(.seek(1, .exact), from: .keyboard)
+        guard navigationRibbon.isPresenting else { WindowLifecycleBench.fail("time jump did not reveal mini strip full=\(filmstripShown) frame=\(core.position) visible=\(window.occlusionState.contains(.visible))") }
+        perform([.scrubFrames(-2, ticks: false)], from: .mouse, fresh: true)
+        guard !navigationRibbon.isPresenting else { WindowLifecycleBench.fail("scrub kept time jump strip pinned=\(miniFilmstripSaved) full=\(filmstripShown) seeks=\(globalConfig.navigationFilmstripSeeksOnly) frame=\(core.position)") }
+        perform([.scrubFrames(1, ticks: false)], from: .mouse, fresh: true)
+        runInput(.frameStep, from: .keyboard)
+        guard !navigationRibbon.isPresenting else { WindowLifecycleBench.fail("scrub or step revealed mini strip") }
+        runInput(.seek(-1, .exact), from: .keyboard)
+        guard navigationRibbon.isPresenting else { WindowLifecycleBench.fail("reverse seek lost mini strip") }
+        benchSetMiniPin(true)
+        perform([.scrubFrames(1, ticks: false)], from: .mouse, fresh: true)
+        guard navigationRibbon.isPresenting else { WindowLifecycleBench.fail("scrub hid pinned strip") }
+        benchSetMiniPin(false)
+        applyConfig(savedConfig)
+        print("Mini filmstrip time jumps=true scrub=false frame step=false pinned=true")
+        core.seek(toFrame: 10)
+        button(.leftMouseDown, 1)
+        pointingCommand("modifierDown")
+        for n in 1...20 {
+            pointingCommand("shuttleLater")
+            guard core.direction == 1, core.speed == Double(n) / 20 else {
+                WindowLifecycleBench.fail("lost forward shuttle step at \(n)")
+            }
+        }
+        for _ in 0..<20 { pointingCommand("shuttleEarlier") }
+        guard core.isPaused else { WindowLifecycleBench.fail("shuttle missed neutral") }
+        pointingCommand("shuttleEarlier")
+        button(.rightMouseDown, 1)
+        button(.rightMouseUp, 1)
+        button(.leftMouseUp, 1)
+        pointingCommand("modifierUp")
+        guard !core.isPaused, core.direction == -1, core.speed == 0.05, !showsHome else {
+            WindowLifecycleBench.fail("ring failed to keep reverse playback")
+        }
+        pointingCommand("modifierDown")
+        pointingCommand("shuttleLater")
+        pointingCommand("modifierUp")
+        guard core.isPaused, core.direction == 1, core.speed == 1 else {
+            WindowLifecycleBench.fail("one-shot release leaked into the next gesture")
+        }
+        pointingCommand("modifierDown")
+        pointingCommand("shuttleLater")
+        button(.rightMouseDown, 1)
+        button(.rightMouseUp, 1)
+        windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: window))
+        pointingCommand("modifierUp")
+        guard core.isPaused, core.speed == 1 else { WindowLifecycleBench.fail("focus loss kept shuttle active") }
+        button(.leftMouseDown, 1)
+        guard benchFineScrub else { WindowLifecycleBench.fail("left hold lost fine scrub") }
+        benchBallMovement()
+        button(.leftMouseUp, 1)
+        button(.leftMouseDown, 2)
+        button(.leftMouseUp, 2)
+        guard !showsHome && !benchFineScrub else { WindowLifecycleBench.fail("fine scrub became a click") }
+        button(.leftMouseDown, 1)
+        button(.leftMouseUp, 1)
+        windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: window))
+        button(.leftMouseDown, 2)
+        button(.leftMouseUp, 2)
+        guard !showsHome else { WindowLifecycleBench.fail("click survived focus loss") }
+        for count in 1...2 {
+            button(.leftMouseDown, count)
+            button(.leftMouseUp, count)
+        }
+        let opened = showsHome && window.firstResponder === home.browser
+        guard opened else { WindowLifecycleBench.fail("double click missed Grid") }
+        // A repeat exercises routing without actually switching the window to full screen.
+        guard handleWindowKey(key("f", 3, repeatKey: true)) else { WindowLifecycleBench.fail("Grid swallowed F") }
+        guard await benchWait({ home.browser.selection != nil }),
+              home.browser.handleKey(key("s", 1)), home.browser.isTypingName(at: ProcessInfo.processInfo.systemUptime),
+              !handleWindowKey(key("f", 3, repeatKey: true)) else { WindowLifecycleBench.fail("Grid name search lost F") }
+        guard returnFromHome() else { WindowLifecycleBench.fail("could not return to video") }
+        // Simulate a late browser focus request from the previous page.
+        window.makeFirstResponder(home.browser)
+        let wasMuted = core.isMuted
+        let event = key("m", 46)
+        if !handleWindowKey(event) { window.sendEvent(event) }
+        let focused = window.firstResponder === videoView
+        let muted = core.isMuted != wasMuted
+        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        window.contentView?.addSubview(editor)
+        guard window.makeFirstResponder(editor), !handleWindowKey(key("m", 46)),
+              !window.makeFirstResponder(home.browser), window.firstResponder === editor else {
+            WindowLifecycleBench.fail("hidden browser or video took the editor's focus")
+        }
+        focusVideo()
+        editor.removeFromSuperview()
+        print("Trackball double click=\(opened) video focus=\(focused) mute key=\(muted)")
+        guard opened && focused && muted else { WindowLifecycleBench.fail("trackball routing") }
     }
 
     private func benchWait(_ condition: @MainActor () -> Bool) async -> Bool {

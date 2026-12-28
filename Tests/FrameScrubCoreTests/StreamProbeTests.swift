@@ -47,6 +47,37 @@ import Testing
         #expect(try frames(shared) == frames(full))
     }
 
+    @Test(arguments: [Fixtures.fragmented, Fixtures.withAudioGOP25MKV, Fixtures.av1])
+    func workerSeeksMatchFullContainer(_ name: String) throws {
+        try compareWorkerSeeks(Fixtures.url(name))
+    }
+
+    private func compareWorkerSeeks(_ url: URL) throws {
+        let index = try MediaSource(url: url).buildIndex()
+        let full = try MediaSource(url: url)
+        let worker = try MediaSource(url: url, hlsSession: nil, videoWorker: true)
+        #expect(full.durationSeconds == worker.durationSeconds)
+        func positions(_ source: MediaSource) throws -> [Int64] {
+            let decoder = try VideoDecoder(source: source, index: index, preferHardware: false, allowVideoToolboxBackend: false, softwareThreads: 1)
+            return try [index.frameCount - 1, 0, index.frameCount / 2, 2].map { n in
+                try decoder.seek(toFrame: n)
+                let frame = try #require(try decoder.nextFrame())
+                #expect(frame.number == n)
+                return frame.pts
+            }
+        }
+        #expect(try positions(worker) == positions(full))
+    }
+
+    // Optional longer fMP4 fixtures with and without edit lists. The latter can
+    // use a sparse index, the former must retain the entire presentation timeline.
+    @Test func fragmentedWorkerTimeline() throws {
+        guard let paths = ProcessInfo.processInfo.environment["FRAMESCRUB_FRAGMENT_SAMPLES"] else { return }
+        for path in paths.split(separator: ":") {
+            try compareWorkerSeeks(URL(fileURLWithPath: String(path)))
+        }
+    }
+
     @Test func audioOpensThroughASharedProbe() throws {
         let url = Fixtures.url(Fixtures.withAudio)
         let cache = try ReadCache(url: url, budgetBytes: 0)

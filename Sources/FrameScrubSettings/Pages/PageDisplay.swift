@@ -69,6 +69,13 @@ extension SettingsPanel {
     static var display: SettingsPage {
         SettingsPage("display", "Display", symbol: "display", sections: [
             SettingsSection("Picture", rows: [
+                .toggle("deinterlace", "Automatic deinterlacing", symbol: "line.3.horizontal",
+                        description: "Reduce combing during playback, scrubbing and pause. On interlaced video this takes priority over Apple low-latency effects. Default on."),
+                .choice("deinterlace-method", "Deinterlacing method",
+                        DeinterlaceMethod.allCases.map { (word: $0.rawValue, title: $0.title) },
+                        symbol: "film", description: "Field Match restores film frames (default). BWDIF handles interlaced motion. BWDecomb adapts to mixed footage."),
+                .toggle("deinterlace-temporal", "Use previous frame in Field Match", symbol: "rectangle.stack",
+                        description: "Default on. Turn off for single-frame correction in Field Match. All Metal methods use neighbouring frames."),
                 .choice("scale", "Scaling on screen", [
                     (word: "auto", title: "Automatic"), (word: "metalfx", title: "MetalFX"),
                     (word: "lanczos", title: "Lanczos"), (word: "bilinear", title: "Bilinear"),

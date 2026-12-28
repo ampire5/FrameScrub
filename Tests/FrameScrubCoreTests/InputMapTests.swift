@@ -414,7 +414,10 @@ import Testing
         #expect(map.command(for: KeyChord(key: "h", modifiers: .shift)) == .cycleSubjectFocus)
         #expect(Command.parse("cycle-subject-focus") == .cycleSubjectFocus)
         #expect(map.command(for: KeyChord.parse("Alt+h")!) == .toggleSubjectFocusPanel)
-        #expect(map.bindings.count == 162)
+        #expect(map.bindings.count == 163)
+        #expect(map.command(for: KeyChord(key: "d", modifiers: .shift)) == .toggleDeinterlace)
+        #expect(Command.parse("toggle-deinterlace") == .toggleDeinterlace)
+        #expect(Command.toggleDeinterlace.configText == "toggle-deinterlace")
         #expect(map.command(for: KeyChord.parse("Ctrl+Shift+r")!) == .instantReplay)
         #expect(map.command(for: KeyChord.parse("Ctrl+Shift+a")!) == .sceneAtlas)
         #expect(Command.parse("instant-replay") == .instantReplay)
@@ -448,7 +451,7 @@ import Testing
             ("TAB", .togglePlaylist), ("F9", .cyclePlaylistSort), ("Meta+f", .playlistFilter),
             ("`", .cycleFullscreen), ("Meta+t", .cycleOntop),
             ("Alt+a", .cycleAspect), ("Alt+v", .toggleVibrance), ("Alt+V", .toggleAutoColor),
-            ("u", .toggleUpscaler), ("U", .cycleUpscaler), ("9", .addVolume(-2)), ("0", .addVolume(2)),
+            ("D", .toggleDeinterlace), ("u", .toggleUpscaler), ("U", .cycleUpscaler), ("9", .addVolume(-2)), ("0", .addVolume(2)),
             ("m", .cycleMute), ("i", .stats), ("o", .showProgress), ("?", .showKeys),
             ("Meta+c", .copyFrame), ("Meta+O", .revealFrames), ("Meta+g", .goTo), ("Meta+BS", .deleteFile),
             ("Ctrl+Shift+g", .livingGrid), ("Ctrl+Shift+m", .cameraMosaic),

@@ -153,7 +153,7 @@ public enum Command: Equatable, Sendable {
     case deleteFile, closeFile
     /// `show-in-folder`: Home's Folders on the video's folder, the video selected.
     case showInFolder
-    case toggleUpscaler, cycleUpscaler
+    case toggleDeinterlace, toggleUpscaler, cycleUpscaler
     case toggleArtifactFilters, saveArtifactFilters, toggleArtifactFilterPanel
     /// The other mouse profile (`MouseProfile`).
     case cycleMouseProfile
@@ -182,7 +182,7 @@ public enum Command: Equatable, Sendable {
     /// window (a space, an arrow or a wheel binding there must not pause, seek or show the player's icons).
     public var worksWithoutPlayer: Bool {
         switch self {
-        case .cycleFullscreen, .setFullscreen, .cycleOntop, .quit, .cycleMouseProfile, .toggleUpscaler, .cycleUpscaler,
+        case .cycleFullscreen, .setFullscreen, .cycleOntop, .quit, .cycleMouseProfile, .toggleDeinterlace, .toggleUpscaler, .cycleUpscaler,
              .toggleSubjectFocusPanel, .toggleMouseScrub(remember: true), .showKeys, .pluginAction, .ignore:
             return true
         default:
@@ -289,6 +289,7 @@ public enum Command: Equatable, Sendable {
         case .toggleArtifactFilters: return "toggle-artifact-filters"
         case .saveArtifactFilters: return "save-artifact-filters"
         case .toggleArtifactFilterPanel: return "toggle-artifact-filter-panel"
+        case .toggleDeinterlace: return "toggle-deinterlace"
         case .toggleUpscaler: return "toggle-upscaler"
         case .cycleMouseProfile: return "cycle-mouse-profile"
         case .cycleUpscaler: return "cycle-upscaler"
@@ -423,6 +424,7 @@ public enum Command: Equatable, Sendable {
         case ("toggle-artifact-filters", nil): return .toggleArtifactFilters
         case ("save-artifact-filters", nil): return .saveArtifactFilters
         case ("toggle-artifact-filter-panel", nil): return .toggleArtifactFilterPanel
+        case ("toggle-deinterlace", nil): return .toggleDeinterlace
         case ("toggle-upscaler", nil): return .toggleUpscaler
         case ("cycle-mouse-profile", nil): return .cycleMouseProfile
         case ("cycle-upscaler", nil): return .cycleUpscaler
@@ -606,6 +608,7 @@ public struct InputMap: Equatable {
     n toggle-artifact-filters
     N save-artifact-filters
     Alt+n toggle-artifact-filter-panel
+    D toggle-deinterlace
     u toggle-upscaler
     U cycle-upscaler
     v toggle-vibrance
@@ -710,6 +713,7 @@ public struct InputMap: Equatable {
     n toggle-artifact-filters
     N save-artifact-filters
     Alt+n toggle-artifact-filter-panel
+    D toggle-deinterlace
     u toggle-upscaler
     U cycle-upscaler
     9 add volume -2
