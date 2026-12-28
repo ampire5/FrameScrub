@@ -3036,14 +3036,25 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let sampler = CropSampler(url: info.url, index: index, rotationClockwise: info.rotationClockwise, readCache: core.readCache,
                                   policy: core.networkPolicy)
         cropSampler = sampler
+        if let lastFrame { offerOpeningCrop(lastFrame) }
         sampler.start { [weak self] crop in
             MainActor.assumeIsolated {
-                guard let self, self.cropSampler === sampler, let crop else { return }
-                self.detectedCrop = crop
-                // The window keeps its size, as on open: bars found later only change how the picture fits into it.
-                if self.aspectMode == .auto { self.updateGeometry(reshapeWindow: false) }
+                self?.applyDetectedCrop(crop, from: sampler)
             }
         }
+    }
+
+    private func offerOpeningCrop(_ frame: DecodedFrame) {
+        guard let sampler = cropSampler else { return }
+        sampler.offerOpeningFrame(frame) { [weak self] crop in
+            self?.applyDetectedCrop(crop, from: sampler)
+        }
+    }
+
+    private func applyDetectedCrop(_ crop: CGRect?, from sampler: CropSampler) {
+        guard cropSampler === sampler, detectedCrop != crop else { return }
+        detectedCrop = crop
+        if aspectMode == .auto { updateGeometry(reshapeWindow: false) }
     }
 
     private func cycleAspect() {
@@ -6691,6 +6702,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
         previewProvider?.resumeAfterPlayback()
         filmstripLoader?.resume()
+        if lastFrame == nil { offerOpeningCrop(frame) }
         lastFrame = frame
         if highlights != nil || activityAnalysis != nil { reviewDidDisplay(frame) }
         if let index = core.index { vrViewing.requestMotion(at: index.seconds(forPTS: frame.pts)) }

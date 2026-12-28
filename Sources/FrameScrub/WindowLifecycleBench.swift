@@ -8,6 +8,7 @@ final class WindowLifecycleBench: Sendable {
     enum Mode: String {
         case home, launch, picture, open, close, hover, cursor
         case trackball, toolbar
+        case autoCrop = "auto-crop"
         case localCut = "local-cut"
         case infoPanel = "info-panel"
         case sequentialScrub = "sequential-scrub"
@@ -36,6 +37,7 @@ final class WindowLifecycleBench: Sendable {
         config.volume = 0
         config.singleInstance = false
         config.scrub.sequential = mode == .sequentialScrub
+        if mode == .autoCrop { config.networkMode = .yes; config.resumePlayback = false }
         if mode == .frameCapture {
             config.frameDirectory = directory.path
             config.resumePlayback = false

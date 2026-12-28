@@ -1,4 +1,5 @@
 import CoreImage
+import CoreVideo
 import Foundation
 import Testing
 @testable import FrameScrubCore
@@ -96,6 +97,32 @@ private let full = CGRect(x: 0, y: 0, width: 1, height: 1)
 }
 
 @Suite struct BlackBarsTests {
+    private func openingFrame(left: Int, right: Int, level: UInt8 = 160) throws -> DecodedFrame {
+        var result: CVPixelBuffer?
+        let status = CVPixelBufferCreate(nil, 256, 144, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &result)
+        try #require(status == kCVReturnSuccess)
+        let buffer = try #require(result)
+        try #require(CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let base = try #require(CVPixelBufferGetBaseAddressOfPlane(buffer, 0))
+        for row in 0..<144 {
+            let line = base.advanced(by: row * CVPixelBufferGetBytesPerRowOfPlane(buffer, 0))
+            memset(line, 16, 256)
+            memset(line.advanced(by: left), Int32(level), 256 - left - right)
+        }
+        return DecodedFrame(number: 0, pts: 0, pixelBuffer: buffer, dynamicRange: .sdr)
+    }
+
+    @Test func earlyBarsRequireSharpMatchingEdges() throws {
+        let clean = try openingFrame(left: 8, right: 8)
+        let inset = 8.0 / 256
+        #expect(BlackBars.openingCrop(clean, rotation: 0) == full.insetBy(dx: inset, dy: 0))
+        #expect(BlackBars.openingCrop(clean, rotation: 90) == full.insetBy(dx: 0, dy: inset))
+        let uncertain = try [openingFrame(left: 8, right: 9), openingFrame(left: 8, right: 8, level: 24),
+                             openingFrame(left: 1, right: 1), openingFrame(left: 0, right: 0)]
+        for frame in uncertain { #expect(BlackBars.openingCrop(frame, rotation: 0) == nil) }
+    }
+
     private let hd = CGSize(width: 1920, height: 1080)
 
     @Test func findsLetterboxBarsTheRightWayUp() {

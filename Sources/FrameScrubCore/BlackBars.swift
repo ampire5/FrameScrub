@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreImage
+import CoreVideo
 import Foundation
 
 /// Finds letterbox / pillarbox bars: the box around everything that is not black. Results are fractions of
@@ -18,6 +19,56 @@ public enum BlackBars {
     /// Up to this many lit lines at an edge of the box are dropped when each is less than half as bright as the
     /// line inside it: the encoder's smear of the bar edge, which would show as a grey line.
     static let smearLines = 2
+
+    /// Conservative first-picture hint before the delayed multi-scene check. A dark scene
+    /// is insufficient: both borders must be uniformly black and end on the same pixel,
+    /// with a sharp transition to picture on at least a quarter of both inner edges.
+    static func openingCrop(_ frame: DecodedFrame, rotation: Int) -> CGRect? {
+        let buffer = frame.pixelBuffer
+        let black: Int
+        switch CVPixelBufferGetPixelFormatType(buffer) {
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange: black = 16
+        case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange: black = 0
+        default: return nil  // The regular upright SDR sampler handles other formats.
+        }
+        guard frame.dynamicRange == .sdr, rotation % 90 == 0,
+              CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return nil }
+        let y = base.assumingMemoryBound(to: UInt8.self)
+        let w = CVPixelBufferGetWidthOfPlane(buffer, 0), h = CVPixelBufferGetHeightOfPlane(buffer, 0)
+        let pitch = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        guard w > 0, h > 0 else { return nil }
+
+        func inset(length: Int, across: Int, step: Int, along: Int) -> CGFloat {
+            let count = min(across, sampleSize)
+            for depth in 0..<(length / 2) {
+                var litA = 0, litB = 0, blackLine = true
+                for i in 0..<count {
+                    let offset = (i * across / count) * along
+                    let a = Int(y[offset + depth * step])
+                    let b = Int(y[offset + (length - 1 - depth) * step])
+                    // Reject compression noise above the black tolerance, gradients and asymmetric edges.
+                    if a > black + 8 || b > black + 8 {
+                        if Double(depth) < minimumBar * Double(length) { return 0 }
+                        if a > Int(litLevel) { litA += 1 }
+                        if b > Int(litLevel) { litB += 1 }
+                        blackLine = false
+                    }
+                }
+                if !blackLine {
+                    guard min(litA, litB) * 4 >= count else { return 0 }
+                    return CGFloat(depth) / CGFloat(length)
+                }
+            }
+            return 0
+        }
+        let x = inset(length: w, across: h, step: 1, along: pitch)
+        let v = inset(length: h, across: w, step: pitch, along: 1)
+        guard (x > 0 || v > 0), 1 - 2 * x >= minimumContent, 1 - 2 * v >= minimumContent else { return nil }
+        let full = DisplayGeometry.identity.crop
+        return rotation % 180 == 0 ? full.insetBy(dx: x, dy: v) : full.insetBy(dx: v, dy: x)
+    }
 
     /// The lit box of one frame of RGBA8 pixels (rows top to bottom), or nil when it is too dark.
     public static func contentRect(rgba: [UInt8], width: Int, height: Int) -> CGRect? {
@@ -92,6 +143,20 @@ public final class CropSampler: @unchecked Sendable {
     private let readCache: ReadCache?
     private let policy: NetworkPolicy
     private let cancelled = CancellationFlag()
+    @MainActor private var offered = false
+    @MainActor private var finished = false
+
+    /// Use the first already decoded picture once. A late hint must never override the final result.
+    @MainActor public func offerOpeningFrame(_ frame: DecodedFrame, completion: @escaping @MainActor @Sendable (CGRect) -> Void) {
+        guard policy.barsDelay > 0, !offered, !finished else { return }
+        offered = true
+        DispatchQueue.global(qos: .utility).async { [self] in
+            guard !cancelled.isCancelled, let crop = BlackBars.openingCrop(frame, rotation: rotation) else { return }
+            DispatchQueue.main.async { [self] in
+                if !finished && !cancelled.isCancelled { completion(crop) }
+            }
+        }
+    }
 
     public init(url: URL, index: FrameIndex, rotationClockwise: Int, readCache: ReadCache? = nil,
                 policy: NetworkPolicy = .local) {
@@ -110,6 +175,7 @@ public final class CropSampler: @unchecked Sendable {
             guard !cancelled.isCancelled else { return }
             let crop = detect(samples: samples)
             DispatchQueue.main.async { [self] in
+                finished = true
                 if !cancelled.isCancelled { completion(crop) }
             }
         }

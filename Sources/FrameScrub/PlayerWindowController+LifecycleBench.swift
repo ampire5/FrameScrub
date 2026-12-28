@@ -19,6 +19,20 @@ extension PlayerWindowController {
             switch bench.mode {
             case .toolbar: await benchFullScreenToolbar(bench.urls[0])
             case .trackball: await benchTrackball(bench.urls[0])
+            case .autoCrop:
+                // A 960×540 grey picture padded with 32 black columns on each side.
+                openBenchFile(bench.urls[0])
+                let expected = CGRect(x: 32, y: 0, width: 960, height: 540)
+                let size = CGSize(width: 1024, height: 540)
+                guard await benchWait({ core.displayGeometry.cropRect(in: size) == expected }),
+                      core.isPaused, videoView.geometry == core.displayGeometry else {
+                    WindowLifecycleBench.fail("no early crop on the paused network picture")
+                }
+                runInput(.cycleAspect, from: .keyboard)
+                guard videoView.geometry.crop == DisplayGeometry.identity.crop else {
+                    WindowLifecycleBench.fail("No Crop did not restore the whole picture")
+                }
+                print("Paused network picture cropped to 960×540 before the delayed scan, No Crop restored 1024×540")
             case .localCut: await benchLocalCut(bench.urls)
             case .home: await benchHomeReturn(bench)
             case .picture:

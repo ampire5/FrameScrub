@@ -1005,7 +1005,9 @@ Seeking stays quick on high-bitrate files from network volumes (SMB/NFS/AFP):
   to 125 or 62.5 ms. Recent opens on the same mount share these measurements. A slow read or foreground demand
   can restore the longer interval. Forced gentle mode and HTTP use 250 ms. Before you hover, the folded
   filmstrip prepares one screenful of thumbnails for a mounted file, including during playback. It waits for
-  foreground frames and gives playback a 250 ms break after a thumbnail takes at least 250 ms. Black bars are looked for on 4 keyframes (not 10), 20 s after the file opened. While paused,
+  foreground frames and gives playback a 250 ms break after a thumbnail takes at least 250 ms. Auto aspect checks the first available
+  8-bit SDR NV12 picture for sharp, symmetric black borders without a new file read. A check across 4 keyframes
+  (instead of 10) starts after 20 s and can revise or remove the initial crop. While paused,
   FrameScrub keeps 8 s of decoded frames above the playhead and 3 s below (not what the whole `cache-size` holds), so
   the file is not read for frames nobody asked for. `FRAMESCRUB_READ_TRACE=<file>` logs every read of the file by reader.
 - With a key held, the picture follows the seeks with the frames that are ready on the way; the backward

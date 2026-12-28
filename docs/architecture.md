@@ -204,6 +204,12 @@ The executable supplies UI and connects commands/delegate callbacks to the core.
   A visible mini filmstrip sits below the playback controls. Short windows reserve the interactive timeline area
   when it would cover the top back button. The full filmstrip uses mode icons with accessible names and switches
   to a single menu when there is too little room beside the transport.
+- When the network policy delays `CropSampler`, the player window offers its first decoded picture for
+  an early Auto aspect check. The utility queue samples the NV12 luma plane without another decoder or
+  file read. On an M4 Max a 4096×2160 SDR frame with 128-pixel pillars took about 3 ms in a debug build
+  at the existing 256 samples per line. The multi-keyframe result supersedes this hint, including a
+  return to the full picture. Cancellation and sampler identity reject stale results. Manual aspect
+  settings, VR and window size are unchanged.
 - With `navigation-filmstrip=yes`, the window controller records the actual positions before and after user navigation.
   With `navigation-filmstrip-seeks-only=yes`, only relative time seeks, Go To time and revert seek start
   automatic reveals. Scrubbing cancels a transient reveal. Pinned and full strips still follow all moves.
