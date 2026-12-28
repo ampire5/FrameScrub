@@ -12,6 +12,12 @@ final class OverlayView: NSView {
         set { label.font = .monospacedDigitSystemFont(ofSize: newValue, weight: .medium) }
     }
 
+    func fit(in availableWidth: CGFloat) {
+        // Two 16 pt margins around the overlay and 12 pt padding on each side of the label.
+        let width = min(900, max(1, availableWidth - 2 * (16 + 12)))
+        if label.preferredMaxLayoutWidth != width { label.preferredMaxLayoutWidth = width }
+    }
+
     init(fontSize: CGFloat) {
         super.init(frame: .zero)
         wantsLayer = true
@@ -24,8 +30,8 @@ final class OverlayView: NSView {
         label.translatesAutoresizingMaskIntoConstraints = false
         for orientation in [NSLayoutConstraint.Orientation.horizontal, .vertical] {   // the text, not the glass, sizes the overlay
             label.setContentHuggingPriority(.init(999), for: orientation)
-            // Wrap a long filename inside the player instead of expanding its window.
-            label.setContentCompressionResistancePriority(orientation == .horizontal ? .defaultLow : .init(999), for: orientation)
+            // Stay above defaultLow (250 collapses short messages) but below window resizing (500).
+            label.setContentCompressionResistancePriority(orientation == .horizontal ? .init(499) : .init(999), for: orientation)
         }
         addSubview(label)
         NSLayoutConstraint.activate([

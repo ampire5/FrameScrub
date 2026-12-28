@@ -49,6 +49,37 @@ extension PlayerWindowController {
                 return condition()
             }
             let decoded = await wait(8, for: { controller.core.index?.isExact == true && controller.lastFrame != nil })
+            if CommandLine.arguments.contains("--verify-osd") {
+                precondition(decoded)
+                let window = controller.window!
+                for width: CGFloat in [960, 640] {
+                    window.setContentSize(NSSize(width: width, height: 400))
+                    window.layoutIfNeeded()
+                    let size = window.frame.size
+                    let longName = String(repeating: "Long video name ", count: 12) + ".mp4"
+                    for (action, prefix) in [("vibrance", "Vibrance"), ("auto", "Auto colour"),
+                                             ("filename", longName), ("aspect", "Aspect")] {
+                        if action == "filename" { controller.showMessage(longName) }
+                        else { _ = controller.controlSurfaceReply(action) }
+                        window.layoutIfNeeded()
+                        guard let overlay = window.contentView?.subviews.compactMap({ $0 as? OverlayView })
+                            .first(where: { $0.visibleText?.hasPrefix(prefix) == true }),
+                            let label = overlay.subviews.compactMap({ $0 as? NSTextField }).first else {
+                            print("Missing OSD for \(action)")
+                            exit(EXIT_FAILURE)
+                        }
+                        let required = label.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: label.bounds.width,
+                                                                              height: 10000))
+                        print(action, label.frame.size, required, window.frame.size)
+                        guard !label.isHiddenOrHasHiddenAncestor,
+                              label.frame.width >= label.intrinsicContentSize.width,
+                              label.frame.height >= required.height,
+                              overlay.frame.maxX <= controller.visibleArea.frame.maxX - 16,
+                              window.frame.size == size else { exit(EXIT_FAILURE) }
+                    }
+                }
+                exit(EXIT_SUCCESS)
+            }
             // Opening a video can move and relevel its window. Raise the settled window for the AppKit checks.
             controller.window?.center()
             controller.window?.makeKeyAndOrderFront(nil)

@@ -6075,6 +6075,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                                                   width: center.width, height: center.height)
         }
         set(visibleEdges, visible)
+        osd.fit(in: visible.width)
+        webStatus.fit(in: visible.width)
         visibleVideoRect = visible
         statsPanel.place()
     }
