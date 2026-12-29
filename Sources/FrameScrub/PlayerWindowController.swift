@@ -411,6 +411,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var sceneSampling = SceneSampling()
     private var signatureCatchUpScheduled = false
     private let preferences: PreferencesStore
+    var benchNavigationFilmstripPreference: Bool { preferences.config.navigationFilmstrip }
     let resumeStore: ResumeStore
     /// What is asked of the Logitech mouse's wheel now (see `updatePrecisionWheel`): all off until the player is in
     /// front.

@@ -207,13 +207,13 @@ extension PlayerWindowController {
                             characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: 37)!
                         return menu.performKeyEquivalent(with: event)
                     }
-                    precondition(press([.option, .command]) && !preferences.config.navigationFilmstrip &&
+                    precondition(press([.option, .command]) && !controller.benchNavigationFilmstripPreference &&
                                  !controller.navigationRibbon.isPresenting && !controller.miniFilmstripSaved,
                                  "Option-Command-L should disable automatic mini strip reveals and dismiss the current one")
                     precondition(controller.benchOSD == "Mini Filmstrip auto-show off")
                     controller.runInput(.seek(-1, .exact), from: .menu)
                     precondition(!controller.navigationRibbon.isPresenting, "Navigation should respect disabled auto-show")
-                    precondition(press([.command]) && controller.filmstripShown && !preferences.config.navigationFilmstrip,
+                    precondition(press([.command]) && controller.filmstripShown && !controller.benchNavigationFilmstripPreference,
                                  "Command-L should open the full strip independently of auto-show")
                     controller.window?.layoutIfNeeded()
                     let visible = controller.visibleArea
@@ -223,12 +223,12 @@ extension PlayerWindowController {
                     precondition(localBottom.y == -8 && controller.seekBar.isInRevealZone(bottom),
                                  "The real window's bottom inset must be inside the timeline reveal zone")
                     print("window timeline edge: bottom local y=\(localBottom.y), reveal zone=true")
-                    precondition(press([.option, .command]) && preferences.config.navigationFilmstrip &&
+                    precondition(press([.option, .command]) && controller.benchNavigationFilmstripPreference &&
                                  controller.filmstripShown && !controller.navigationRibbon.isPresenting,
                                  "Turning auto-show on should leave the full strip open")
                     precondition(controller.benchOSD == "Mini Filmstrip auto-show on")
                     precondition(press([.command]) && !controller.filmstripShown &&
-                                 preferences.config.navigationFilmstrip && !controller.navigationRibbon.isPresenting,
+                                 controller.benchNavigationFilmstripPreference && !controller.navigationRibbon.isPresenting,
                                  "Command-L should fold the full strip without changing auto-show or revealing the mini strip")
                     controller.runInput(.seek(1, .exact), from: .menu)
                     precondition(controller.navigationRibbon.isPresenting,
@@ -238,7 +238,7 @@ extension PlayerWindowController {
                     precondition(press([.command]) && !controller.filmstripShown && !controller.navigationRibbon.isPresenting,
                                  "Folding the full strip should not bring back the previous automatic reveal")
                     precondition(press([.shift, .option, .command]) && controller.miniFilmstripSaved &&
-                                 defaults.bool(forKey: miniPinKey),
+                                 UserDefaults.standard.bool(forKey: miniPinKey),
                                  "Shift-Option-Command-L should remember the mini strip")
                     controller.openBenchFile(url)
                 }
@@ -294,7 +294,7 @@ extension PlayerWindowController {
                         timestamp: 0, windowNumber: controller.window?.windowNumber ?? 0, context: nil,
                         characters: "L", charactersIgnoringModifiers: "L", isARepeat: false, keyCode: 37)!
                     precondition(menu.performKeyEquivalent(with: event) && controller.filmstripPinned &&
-                                 !controller.miniFilmstripSaved && !defaults.bool(forKey: miniPinKey),
+                                 !controller.miniFilmstripSaved && !UserDefaults.standard.bool(forKey: miniPinKey),
                                  "Shift-Command-L should switch from a mini pin to the full strip pin")
                     precondition(controller.navigationRibbon.alphaValue == 0 && !controller.seekBar.subviews.contains {
                         $0.layer?.animation(forKey: "film-reveal") != nil
