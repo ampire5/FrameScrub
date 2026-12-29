@@ -304,8 +304,11 @@ extension PlayerWindowController {
             try? clip.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
         }.value
         guard let fileBytes else { WindowLifecycleBench.fail("cannot stat timeline test clip") }
-        let marks = (0..<markCount).map { offset in
-            [Double(4 * offset + 1) / 24, Double(4 * offset + 2) / 24]
+        let marks = (0..<markCount).map { offset -> [Double] in
+            let start = 4 * offset + 1
+            let startTime = Double(start) / 24.0
+            let endTime = Double(start + 1) / 24.0
+            return [startTime, endTime]
         }
         resumeStore.save(.init(position: 15, marks: marks), for: clip, size: fileBytes)
         await benchOpenPicture(clip)
