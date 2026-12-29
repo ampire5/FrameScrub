@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0 — 2026-12-29
+
+- Scrub frame by frame with a one-row filmstrip, enlarge the area around the playhead and skim without interrupting playback.
+- Find activity in Highlights, revisit recent action with Instant Replay and compare synchronized camera angles in Camera Mosaic.
+- Switch embedded audio and text subtitle tracks. Enable volume normalization or Metal deinterlacing when needed.
+- Keep frame order when adjacent frames share a timestamp and detect black bars earlier on network video.
+- Browse adaptive video covers and contact sheets, pin tabs and return to the same grid position.
+
 ## 0.8.0 — 2026-12-03
 
 - Watch stereoscopic VR180 and 360° video in a regular window. Choose the projection and eye, and adjust the view from the transport controls.
