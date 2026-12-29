@@ -26,7 +26,7 @@ public final class OnDemandVideo {
 
     /// The caller can close the read cache on cancellation, including while the demuxer is opening.
     public init(url: URL, readCache: ReadCache, preferHardware: Bool = true) throws {
-        let media = try MediaSource(url: url, readCache: readCache, readAhead: false)
+        let media = try MediaSource(url: url, readCache: readCache, readAhead: false, hlsSession: nil, videoWorker: true)
         self.media = media
         recent = FrameWindow(byteLimit: Self.historyByteLimit(for: media))
         decoder = try VideoDecoder(source: media, index: media.approximateIndex(),

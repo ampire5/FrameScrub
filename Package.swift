@@ -20,19 +20,18 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/ampire5/EverythingMac.git", from: "0.1.3"),
-        .package(url: "https://github.com/ampire5/LogiHIDPP.git", from: "0.1.0"),
         .package(url: "https://github.com/ampire5/InfoPanelKit.git", from: "0.2.0"),
         .package(url: "https://github.com/ampire5/StashKit.git", from: "0.3.0"),
-        .package(url: "https://github.com/ampire5/HomeScreenKit.git", from: "0.16.4"),
+        .package(url: "https://github.com/ampire5/HomeScreenKit.git", from: "0.24.0"),
         .package(url: "https://github.com/ampire5/SettingsKit.git", from: "0.10.0"),
         // The Logitech mouse goes through MouseService (a local mirror in .swiftpm/configuration/mirrors.json while
         // working on both).
-        .package(url: "https://github.com/ampire5/MouseService.git", from: "0.5.0"),
+        .package(url: "https://github.com/ampire5/MouseService.git", from: "0.6.1"),
     ],
     targets: [
         .systemLibrary(
             name: "CFFmpeg",
-            pkgConfig: "libavformat libavcodec libavutil libswresample libswscale",
+            pkgConfig: "libavformat libavcodec libavfilter libavutil libswresample libswscale",
             providers: [.brew(["ffmpeg"])]
         ),
         .systemLibrary(name: "CSQLite"),
@@ -45,12 +44,11 @@ let package = Package(
                 "ObjCCatch",
                 "CSQLite",
                 "CNV12Bitpack",
-                .product(name: "LogiHIDPP", package: "LogiHIDPP"),
                 .product(name: "InfoPanelModel", package: "InfoPanelKit"),
                 .product(name: "HomeScreenModel", package: "HomeScreenKit"),
                 .product(name: "SlotModel", package: "HomeScreenKit"),
                 .product(name: "StashKit", package: "StashKit"),
-                .product(name: "MouseClient", package: "MouseService"),
+                .product(name: "MouseContract", package: "MouseService"),
             ],
             resources: [.copy("Resources/GrainTemplates")]
         ),
@@ -59,7 +57,7 @@ let package = Package(
             name: "FrameScrubSettings",
             dependencies: [
                 "FrameScrubCore",
-                .product(name: "LogiHIDPP", package: "LogiHIDPP"),
+                .product(name: "MouseContract", package: "MouseService"),
                 .product(name: "SettingsKit", package: "SettingsKit"),
                 .product(name: "StashKit", package: "StashKit"),
             ]
@@ -86,7 +84,6 @@ let package = Package(
                 "FrameScrubCore",
                 "FrameScrubSettings",
                 .product(name: "SlotChrome", package: "HomeScreenKit"),
-                .product(name: "LogiHIDPP", package: "LogiHIDPP"),
                 .product(name: "InfoPanelKit", package: "InfoPanelKit"),
                 .product(name: "StashKitUI", package: "StashKit"),
                 .product(name: "HomeScreenKit", package: "HomeScreenKit"),
@@ -95,6 +92,7 @@ let package = Package(
                 .product(name: "FilmstripModel", package: "HomeScreenKit"),
                 .product(name: "SettingsKit", package: "SettingsKit"),
                 .product(name: "MouseClient", package: "MouseService"),
+                .product(name: "HomeEverything", package: "HomeScreenKit"),
                 .product(name: "EverythingSearchUI", package: "EverythingMac"),
             ]
         ),
@@ -111,12 +109,11 @@ let package = Package(
             dependencies: [
                 "FrameScrubCore",
                 "CFFmpeg",
-                .product(name: "LogiHIDPP", package: "LogiHIDPP"),
                 .product(name: "InfoPanelModel", package: "InfoPanelKit"),
                 .product(name: "HomeScreenModel", package: "HomeScreenKit"),
                 .product(name: "SlotModel", package: "HomeScreenKit"),
                 .product(name: "StashKit", package: "StashKit"),
-                .product(name: "MouseClient", package: "MouseService"),
+                .product(name: "MouseContract", package: "MouseService"),
             ],
             swiftSettings: usesCommandLineTools ? [.unsafeFlags(["-plugin-path", testingPluginPath])] : []
         ),

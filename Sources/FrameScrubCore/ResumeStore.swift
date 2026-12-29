@@ -34,13 +34,15 @@ public struct ResumeEntry: Codable, Equatable, Sendable {
     /// The file's own colour values (`auto-color`, `auto-color-strength`, `vibrance-on`, `vibrance`), as the config spells them (colour memory spec §4).
     public var color: [String: String]?
     public var vr: VRResumeState?
+    /// A file's explicit filter switch. Nil inherits the config default.
+    public var artifactFiltersEnabled: Bool?
     /// Actual viewing time, independent of colour edits or background probes. Absent in legacy user records.
     public var lastViewedAt: Date?
     public var updated: Date
 
     public init(position: Double, loopA: Double? = nil, loopB: Double? = nil, marks: [[Double]]? = nil,
                 duration: Double? = nil, color: [String: String]? = nil, vr: VRResumeState? = nil,
-                lastViewedAt: Date? = nil, updated: Date = Date()) {
+                artifactFiltersEnabled: Bool? = nil, lastViewedAt: Date? = nil, updated: Date = Date()) {
         self.position = position
         self.loopA = loopA
         self.loopB = loopB
@@ -48,6 +50,7 @@ public struct ResumeEntry: Codable, Equatable, Sendable {
         self.duration = duration
         self.color = color
         self.vr = vr
+        self.artifactFiltersEnabled = artifactFiltersEnabled
         self.updated = updated
         self.lastViewedAt = lastViewedAt
     }
@@ -81,9 +84,11 @@ public final class ResumeStore: @unchecked Sendable {
             var vr: VRResumeState?
             var vrUpdated: Date?
             var viewedAt: Date?
+            var artifactFiltersEnabled: Bool?
+            var artifactFiltersUpdated: Date?
 
             var updated: Date {
-                [saved?.updated, colorUpdated, vrUpdated, viewedAt].compactMap { $0 }.max() ?? .distantPast
+                [saved?.updated, colorUpdated, vrUpdated, viewedAt, artifactFiltersUpdated].compactMap { $0 }.max() ?? .distantPast
             }
 
             func followed(by newer: Mutation) -> Mutation {
@@ -102,13 +107,18 @@ public final class ResumeStore: @unchecked Sendable {
                     result.vr = vr
                     result.vrUpdated = newer.vrUpdated
                 }
+                if let updated = newer.artifactFiltersUpdated {
+                    result.artifactFiltersEnabled = newer.artifactFiltersEnabled
+                    result.artifactFiltersUpdated = updated
+                }
                 result.viewedAt = [viewedAt, newer.viewedAt].compactMap { $0 }.max()
                 return result
             }
 
             func applying(to baseline: ResumeEntry?) -> ResumeEntry? {
                 // Clearing a colour that does not exist creates neither an entry nor an updated bump.
-                guard saved != nil || viewedAt != nil || color != nil || vr != nil || baseline != nil else { return nil }
+                guard saved != nil || viewedAt != nil || color != nil || vr != nil
+                        || artifactFiltersEnabled != nil || baseline != nil else { return nil }
                 var entry = baseline ?? ResumeEntry(position: 0, updated: updated)
                 if let saved {
                     entry.position = saved.position
@@ -120,6 +130,7 @@ public final class ResumeStore: @unchecked Sendable {
                     if baseline == nil {
                         entry.color = saved.color
                         entry.vr = saved.vr
+                        entry.artifactFiltersEnabled = saved.artifactFiltersEnabled
                     }
                     entry.updated = max(entry.updated, saved.updated)
                 }
@@ -130,6 +141,10 @@ public final class ResumeStore: @unchecked Sendable {
                 if let vr {
                     entry.vr = vr
                     entry.updated = max(entry.updated, vrUpdated ?? entry.updated)
+                }
+                if let updated = artifactFiltersUpdated, artifactFiltersEnabled != nil || entry.artifactFiltersEnabled != nil {
+                    entry.artifactFiltersEnabled = artifactFiltersEnabled
+                    entry.updated = max(entry.updated, updated)
                 }
                 entry.lastViewedAt = [entry.lastViewedAt, saved?.lastViewedAt, viewedAt].compactMap { $0 }.max()
                 if let viewedAt { entry.updated = max(entry.updated, viewedAt) }
@@ -354,6 +369,7 @@ public final class ResumeStore: @unchecked Sendable {
             if let previous = state.entries[key] {
                 entry.color = previous.color
                 entry.vr = previous.vr
+                entry.artifactFiltersEnabled = previous.artifactFiltersEnabled
                 entry.updated = max(entry.updated, previous.updated)
             }
             let mutation = State.Mutation(saved: entry, viewedAt: entry.lastViewedAt)
@@ -367,6 +383,24 @@ public final class ResumeStore: @unchecked Sendable {
 
     public func color(for video: URL, size: Int64? = nil) -> [String: String]? {
         entry(for: video, size: size)?.color
+    }
+
+    /// Filter overrides have their own writer, including when a default save clears one.
+    func setArtifactFiltersEnabled(_ enabled: Bool?, forKey key: String) {
+        let changed = state.lock.withLock {
+            var entry = state.entries[key] ?? ResumeEntry(position: 0)
+            guard entry.artifactFiltersEnabled != enabled else { return false }
+            let now = Date()
+            entry.artifactFiltersEnabled = enabled
+            entry.updated = max(entry.updated, now)
+            state.entries[key] = entry
+            let mutation = State.Mutation(artifactFiltersEnabled: enabled, artifactFiltersUpdated: now)
+            state.pending[key] = (state.pending[key] ?? State.Mutation()).followed(by: mutation)
+            state.trim(to: limit)
+            state.changed()
+            return true
+        }
+        if changed, !Thread.isMainThread { state.flush() }
     }
 
     /// Format and camera are edited independently of position, marks, and color.

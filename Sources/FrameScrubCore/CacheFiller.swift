@@ -63,6 +63,9 @@ public final class CacheFiller: @unchecked Sendable {
     private var turnStart: Int?
     /// The last relative forward move, kept through the turn hysteresis so history survives the first backward steps.
     private var pausedForwardStep = 0
+    private var pausedReverseInputAt: Double?
+    private var pausedReverseLead = 0
+    private var pausedReversePreroll: Double?
     private var running = false
     private var backend: DecoderBackendKind?
     private var codec = ""
@@ -229,9 +232,17 @@ public final class CacheFiller: @unchecked Sendable {
 
     private func wakeWorkers() { condition.withLock { condition.broadcast() } }
 
+    private func resetReversePredictionLocked() {
+        pausedReverseInputAt = nil
+        guard pausedReverseLead != 0 else { return }
+        pausedReverseLead = 0
+        cache.setFocus(focus, backShare: backShareLocked())
+    }
+
     private func cacheBudgetChanged() {
         condition.withLock {
             clearSeekLandingsLocked()
+            resetReversePredictionLocked()
             condition.broadcast()
         }
     }
@@ -303,6 +314,21 @@ public final class CacheFiller: @unchecked Sendable {
             } else if direction > 0, n != focus {
                 pausedForwardStep = supersedesRead ? 0 : max(0, n - focus)
             }
+            if mode == .paused, direction < 0, !supersedesRead, url.isFileURL, !policy.isNetwork, hlsSession == nil,
+               index.isExact, regions.isEmpty, (1...Self.sequentialGap).contains(focus - n) {
+                let at = now()
+                if let previous = pausedReverseInputAt, let preroll = pausedReversePreroll, at > previous,
+                   at - previous <= Self.jumpSettle {
+                    let detents = (preroll / (at - previous)).rounded(.down)
+                    pausedReverseLead = Int(min(Double(Self.sequentialGap), detents * Double(focus - n)))
+                } else {
+                    pausedReverseLead = 0
+                }
+                pausedReverseInputAt = at
+            } else {
+                pausedReverseInputAt = nil
+                pausedReverseLead = 0
+            }
             if mode != .paused || direction == 0 || lean == 0 || direction == lean {
                 lean = direction
                 turnStart = nil
@@ -319,7 +345,16 @@ public final class CacheFiller: @unchecked Sendable {
             focus = n
             self.mode = mode
             self.direction = direction
-            cache.setFocus(n, backShare: backShareLocked(),
+            // Eviction must follow the same lean as the projected window. Otherwise
+            // the far edge can evict itself and keep a paused worker decoding it again.
+            let share = backShareLocked()
+            var retention = share
+            if lean < 0, pausedReverseLead > 0 {
+                let room = roomLocked()
+                let shifted = min(pausedReverseLead, forwardAllowance(room: room, share: share))
+                retention = min(0.95, share + Double(shifted) / Double(max(1, room)))
+            }
+            cache.setFocus(n, backShare: retention,
                            keepsForwardFramesReady: !policy.isNetwork && hlsSession == nil && index.isExact
                                && mode == .paused && direction > 0 && pausedForwardStep > 1)
             // A server can recover after FFmpeg exhausts its segment retries.
@@ -384,6 +419,7 @@ public final class CacheFiller: @unchecked Sendable {
             clearSeekLandingsLocked()
             self.regions = sorted
             self.advance = advance
+            resetReversePredictionLocked()
             condition.broadcast()
         }
     }
@@ -414,6 +450,7 @@ public final class CacheFiller: @unchecked Sendable {
             }
             if forwardSeekTarget != nil { forwardSeekGeneration += 1 }
             clearSeekLandingsLocked()
+            resetReversePredictionLocked()
             keyframeRequest = (id, target, current, direction)
             condition.broadcast()
         }
@@ -425,6 +462,8 @@ public final class CacheFiller: @unchecked Sendable {
             clearSeekLandingsLocked()
             index = newIndex
             indexVersion += 1
+            resetReversePredictionLocked()
+            pausedReversePreroll = nil
             if mode == .reversing {   // the chunk in flight is dropped: start again at the focus, leaving no hole
                 reverseNext = nil
                 reverseJumps += 1
@@ -482,13 +521,24 @@ public final class CacheFiller: @unchecked Sendable {
         return min(index.keyframe(atOrBefore: min(region.lowerBound, upper)), upper)...upper
     }
 
+    private func forwardAllowance(room: Int, share: Double) -> Int {
+        min(room, max(2, Int(Double(room) * (1 - share))))
+    }
+
     private func windowLocked() -> ClosedRange<Int> {
         let room = roomLocked()
         let share = backShareLocked(room: room)
-        var ahead = min(room, max(2, Int(Double(room) * (1 - share))))
+        var ahead = forwardAllowance(room: room, share: share)
         if mode == .playing { ahead = min(ahead, playbackLookahead) }
         if mode == .reversing { ahead = min(room, Self.reverseAhead) }
         var behind = mode == .playing ? 0 : mode == .reversing ? room - ahead : min(room - ahead, Int(Double(room) * share))
+        // The last measured preroll predicts how far the current detents will move us.
+        // Lend only the existing forward allowance to the reverse window.
+        if lean < 0, pausedReverseLead > 0 {
+            let shifted = min(ahead, pausedReverseLead)
+            ahead -= shifted
+            behind += shifted
+        }
         if let currentLanding, room >= currentLanding.count - 1 {
             // Move the window just enough to include the landing and its preroll
             // when the user steps back through them.
@@ -667,6 +717,13 @@ public final class CacheFiller: @unchecked Sendable {
         }
     }
 
+    private func recordPausedReversePreroll(_ seconds: Double, version: Int) {
+        condition.withLock {
+            guard running, version == indexVersion, pausedReverseInputAt != nil else { return }
+            pausedReversePreroll = pausedReversePreroll.map { ($0 + seconds) / 2 } ?? seconds
+        }
+    }
+
     // MARK: Results
 
     private func store(_ frame: DecodedFrame, version: Int) {
@@ -784,7 +841,7 @@ public final class CacheFiller: @unchecked Sendable {
                 }
                 slot.decoder = try VideoDecoder(source: MediaSource(url: url, readCache: readCache,
                                                         readAhead: slot.forward || policy.sideReadAhead,
-                                                        hlsSession: hlsSession, hlsRead: hlsRead),
+                                                        hlsSession: hlsSession, hlsRead: hlsRead, videoWorker: true),
                                                 index: currentIndex,
                                                 preferHardware: hardware, prefersPackedOutput: prefersPackedOutput)
                 slot.decoder?.diagnosticRole = slot.forward ? "forward" : "reverse"
@@ -1024,6 +1081,7 @@ public final class CacheFiller: @unchecked Sendable {
             let hardware = hardwarePreferred   // every chunk starts with a seek
             let jumps = reverseJumps
             let watchPreroll = !policy.isNetwork && hlsSession == nil
+            let measuresPreroll = watchPreroll && level == nil && pausedReverseInputAt != nil
             backwardChunk = chunk
             condition.unlock()
             let isObsolete: (() -> Bool)? = watchPreroll ? {
@@ -1073,6 +1131,7 @@ public final class CacheFiller: @unchecked Sendable {
                                 try d.nextFrame(keepingPrerollFrom: nil, isObsolete: isObsolete) { _ in }
                             }),
                                   frame.number <= chunk.upperBound else { break }
+                            if measuresPreroll, covered == 0 { recordPausedReversePreroll(now() - started, version: version) }
                             if frame.number > expected && !skipping { markUndecodable(expected..<frame.number, version: version) }
                             store(frame, version: version)
                             expected = max(expected, frame.number + 1)

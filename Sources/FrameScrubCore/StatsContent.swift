@@ -28,13 +28,15 @@ public struct StatsFile: Equatable, Sendable {
 public struct PictureStats: Equatable, Sendable {
     /// The scaler in use: "MetalFX", "Lanczos".
     public var scaler: String
+    public var deinterlacing: String?
     public var skippedFrames: Int
     public var aspect: String
     public var colour: String
     public var sceneSearch: String?
 
-    public init(scaler: String, skippedFrames: Int, aspect: String, colour: String, sceneSearch: String?) {
+    public init(scaler: String, skippedFrames: Int, aspect: String, colour: String, sceneSearch: String?, deinterlacing: String? = nil) {
         self.scaler = scaler
+        self.deinterlacing = deinterlacing
         self.skippedFrames = skippedFrames
         self.aspect = aspect
         self.colour = colour
@@ -142,7 +144,8 @@ public enum StatsContent {
 
     private static func pictureRows(_ picture: PictureStats?) -> [InfoRow?] {
         guard let picture else { return [] }
-        return [row("Scaler", picture.scaler), labelled("Aspect", picture.aspect, prefix: "Aspect: "),
+        return [row("Scaler", picture.scaler), row("Deinterlacing", picture.deinterlacing),
+                labelled("Aspect", picture.aspect, prefix: "Aspect: "),
                 labelled("Colour", picture.colour, prefix: "Colour: "), labelled("Scene search", picture.sceneSearch, prefix: "Scenes: ")]
     }
 

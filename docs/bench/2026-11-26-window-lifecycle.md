@@ -127,7 +127,11 @@ Build a debug executable with the project's FFmpeg dependency, then run from a d
 empty state directory and distinct fixture paths. Use three or more videos for `home`, ten for `open` or `close`,
 one local video for `launch` or `info-panel`, and one GOP-25 fixture for `hover`. The `cursor` check
 temporarily positions the pointer in the test window. Keep that window in front and use a local video long
-enough to keep playing for the idle delay.
+enough to keep playing for the idle delay. It checks movement, a held button and release, and dismissal
+of shortcut help under a stationary pointer during pause and playback. To run while another application
+is in use, pass `--simulate-cursor` before `--bench-window-lifecycle`. This supplies the foreground
+window, pointer position and mouse button state. Window event dispatch, hit testing and the idle timer
+still use AppKit. Use the physical mode to check WindowServer integration.
 
 ```sh
 FRAMESCRUB_STARTUP_TRACE=1 .build/debug/FrameScrub --bench-window-lifecycle launch "$state_dir" "$media_dir/0.mp4"

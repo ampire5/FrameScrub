@@ -1,3 +1,4 @@
+import MouseContract
 import Testing
 @testable import FrameScrubCore
 
@@ -22,14 +23,21 @@ import Testing
         }
     }
 
-    @Test func filtersHaveASingleKeyInBothLayouts() {
+    @Test func filterToggleAndDefaultSaveAreRemappableInBothLayouts() {
         for layout in [KeyLayout.classic, .leftHand] {
-            let command = InputMap(layout: layout).command(for: KeyChord(key: "n"))
+            var map = InputMap(layout: layout)
+            let command = map.command(for: KeyChord(key: "n"))
             #expect(command?.configText == "toggle-artifact-filters")
             #expect(command?.repeatsWhenHeld == false)
-            #expect(InputMap(layout: layout).command(for: KeyChord.parse("Alt+n")!)?.configText == "toggle-artifact-filter-panel")
+            let save = map.command(for: KeyChord.parse("N")!)
+            #expect(save?.configText == "save-artifact-filters")
+            #expect(save?.repeatsWhenHeld == false)
+            #expect(map.command(for: KeyChord.parse("Alt+n")!)?.configText == "toggle-artifact-filter-panel")
+            #expect(map.apply("Ctrl+n save-artifact-filters").isEmpty)
+            #expect(map.command(for: KeyChord.parse("Ctrl+n")!)?.configText == "save-artifact-filters")
         }
         #expect(Command.parse("toggle-artifact-filters")?.configText == "toggle-artifact-filters")
+        #expect(Command.parse("save-artifact-filters folder") == nil)
     }
 
     @Test func slotChordsAreMenuOwned() throws {
@@ -406,7 +414,20 @@ import Testing
         #expect(map.command(for: KeyChord(key: "h", modifiers: .shift)) == .cycleSubjectFocus)
         #expect(Command.parse("cycle-subject-focus") == .cycleSubjectFocus)
         #expect(map.command(for: KeyChord.parse("Alt+h")!) == .toggleSubjectFocusPanel)
-        #expect(map.bindings.count == 154)
+        #expect(map.bindings.count == 164)
+        #expect(map.command(for: KeyChord(key: "d", modifiers: .shift)) == .toggleDeinterlace)
+        #expect(Command.parse("toggle-deinterlace") == .toggleDeinterlace)
+        #expect(Command.toggleDeinterlace.configText == "toggle-deinterlace")
+        #expect(map.command(for: KeyChord.parse("Ctrl+Shift+r")!) == .instantReplay)
+        #expect(map.command(for: KeyChord.parse("Ctrl+Shift+a")!) == .sceneAtlas)
+        #expect(Command.parse("instant-replay") == .instantReplay)
+        #expect(Command.parse("scene-atlas") == .sceneAtlas)
+        #expect(map.command(for: KeyChord.parse("Ctrl+Shift+m")!) == .cameraMosaic)
+        #expect(Command.parse("camera-mosaic") == .cameraMosaic)
+        #expect(map.command(for: KeyChord.parse("Cmd+k")!) == .livingGrid)
+        #expect(map.command(for: KeyChord.parse("Ctrl+Shift+g")!) == .livingGrid)
+        #expect(map.command(for: KeyChord.parse("Ctrl+Shift+h")!) == .activityMap)
+        #expect(map.command(for: KeyChord.parse("Ctrl+Shift+c")!) == .switchCamera)
         #expect(map.command(for: KeyChord.parse("Ctrl+j")!) == .shuttleBack)
         #expect(map.command(for: KeyChord.parse("Ctrl+k")!) == .shuttleStop)
         #expect(map.command(for: KeyChord.parse("Ctrl+l")!) == .shuttleForward)
@@ -431,9 +452,11 @@ import Testing
             ("TAB", .togglePlaylist), ("F9", .cyclePlaylistSort), ("Meta+f", .playlistFilter),
             ("`", .cycleFullscreen), ("Meta+t", .cycleOntop),
             ("Alt+a", .cycleAspect), ("Alt+v", .toggleVibrance), ("Alt+V", .toggleAutoColor),
-            ("u", .toggleUpscaler), ("U", .cycleUpscaler), ("9", .addVolume(-2)), ("0", .addVolume(2)),
+            ("D", .toggleDeinterlace), ("u", .toggleUpscaler), ("U", .cycleUpscaler), ("9", .addVolume(-2)), ("0", .addVolume(2)),
             ("m", .cycleMute), ("i", .stats), ("o", .showProgress), ("?", .showKeys),
             ("Meta+c", .copyFrame), ("Meta+O", .revealFrames), ("Meta+g", .goTo), ("Meta+BS", .deleteFile),
+            ("Meta+k", .livingGrid), ("Ctrl+Shift+g", .livingGrid), ("Ctrl+Shift+m", .cameraMosaic),
+            ("Ctrl+Shift+r", .instantReplay), ("Ctrl+Shift+a", .sceneAtlas), ("Ctrl+Shift+h", .activityMap), ("Ctrl+Shift+c", .switchCamera),
             ("ESC", .setFullscreen(false)), ("MBTN_LEFT_DBL", .showInFolder), ("MBTN_MID", .cycleFullscreen),
             ("ENTER", .showInFolder), ("Meta+UP", .showInFolder),
             ("MBTN_RIGHT", .cyclePause),
@@ -592,14 +615,14 @@ import Testing
     }
 
     @Test func mouseButtonSideTables() {
-        #expect(MouseButton(cid: 0x56) == .forward && MouseButton(cid: 0x53) == .back)
-        #expect(MouseButton(cid: 0x01A0) == .panel && MouseButton(cid: 0x00C3) == .gesture && MouseButton(cid: 0x00C4) == .shift)
-        #expect(MouseButton(cid: 0x9999) == nil)
+        #expect(MouseButton(control: .forward) == .forward && MouseButton(control: .back) == .back)
+        #expect(MouseButton(control: .panel) == .panel && MouseButton(control: .gesture) == .gesture && MouseButton(control: .shift) == .shift)
+        #expect(PointerControl(rawValue: 0x9999) == nil)
         #expect(MouseButton(appKitButtonNumber: 2) == .mid && MouseButton(appKitButtonNumber: 3) == .back
                 && MouseButton(appKitButtonNumber: 4) == .forward)
         #expect(MouseButton(appKitButtonNumber: 5) == nil && MouseButton(appKitButtonNumber: 1) == nil)
-        #expect(MouseButton.panel.cid == 0x01A0 && MouseButton.gesture.cid == 0x00C3 && MouseButton.shift.cid == 0x00C4)
-        #expect(MouseButton.back.cid == nil && MouseButton.back.sideCID == 0x53 && MouseButton.forward.sideCID == 0x56)
+        #expect(MouseButton.panel.control == .panel && MouseButton.gesture.control == .gesture && MouseButton.shift.control == .shift)
+        #expect(MouseButton.back.control == nil && MouseButton.back.sideControl == .back && MouseButton.forward.sideControl == .forward)
         #expect(MouseButton.mid.modifier == .midButton && MouseButton.shift.modifier == nil)
         #expect(MouseButton.back.modifier == .backButton && MouseButton.forward.modifier == .forwardButton)
         #expect(MouseButton.panel.modifier == .panelButton && MouseButton.gesture.modifier == .gestureButton)
@@ -615,13 +638,13 @@ import Testing
             #expect(map.hasChords(heldWith: .back) && map.hasChords(heldWith: .forward))
             #expect(map.hasChords(heldWith: .panel) && map.hasChords(heldWith: .gesture))
             #expect(map.hasChords(heldWith: .mid) && !map.hasChords(heldWith: .shift))
-            #expect(map.divertedCIDs == [0x01A0, 0x00C3], "\(layout)")
+            #expect(map.divertedControls == [.panel, .gesture], "\(layout)")
         }
         var map = InputMap()
         map.apply("MX_SHIFT screenshot")
-        #expect(map.divertedCIDs == [0x01A0, 0x00C3, 0x00C4])
+        #expect(map.divertedControls == [.panel, .gesture, .shift])
         map.apply("MX_PANEL ignore\nMX_PANEL_LONG ignore\nMX_PANEL+WHEEL_UP ignore\nMX_PANEL+WHEEL_DOWN ignore")
-        #expect(map.divertedCIDs == [0x00C3, 0x00C4])
+        #expect(map.divertedControls == [.gesture, .shift])
         var held = InputMap()
         held.apply("MX_SHIFT+WHEEL_UP ignore")
         #expect(!held.binds(.shift))

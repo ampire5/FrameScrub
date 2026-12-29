@@ -7,7 +7,14 @@ import Synchronization
 final class WindowLifecycleBench: Sendable {
     enum Mode: String {
         case home, launch, picture, open, close, hover, cursor
+        case trackball, toolbar
+        case autoCrop = "auto-crop"
+        case localCut = "local-cut"
         case infoPanel = "info-panel"
+        case sequentialScrub = "sequential-scrub"
+        case precisionScroll = "precision-scroll"
+        case frameCapture = "frame-capture"
+        case timelineUpdates = "timeline-updates"
     }
     let mode: Mode
     let directory: URL
@@ -29,6 +36,17 @@ final class WindowLifecycleBench: Sendable {
         config.autoplay = false
         config.volume = 0
         config.singleInstance = false
+        config.scrub.sequential = mode == .sequentialScrub
+        if mode == .autoCrop { config.networkMode = .yes; config.resumePlayback = false }
+        if mode == .frameCapture {
+            config.frameDirectory = directory.path
+            config.resumePlayback = false
+        }
+        if mode == .timelineUpdates {
+            config.cacheSizeMiB = 256
+            config.navigationFilmstrip = false
+            config.scrubAudio = false
+        }
         return config
     }
 

@@ -44,6 +44,33 @@ import Testing
         #expect(!cfr.agrees(with: exactVFR))
     }
 
+    @Test func playbackRepairsCollapsedTimestampPairsOnAnOtherwiseConstantGrid() {
+        let pts: [Int64] = [4140, 7141, 10140, 13140, 19140, 19141, 22140, 25140, 31140, 31141, 34140]
+        let index = FrameIndex(pts: pts, keyframePTS: [4140], timeBase: 1.0 / 90000)
+        #expect(index.constantFrameDuration == nil)
+        #expect(index.playbackFrameDuration == 1.0 / 30)
+        for n in pts.indices {
+            #expect(index.pts(forFrame: n) == pts[n])
+            #expect(index.frameNumber(forPTS: pts[n]) == n)
+            #expect(abs(index.playbackSeconds(forFrame: n) - Double(n) / 30) < 1e-9)
+            #expect(index.playbackFrameNumber(forSeconds: (Double(n) + 0.25) / 30) == n)
+            #expect(index.playbackFrameNumber(forSeconds: (Double(n) + 0.75) / 30) == n)
+        }
+    }
+
+    @Test func playbackRetainsUnrelatedVariableFrameTiming() {
+        let index = FrameIndex(pts: [0, 3000, 6000, 6001, 12000, 15000, 18000],
+                               keyframePTS: [], timeBase: 1.0 / 90000)
+        #expect(index.playbackFrameDuration == nil)
+        for n in 0..<index.frameCount {
+            #expect(index.playbackSeconds(forFrame: n) == index.seconds(forFrame: n))
+            #expect(index.playbackFrameNumber(forSeconds: index.seconds(forFrame: n)) == n)
+        }
+        let isolatedPair = FrameIndex(pts: [0, 6000, 6001, 9000, 12000],
+                                      keyframePTS: [], timeBase: 1.0 / 90000)
+        #expect(isolatedPair.playbackFrameDuration == nil)
+    }
+
     @Test func mapsToNearestFrameByPTS() {
         let tb = 0.001
         let approx = FrameIndex.approximate(startPTS: 0, ticksPerFrame: 33.333, frameCount: 4, timeBase: tb)

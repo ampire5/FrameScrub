@@ -49,3 +49,31 @@ correctness issues. No new filtering passes, quality comparison or thermal claim
 
 Final padded layout repeat: first45.446ms CPU; returns .957/.741/.459/.415ms;
 control batches4.029/1.359/1.175/1.106ms. Same settings assertions passed.
+
+## Filter scope and method controls, 2026-12-12
+
+On an Apple M4 Max running macOS 27.2.1, the optimized standalone harness used the real
+AppKit panel in a 360 × 800 pt window. It measured main-thread CPU with
+`CLOCK_THREAD_CPUTIME_ID` through AppKit layout, display and `CATransaction.flush`.
+It simulated the synchronous settings notification in memory. The baseline uses
+`5c46c28`. Both variants prepare the panel, revisit it four times, and release a
+single Deband strength slider four times under libplacebo logic.
+
+| Action | Baseline CPU ms | Candidate CPU ms |
+|---|---:|---:|
+| First preparation and layout | 74.937 | 76.359 |
+| Return | 1.102 / 0.605 / 0.476 / 0.461 | 1.449 / 0.753 / 0.559 / 0.542 |
+| One slider action and layout | 0.914 / 0.585 / 0.497 / 0.458 | 1.079 / 0.707 / 0.601 / 0.560 |
+
+The candidate's full refresh during slider edits took at most 0.1 ms CPU in the
+optimized harness. In the actual Debug player, `FRAMESCRUB_STARTUP_TRACE=1` timed a
+Deband strength edit at 7.6 ms CPU and 21.5 ms wall, with a 0.2 ms CPU refresh inside
+the edit. The player used a paused local 640 × 360 H.264 test clip. These are one paired
+harness run and one recorded player edit. The Intel budget remains unverified.
+
+The harness verified Iterations in libplacebo logic, Texture protection in Adaptive window,
+disabled deband settings in Off, and the saved values on returning. The player accessibility
+tree confirmed those method changes and a keyboard-confirmed 0.63 Deband strength edit. With
+Changed pixels selected, the second local clip kept the global comparison. Show Processed
+restored the processed picture. Panel screenshots were taken on the same paused clip before
+and after the UI changes. Temporary harness and player trace were kept outside the repository.

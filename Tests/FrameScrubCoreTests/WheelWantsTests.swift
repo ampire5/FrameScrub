@@ -1,4 +1,4 @@
-import LogiHIDPP
+import MouseContract
 import Testing
 @testable import FrameScrubCore
 

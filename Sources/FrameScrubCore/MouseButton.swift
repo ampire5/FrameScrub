@@ -1,3 +1,4 @@
+import MouseContract
 import Foundation
 
 /// A mouse button that has input names of its own: the AppKit side buttons (`MBTN_*`) and the Logitech
@@ -19,26 +20,26 @@ public enum MouseButton: String, CaseIterable, Sendable {
     }
 
     /// The control ID of a button that is diverted to FrameScrub while it is bound.
-    public var cid: UInt16? {
+    public var control: PointerControl? {
         switch self {
-        case .panel: 0x01A0
-        case .gesture: 0x00C3
-        case .shift: 0x00C4
+        case .panel: .panel
+        case .gesture: .gesture
+        case .shift: .shift
         case .mid, .back, .forward: nil
         }
     }
 
     /// The control ID of a side button that is watched, or taken over (`mx-side-buttons`), over HID++.
-    public var sideCID: UInt16? {
+    public var sideControl: PointerControl? {
         switch self {
-        case .back: 0x53
-        case .forward: 0x56
+        case .back: .back
+        case .forward: .forward
         case .mid, .panel, .gesture, .shift: nil
         }
     }
 
-    public init?(cid: UInt16) {
-        guard let button = Self.allCases.first(where: { $0.cid == cid || $0.sideCID == cid }) else { return nil }
+    public init?(control: PointerControl) {
+        guard let button = Self.allCases.first(where: { $0.control == control || $0.sideControl == control }) else { return nil }
         self = button
     }
 

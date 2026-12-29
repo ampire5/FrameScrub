@@ -82,6 +82,51 @@ for cadence in burst ack; do
 done
 ```
 
+## Sequential device scrub
+
+2026-12-08 · Apple M4 Max, macOS 27.2.1 · arm64 debug · 60 Hz. The standalone player received
+a three-frame input burst while paused on frame 20. Metal confirmed frames 21–23 in 134.5 ms from input.
+An immediate reversal during the next burst presented 24 then 23. After the cache was cleared, a cold
+two-frame input jumped from 580 to 582.
+The cap bounds pending distance to 50 ms at the nominal refresh rate. Actual drain time includes
+render and display callback latency.
+
+On December 12 an injected rejection after applying the first step of +3 left the old player
+at frame 21 with frames 22 and 23 still unapplied. The recovery landed on 23 and Metal reported
+only 23 after the rejection. The same arm64 Debug run showed all three pictures in the ordinary
+burst (102.8 ms), took the cold jump from 580 to 582, and covered replies arriving after loss of
+focus, Home, a replacement seek, reversal and source replacement. The reverse input replaced the
+unapplied forward steps. The source change preserved the previous file's resume position.
+
+```sh
+bench_dir=$(mktemp -d)
+cp Tests/Fixtures/h264_cfr_gop250.mp4 "$bench_dir/fixture.mp4"
+cp Tests/Fixtures/h264_cfr_gop250.mp4 "$bench_dir/replacement.mp4"
+FRAMESCRUB_CONFIG_DIR="$bench_dir" scripts/bench/timeline.sh .build/debug/FrameScrub -- \
+  --bench-window-lifecycle sequential-scrub "$bench_dir" "$bench_dir/fixture.mp4" "$bench_dir/replacement.mp4"
+.build/debug/FrameScrub --verify-sequential-scrub-coordinator
+```
+
+### Precision Scroll above display capacity
+
+2026-12-08 · Apple M4 Max, macOS 27.2.1 · arm64 debug · 60 Hz. The standalone player replayed
+two seconds of vertical wheel events through `GestureRouter` on the same warm 30 fps fixture.
+Precision Scroll used six events per notch, 100 ms of video per notch, and acceleration off. All
+inputs had a ready adjacent picture in the cache.
+
+| Events/s | Frame-by-frame | Requested frames | Moved before | Moved after | Adjacent presentations before / after |
+|---:|:---|---:|---:|---:|---:|
+| 120 | Off | 120 | 120 | 120 | — |
+| 120 | On | 120 | 23 | 120 | 21 / 20 |
+| 36 | On | 36 | 36 | 36 | 36 / 36 |
+
+At 120 events/s, `sample` found the main thread waiting for AppKit events in `mach_msg2_trap`
+in 324 of 373 samples before and 427 of 489 samples after. The distance was being dropped by
+the pending-frame limit while waiting for presentation. The limit still bounds outstanding work,
+and overflow now uses a regular scrub jump for the full outstanding distance.
+
+For this trace, run the command above with `--bench-window-lifecycle precision-scroll`.
+
 ## HLS VOD
 
 2026-11-20 · Apple M4 Max, macOS 27.2.1 · arm64 release · 60 Hz display.
@@ -1109,3 +1154,65 @@ The repeat trace uses the local fixture below.
 FRAMESCRUB_PIPELINE_REPORT=/tmp/revisit.json .build/release/FrameScrub \
   --bench-cache-scrub .build/scrub-audio-bench/ssd-4k-aac.mp4 compressed local-seek-revisit-headless
 ```
+## Matched 4K reverse baseline, 2026-12-12
+
+Arm64 Release, Apple M4 Max, macOS 27.2.1, VideoToolbox, a 256 MiB cache and 59 inputs/s.
+Two synthetic 3840 × 2160 at 60 fps clips use 240-frame GOPs, H.264 and HEVC Main10.
+Each run opens a fresh player. The 288 inputs trace frames 35 → 323 or 323 → 35. The
+loopback HTTP Range source adds 18 ms per request and paces bytes at 8 MiB/s.
+
+| Clip | Endpoint | Forward exact | Reverse exact |
+|---|---|---:|---:|
+| H.264 SSD | Core delivery, two passes | 286–288 | 207–247 |
+| HEVC Main10 SSD | Core delivery, two passes | 285–288 | 143–143 |
+| H.264 HTTP | Core delivery | 286 | 243 |
+| HEVC Main10 HTTP | Core delivery | 288 | 141 |
+| H.264 SSD | Metal presentation | 288 | 288 |
+| HEVC Main10 SSD | Metal presentation | 288 | 143 |
+
+The HEVC Main10 reverse screen pass missed 145 of 154 cache misses. All 134 ready inputs
+showed, with a 56.0 ms p95. The p95 across all 143 shown frames was 56.6 ms, versus
+33.4 ms forward. The maximum retained HEVC cache at the end of those runs was 249.2 MiB.
+The benchmark shows 16 resident HEVC surfaces with no software unpacking in that path.
+H.264 did restore packed cache entries. Its screen run had a fully ready reverse path, and
+its delivery-only reverse runs missed between 41 and 81 of 288.
+The three-second local reverse screen samples reported peak process footprints of 612.8 MiB
+for H.264 and 233.1 MiB for HEVC. The process footprint and residency accounting measure
+different allocations, including shared hardware surfaces.
+
+The three-second reverse samples contain waits in VideoToolbox. HEVC reverse decoder work
+with preroll reached about 91 ms p95 both on SSD and on loopback. The reports counted 56–57
+codec seeks and nine superseded local prerolls. This constancy and the absence of packed
+entries isolate the HEVC delivery loss before Metal and outside the restoration worker.
+The loopback pass is a controlled HTTP test. Mounted SMB and Intel were outside this run.
+The competing H.264 preview pass delivered 258 of 288 and made one side decode. Its
+separate reversal check delivered all 144 steps in each direction.
+
+```sh
+bench=.build/release/FrameScrub
+for direction in forward reverse; do
+  for endpoint in headless screen; do
+    FRAMESCRUB_PIPELINE_REPORT="/tmp/hevc-$direction-$endpoint.json" \
+      "$bench" --bench-cache-scrub "$fixture" compressed "matched-$direction-$endpoint"
+  done
+done
+```
+
+For the HTTP pass, start `python3 scripts/bench/network-jumps.py "$fixture" 0.018` and use
+`http://127.0.0.1:<port>/av.mp4` as the fixture argument. The helper prints its assigned port.
+
+An A/B experiment estimated runway from recent reverse detent cadence and the last decoded chunk.
+When the ready run was shorter than that runway, it opened a previous chunk below the ordinary
+planning window. The same Release binary ran control/experiment/experiment/control. Both modes
+used the existing cache byte cap and two decoder workers.
+
+| Clip and endpoint | Exact control → experiment | Process CPU control → experiment |
+|---|---:|---:|
+| H.264 Core delivery | 229–242 → 283–285 | 31.4–31.6% → 33.0–36.8% |
+| HEVC Main10 Core delivery | 142–142 → 150–151 | 8.6–9.9% → 8.7–9.4% |
+| HEVC Main10 Metal presentation | 143–143 → 150–151 | 11.4–12.2% → 12.5–14.1% |
+
+The trial stayed within the resident byte cap, but its physical HEVC run used more CPU than
+the control range, as did H.264 delivery. Review found two additional costs. The speculative
+window could repeatedly decode keys evicted from the extra range, and its obsolescence check
+scanned the ready run under the cache lock while waiting for preroll. The experiment was removed.

@@ -30,7 +30,7 @@ final class HapticLog {
 
 @Suite(.serialized) @MainActor struct PlayerCoreTests {
     private func makePlayer(now: @escaping () -> Double = CACurrentMediaTime,
-                            configure: (inout Config) -> Void = { _ in },
+                            cacheCompression: Bool = true, configure: (inout Config) -> Void = { _ in },
                             resumeStore: ResumeStore? = nil, fixture: String = Fixtures.h264,
                             beforeOpen: (PlayerCore) -> Void = { _ in }) throws -> (PlayerCore, RecordingDelegate, URL) {
         let root = makeTemporaryDirectory()
@@ -38,7 +38,7 @@ final class HapticLog {
         config.cacheSizeMiB = 400
         config.frameDirectory = root.path + "/%{video-name}"
         configure(&config)
-        let player = PlayerCore(config: config, enableAudio: false,
+        let player = PlayerCore(config: config, enableAudio: false, cacheCompression: cacheCompression,
                                 fallbackRoot: root.appendingPathComponent("fallback"), now: now,
                                 resumeStore: resumeStore)
         let delegate = RecordingDelegate()
@@ -436,6 +436,30 @@ final class HapticLog {
         defer { player.close() }
         #expect(await eventually { announced != nil })
         #expect(announced?.isExact == true)
+    }
+
+    @Test func latePreviewRegistrationHonoursCurrentPressureAndVisibility() throws {
+        let (player, _, _) = try makePlayer()
+        defer { player.close() }
+        var discarded = false
+        player.onReleaseInactiveMedia = { discarded = true }
+        #expect(player.canRetainInactiveMedia)
+        player.setMemoryPressureFactor(0.5)
+        #expect(discarded && !player.canRetainInactiveMedia)
+        let pool = PreviewImagePool(url: Fixtures.url(Fixtures.h264), rotationClockwise: 0)
+        player.attachPreviewImages(pool)
+        #expect(pool.budgetBytes == 16 << 20)
+        player.setViewingVisible(false)
+        #expect(pool.budgetBytes == 0)
+        player.setMemoryPressureFactor(0.25)
+        player.setViewingVisible(true)
+        #expect(pool.budgetBytes == 8 << 20)
+        player.setMemoryPressureFactor(1)
+        #expect(pool.budgetBytes == 32 << 20)
+        discarded = false
+        player.setViewingVisible(false)
+        #expect(discarded && !player.canRetainInactiveMedia)
+        #expect(pool.budgetBytes == 32 << 20)
     }
 
     @Test func applyingAnUnrelatedChangeKeepsThePressureReducedCacheBudget() throws {
@@ -896,6 +920,42 @@ final class HapticLog {
         #expect(delegate.messages.last?.hasPrefix("Frame 127") == true)
     }
 
+    @Test func aBatchOfFrameStepsKeepsReversalsAtBothEndsAndShowsOnePicture() async throws {
+        let (player, delegate, _) = try makePlayer(configure: { $0.autoplay = false })
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true && player.displayedFrame == 0 })
+        player.performFrameSteps([-1, 1])
+        #expect(player.position == 1)
+
+        let last = player.frameCount - 1
+        player.seek(toFrame: last - 1)
+        #expect(await eventually { player.displayedFrame == last - 1 })
+        player.seek(toFrame: last)
+        #expect(await eventually { player.displayedFrame == last })
+        delegate.frames.removeAll()
+        player.performFrameSteps([-1, 1, 1, -1])
+        #expect(player.position == last - 1)
+        #expect(delegate.frames.map(\.number) == [last - 1])
+    }
+
+    @Test func aBatchOfFrameStepsMatchesIndividualStepsInLockedSegments() async throws {
+        let (player, _, _) = try makePlayer(configure: { $0.autoplay = false })
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true })
+        let index = try #require(player.index)
+        let ranges = [4...6, 12...14].map {
+            index.seconds(forFrame: $0.lowerBound)...index.seconds(forFrame: $0.upperBound)
+        }
+        try #require(player.setSegments(seconds: ranges, lock: true))
+        let steps = [1, 1, 1, 1, 1, -1, -1, -1, -1]
+        player.seek(toFrame: 5)
+        for step in steps { player.perform(step > 0 ? .frameStep : .frameBackStep) }
+        let expected = player.position
+        player.seek(toFrame: 5)
+        player.performFrameSteps(steps)
+        #expect(player.position == expected)
+    }
+
     @Test func abLoopConfinesTheCacheAndClearingItReleasesIt() async throws {
         let (player, _, _) = try makePlayer()   // keyframes 0/250/500
         defer { player.close() }
@@ -980,9 +1040,25 @@ final class HapticLog {
         #expect(player.position == 16)
     }
 
+    @Test func scrubsCollapsedTimestampPairsInBothDirections() async throws {
+        let (player, delegate, _) = try makePlayer(configure: { $0.autoplay = false },
+                                                    fixture: Fixtures.collapsedPTS)
+        defer { player.close() }
+        try #require(await ready(player))
+        for n in Array(1...14) + Array((0...13).reversed()) {
+            player.scrub(by: n - player.position)
+            try #require(await eventually { player.displayedFrame == n })
+            #expect(player.position == n)
+            #expect(shownNumber(delegate) == n)
+        }
+    }
+
     @Test func countsFramesBypassedByPlaybackWithoutCountingSeeks() async throws {
         var now = 1000.0
-        let (player, _, _) = try makePlayer(now: { now }, configure: { $0.hwdec = .no })
+        // A simulated tick must find all three pictures ready simultaneously.
+        // Tier migration may pack 12 and 14 while the paused focus is still at 0.
+        // PackedFrameCacheTests exercise that migration separately.
+        let (player, _, _) = try makePlayer(now: { now }, cacheCompression: false, configure: { $0.hwdec = .no })
         defer { player.close() }
         try #require(await ready(player))
         let index = try #require(player.index)
@@ -1527,6 +1603,78 @@ final class HapticLog {
         player.perform(.markIn)
         player.seek(toFrame: b)
         player.perform(.markOut)
+    }
+
+    @Test func disablingMarkEditingCancelsAnActiveDragAndKeepsMarksReadable() async throws {
+        let (player, _, _) = try makePlayer(configure: { $0.autoplay = false })
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true })
+        setMark(player, 10, 20)
+        let saved = player.marks
+        let handle = MarkEdgeHandle.segment(frame: 10, edge: .start)
+        #expect(player.beginMarkEdgeDrag(handle))
+        player.moveMarkEdge(toFrame: 8)
+        #expect(player.marks != saved)
+        var config = player.config
+        config.markEditing = false
+        player.apply(config)
+        #expect(player.marks == saved && player.edgeDrag == nil && !player.canUndoMarks)
+        #expect(!player.beginMarkEdgeDrag(handle))
+        player.scrubEdge(.start, by: 2)
+        player.undoMarks()
+        player.perform(.markDelete)
+        player.perform(.markClear)
+        #expect(player.marks == saved && player.position == 8)
+        player.perform(.markNext)
+        #expect(player.position == 10)
+        player.perform(.playMarks)
+        #expect(player.playMarksOnly)
+
+        config.markEditing = true
+        player.apply(config)
+        #expect(player.canUndoMarks)
+        player.undoMarks()
+        #expect(player.marks == CutMarks(open: 10))
+    }
+
+    @Test func joiningClipsIsLazyAndKeepsMarksWithEditingDisabled() async throws {
+        let (player, delegate, _) = try makePlayer(configure: { $0.autoplay = false; $0.exportTools = false })
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true && player.displayedFrame != nil })
+        let clips = BlockingClips()
+        defer { clips.release() }
+        var queueCreations = 0
+        player.makeClipQueue = {
+            queueCreations += 1
+            return clips.queue
+        }
+        setMark(player, 10, 20)
+        setMark(player, 300, 330)
+        let saved = player.marks
+        setRange(player, 15, 25)
+
+        player.startExport(selection: .all)
+        player.saveMarks(.joined)
+        #expect(!player.isExporting && player.frameExportDestination == nil && player.clipSummary() == nil)
+        #expect(queueCreations == 0 && player.clipQueue == nil && player.marks == saved)
+        player.perform(.copyFrame)
+        #expect(await eventually { delegate.copied.count == 1 })
+
+        var config = player.config
+        config.exportTools = true
+        config.markEditing = false
+        player.apply(config)
+        #expect(player.clipSummary()?.joinedSeconds != nil && queueCreations == 0)
+        player.saveMarks(.joined)
+        #expect(await eventually { clips.jobs.count == 1 })
+        #expect(queueCreations == 1 && player.marks == saved && clips.jobs.first?.ranges.count == 2)
+
+        config.exportTools = false
+        player.apply(config)
+        #expect(clips.queue.isBusy)
+        clips.release()
+        #expect(await eventually { !clips.queue.isBusy })
+        #expect(player.marks == saved)
     }
 
     @Test func saveClipQueuesTheMarkAndClearsIt() async throws {
@@ -2196,6 +2344,58 @@ final class HapticLog {
         player.tick()
         #expect(player.position == 0 && player.isPaused)
         #expect(delegate.messages.last == "Start of file")
+    }
+
+    @Test func ringReleaseDoesNotFlashNormalSpeedOrRestoreAnOldHold() async throws {
+        let (player, delegate, _) = try makePlayer()
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true })
+        player.seek(toFrame: 300)
+        player.perform(.setSpeed(1.5))
+        player.beginHoldSpeed()
+        player.ringShuttle(rate: -0.5)
+        delegate.feedback.removeAll()
+        player.endRingShuttle()
+        player.endHoldSpeed()
+        #expect(player.isPaused && player.direction == 1)
+        #expect(player.speed == 1)
+        #expect(delegate.feedback.count == 1)
+        #expect(delegate.feedback.last == .pause)
+    }
+
+    @Test func ringReleaseCanKeepSignedPlaybackAcrossPause() async throws {
+        let (player, _, _) = try makePlayer()
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true })
+        player.seek(toFrame: 300)
+        for rate in [0.05, -0.1, 1.25, -3] {
+            player.ringShuttle(rate: rate)
+            player.endRingShuttle(keepPlaying: true)
+            #expect(!player.isPaused && player.clock.rate == rate)
+            player.pause()
+            player.play()
+            #expect(player.clock.rate == rate)
+        }
+        player.ringShuttle(rate: 0)
+        player.endRingShuttle(keepPlaying: true)
+        #expect(player.isPaused && player.direction == 1 && player.speed == 1)
+    }
+
+    @Test func ringRemoteReturnsToForwardAfterReverse() async throws {
+        let (player, _, _) = try makePlayer()
+        defer { player.close() }
+        #expect(await eventually { player.index?.isExact == true })
+        player.seek(toFrame: 300)
+        player.ringShuttle(rate: 0.25)
+        #expect(!player.isPaused && player.clock.rate == 0.25)
+        player.ringShuttle(rate: 0)
+        #expect(player.isPaused)
+        player.ringShuttle(rate: -0.5)
+        #expect(!player.isPaused && player.clock.rate == -0.5)
+        player.endRingShuttle()
+        #expect(player.isPaused && player.direction == 1 && player.speed == 1)
+        player.perform(.cyclePause)
+        #expect(player.clock.rate == 1)
     }
 
     @Test func shuttleKeysFollowTheTable() async throws {

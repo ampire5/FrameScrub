@@ -3,6 +3,29 @@ import Testing
 @testable import FrameScrubCore
 
 @Suite struct PlaybackDiagnosticsTests {
+    @Test func disabledAndRelativePathsNeverCreateARecorder() async {
+        for environment in [[:], ["FRAMESCRUB_PIPELINE_REPORT": "relative.json"]] {
+            let diagnostics = PlaybackDiagnostics(environment: environment)
+            #expect(diagnostics.recorder == nil)
+            diagnostics.record("test", 1, group: "test")
+            await withCheckedContinuation { continuation in diagnostics.flush { continuation.resume() } }
+        }
+    }
+
+#if !FRAMESCRUB_NO_DIAGNOSTICS
+    @Test func explicitReportCreatesOneBoundedRecorderAndFlushes() async throws {
+        let file = makeTemporaryDirectory().appendingPathComponent("pipeline.json")
+        let diagnostics = PlaybackDiagnostics(environment: ["FRAMESCRUB_PIPELINE_REPORT": file.path])
+        for i in 0..<18 { diagnostics.record("latency", Double(i), group: "group-\(i)") }
+        await withCheckedContinuation { continuation in diagnostics.flush { continuation.resume() } }
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let groups = try #require(json["groups"] as? [String: Any])
+        #expect(groups.count == 16)
+        #expect(groups["group-1"] == nil)
+        #expect(groups["group-17"] != nil)
+    }
+#endif
+
     @Test func frameTraceKeepsJoinableStagesAndReportsOverflow() async throws {
         let destination = makeTemporaryDirectory().appendingPathComponent("trace.json")
         let trace = PlaybackFrameTrace(destination: destination, capacity: 4)

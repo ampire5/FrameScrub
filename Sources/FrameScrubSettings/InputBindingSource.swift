@@ -193,13 +193,14 @@ public final class InputBindingSource: KeyBindingSource, ObservableObject {
         "screenshot", "copy-frame", "export-range", "reveal-frames", "mark-in", "mark-out", "mark-prev", "mark-next",
         "mark-snap", "mark-loop", "mark-delete", "mark-clear", "play-marks", "save-clip", "scrub-edge start",
         "scrub-edge end",
-        "toggle-vibrance", "toggle-auto-color", "toggle-artifact-filters", "toggle-upscaler", "cycle-upscaler",
-        "cycle-aspect", "save-auto-color",
+        "toggle-vibrance", "toggle-auto-color", "toggle-artifact-filters", "toggle-deinterlace", "toggle-upscaler", "cycle-upscaler",
+        "cycle-aspect", "save-auto-color", "save-artifact-filters",
         "zoom-reset", "vr-auto", "vr-180", "vr-360", "vr-ordinary", "vr-next-eye", "vr-stabilization", "vr-level-view",
         "vr-tilt-left", "vr-tilt-right", "vr-shift-up", "vr-shift-down",
         "save-auto-color folder", "save-vibrance", "save-vibrance folder", "reset-color file", "reset-color folder",
         "cycle fullscreen", "set fullscreen no", "window-fit", "cycle ontop", "toggle-playlist", "show-progress",
         "script-binding stats/display-stats", "show-keys", "cycle-mouse-profile", "close-file", "quit",
+        "show-highlights", "living-contact-sheet", "camera-mosaic", "instant-replay", "scene-atlas", "toggle-activity-map", "previous-activity", "next-activity", "switch-camera",
         "cycle mute", "toggle-scrub-audio", "toggle-scrub-audio-pitch",
     ]
 

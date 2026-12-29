@@ -1,3 +1,4 @@
+import CFFmpeg
 import Foundation
 import InfoPanelModel
 import os
@@ -44,6 +45,7 @@ public final class PlayerCore {
     public weak var delegate: PlayerCoreDelegate?
     /// Writes the A-B clips (`c`); set by the app.
     public var clipQueue: ClipQueue?
+    package var makeClipQueue: (() -> ClipQueue?)?
     /// A backward decode that blocked the local filmstrip finished.
     public var onColdPreviewMayResume: (() -> Void)?
     /// Cache-only neighbors became available for the current display effect; no decoding is started here.
@@ -61,31 +63,36 @@ public final class PlayerCore {
     /// `EndBump.wheelPause`): a step against the first / last frame bumps again. Set by the app before `perform` / `scrub`.
     public var inputIsFresh = true
     public private(set) var config: Config
+    private var artifactFiltersDefaultEnabled: Bool
+    private var artifactFiltersOverride: Bool?
+    private var artifactFiltersRevision = 0
     /// Pixel size of the screen the window is on, for `save-scale=fit` / `export-scale=fit`.
     public var screenPixelSize: CGSize? {
-        didSet { if oldValue != screenPixelSize { rebuildExporter() } }
+        didSet { if oldValue != screenPixelSize { invalidateExporter() } }
     }
     /// The colour correction on screen; saved frames get it with `save-color=yes`.
     public var colorCorrection = ColorCorrection.identity {
-        didSet { if config.saveColor { rebuildExporter() } }   // `apply` rebuilds it when save-color changes
+        didSet { if config.saveColor { invalidateExporter() } }   // `apply` rebuilds it when save-color changes
     }
     /// The on-screen crop and pixel aspect; saved and copied frames get it too.
     public var displayGeometry = DisplayGeometry.identity {
-        didSet { if oldValue != displayGeometry { rebuildExporter() } }
+        didSet { if oldValue != displayGeometry { invalidateExporter() } }
     }
     private var baseBudget: Int
     /// 1, or less while the system is short of memory (`watchMemoryPressure`).
     private var pressureFactor = 1.0
+    package var onReleaseInactiveMedia: (() -> Void)?
+    package var canRetainInactiveMedia: Bool { viewingVisible && pressureFactor == 1 }
     public let cache: FrameCache
     public let clock: PlaybackClock
 
     public private(set) var url: URL?
     /// What the page that opened the file says about it (`SceneInfo`): a stream's frames and clips are named after it.
     /// Set after an open; an open or a close clears it.
-    public var sceneInfo: SceneInfo? { didSet { if sceneInfo != oldValue { rebuildExporter() } } }
+    public var sceneInfo: SceneInfo? { didSet { if sceneInfo != oldValue { invalidateExporter() } } }
     /// The page's folder for this file's frames and clips (`frames`), instead of `frame-dir`. Set after an open; an open or
     /// a close clears it.
-    public var frameFolder: URL? { didSet { if frameFolder != oldValue { rebuildExporter() } } }
+    public var frameFolder: URL? { didSet { if frameFolder != oldValue { invalidateExporter() } } }
     public private(set) var info: MediaSource?
     /// The open file's shared reads (spec §4).
     public private(set) var readCache: ReadCache?
@@ -109,7 +116,9 @@ public final class PlayerCore {
     public private(set) var vrExportTracksForeground = false
     private var exportKeyframeLanding: Int?
     private var lastExportProgress = 0
-    public private(set) var index: FrameIndex?
+    public private(set) var index: FrameIndex? {
+        didSet { timelineMarkRevision &+= 1 }
+    }
     public private(set) var position = 0
     public private(set) var isPaused = true
     public private(set) var speed = 1.0
@@ -120,6 +129,53 @@ public final class PlayerCore {
     public private(set) var direction = 1
     /// The speed came from the shuttle (2, 4, 8×): Space after a pause plays on at 1×, a speed set with [ ] stays.
     private var shuttleSpeed = false
+    public struct ReviewTransport {
+        let paused: Bool
+        let speed: Double
+        let direction: Int
+        let shuttle: Bool
+        let volume: Double
+        let muted: Bool
+        public var wasPaused: Bool { paused }
+    }
+
+    /// Also covers the entry/exit seeks, when no fragment owns the playback bounds.
+    public var isHighlightReview = false {
+        didSet { if oldValue != isHighlightReview { adaptPreviewMemory() } }
+    }
+
+    private weak var previewImages: PreviewImagePool?
+    package func attachPreviewImages(_ pool: PreviewImagePool) {
+        previewImages = pool
+        adaptPreviewMemory()
+    }
+
+    private func adaptPreviewMemory() {
+        previewImages?.adapt(reviewing: isHighlightReview, visible: viewingVisible, pressure: pressureFactor)
+        if !canRetainInactiveMedia { onReleaseInactiveMedia?() }
+    }
+
+
+    public var reviewTransport: ReviewTransport {
+        ReviewTransport(paused: isPaused, speed: speed, direction: direction, shuttle: shuttleSpeed,
+                        volume: volume, muted: isMuted)
+    }
+
+    public func setReviewTransport(_ state: ReviewTransport?, forwardAtNormalSpeed: Bool = false) {
+        if let state {
+            volume = state.volume
+            isMuted = state.muted
+            applyVolume()
+        }
+        direction = forwardAtNormalSpeed ? 1 : state?.direction ?? direction
+        shuttleSpeed = forwardAtNormalSpeed ? false : state?.shuttle ?? shuttleSpeed
+        applySpeed(forwardAtNormalSpeed ? 1 : state?.speed ?? speed)
+    }
+
+    public func seekReviewFrame(_ frame: Int) {
+        seekTimer.finish(at: now())
+        seek(toFrame: frame, direction: 0, hold: .nearest, exactPictureOnly: true)
+    }
     /// When frames reached the screen during playback, for "shown N fps" in the stats.
     private var shownTimes: [Double] = []
     public private(set) var volume: Double
@@ -140,10 +196,14 @@ public final class PlayerCore {
     /// The last `(currentSegment, segmentsLocked)` passed to `onSegmentChange`.
     private var announcedSegment: (current: Int?, locked: Bool) = (nil, false)
     /// Cut marks of the open file (cut marks spec §2) and their ⌘Z history.
-    public private(set) var marks = CutMarks()
+    /// Marks and their keyframe lead-ins change only when the marks or the source index changes.
+    public private(set) var timelineMarkRevision: UInt64 = 0
+    public private(set) var marks = CutMarks() {
+        didSet { timelineMarkRevision &+= 1 }
+    }
     private var marksHistory = CutHistory()
-    public var canUndoMarks: Bool { marksHistory.canUndo }
-    public var canRedoMarks: Bool { marksHistory.canRedo }
+    public var canUndoMarks: Bool { config.permitsMarkEditing && marksHistory.canUndo }
+    public var canRedoMarks: Bool { config.permitsMarkEditing && marksHistory.canRedo }
     /// The live `scrub-edge` drag (mouse spec §5.4); `marks` shows its moving edge meanwhile.
     public private(set) var edgeDrag: EdgeDrag?
     /// The last step of the edge drag stopped at a bound of `edgeDrag.allowed`: `.limit` was played for this arrival.
@@ -191,9 +251,36 @@ public final class PlayerCore {
     private var webInterruptionReported = false
     private var externalAudioCache: ReadCache?
     private var externalAudioFormat: MediaFormat.Audio?
-    private var exporter: FrameExporter?
+    private var cachedExporter: FrameExporter?
     private var exportFlag: CancellationFlag?
     private var indexFlag: CancellationFlag?
+    private var audioTracks: [PlaybackTrack] = []
+    private var subtitles: [PlaybackTrack] = []
+    private var selectedAudio: Int32?
+    private var openingAudio = false
+    private let captions = SubtitlePlayback()
+    public var onSubtitle: ((String) -> Void)? {
+        didSet { captions.changed = onSubtitle }
+    }
+    public var audioTrackLabel: String { PlaybackTrack.label(audioTracks, selected: selectedAudio) }
+    public var subtitleLabel: String { PlaybackTrack.label(subtitles, selected: captions.selected) }
+
+    public func nextSubtitle() {
+        guard let info, let index, !subtitles.isEmpty else { return }
+        let next = (subtitles.firstIndex { $0.index == captions.selected } ?? -1) + 1
+        captions.select(next < subtitles.count ? subtitles[next] : nil)
+        captions.display(index.seconds(forFrame: displayedFrame ?? position), source: info)
+    }
+
+    public func nextAudioTrack() {
+        guard !openingAudio, audioTracks.count > 1, let info, let readCache else { return }
+        let next = ((audioTracks.firstIndex { $0.index == selectedAudio } ?? -1) + 1) % audioTracks.count
+        let requested = audioTracks[next].index
+        let prepared = PreparedOpen(url: info.url, policy: networkPolicy, readCache: readCache,
+                                    source: info, identity: nil)
+        setUpAudioInBackground(prepared, session: session, preferredAudio: requested)
+    }
+
     private var audio: AudioOutput?
     /// Playing, but the clock waits for the file's first picture (`restartClock`).
     private var clockWaitsForPicture = false
@@ -224,7 +311,7 @@ public final class PlayerCore {
     /// What "show frames in Finder" opens: the last saved file, else the video's frame folder if it exists.
     public var revealTarget: URL? {
         if let lastSavedURL { return lastSavedURL }
-        guard let exporter else { return nil }
+        guard let exporter = frameExporter() else { return nil }
         let folder = exporter.settings.naming.directory(forVideo: exporter.nameURL)
         return FileManager.default.fileExists(atPath: folder.path) ? folder : nil
     }
@@ -246,7 +333,7 @@ public final class PlayerCore {
     /// other seek so a late landing never moves the user.
     private(set) var landingID = 0
     private var pendingHandoffTime: Double?
-    private var waitsForHandoffPicture = false
+    private var waitsForExactPicture = false
     /// Direction of the running seek series (spec §3.2): frames that arrive on the way are shown only if
     /// they move the picture this way.
     var seekDirection = 1
@@ -267,6 +354,7 @@ public final class PlayerCore {
                     try ByteSources.open($0, headers: StashOpenPolicy.headers(for: $0, config: $1))
                 }) {
         self.config = config
+        artifactFiltersDefaultEnabled = config.artifactFilters.enabled
         self.byteSource = byteSource
         self.now = now
         self.enableAudio = enableAudio
@@ -290,6 +378,13 @@ public final class PlayerCore {
     public var frameCount: Int { index?.frameCount ?? 0 }
     /// A cut segment owns these bounds while its underlying file is playing.
     public var virtualPlaybackBounds: Range<Double>? { didSet { syncCacheRegions() } }
+    private var nextReviewBounds: Range<Double>?
+
+    /// The existing filler may warm the next range after the active range has enough ready frames.
+    public func setReviewBounds(_ current: Range<Double>?, next: Range<Double>? = nil) {
+        nextReviewBounds = next
+        virtualPlaybackBounds = current
+    }
     private var virtualFrameBounds: ClosedRange<Int>?
     public var onVirtualPictureUnavailable: (() -> Void)?
     /// Delivered on the main actor while the transport still reflects the user's playback intent.
@@ -314,7 +409,8 @@ public final class PlayerCore {
     /// Making it touches nothing: even the volume's kind (a `statfs`, which waits for an SMB server) is asked when it
     /// runs. `cancellation` stops it while it reads.
     public func preparation(for url: URL, cancellation: OpenCancellation? = nil, expectedVersion: String? = nil,
-                            resolved: ResolvedVideo? = nil, webStream: Bool = false) -> @Sendable () throws -> PreparedOpen {
+                            resolved: ResolvedVideo? = nil, webStream: Bool = false,
+                            readAhead: Bool = true) -> @Sendable () throws -> PreparedOpen {
         let config = config, factor = pressureFactor, resumeStore = resumeStore
         let byteSource = byteSource
         return {
@@ -359,7 +455,7 @@ public final class PlayerCore {
             if let expectedVersion, try VirtualCutMediaVersion.read(from: readCache) != expectedVersion {
                 throw VirtualCutMediaVersion.Changed()
             }
-            let source = try MediaSource(url: mediaURL, readCache: readCache)
+            let source = try MediaSource(url: mediaURL, readCache: readCache, readAhead: readAhead)
             if let identity { FileFactsStore.shared.store(source.metadata, identity: identity) }
             readCache.mediaBytesPerSecond = source.bytesPerSecond
             readCache.probe = StreamProbe(source)
@@ -409,11 +505,17 @@ public final class PlayerCore {
         isResolvedPage = prepared.isResolvedPage
         isWebStream = prepared.isWebStream
         webResumeKey = prepared.webResumeKey
+        artifactFiltersOverride = artifactFilterResumeKey.flatMap { resumeStore?.entry(forKey: $0)?.artifactFiltersEnabled }
+        config.artifactFilters.enabled = artifactFiltersOverride ?? artifactFiltersDefaultEnabled
         resolvedWebTitle = prepared.resolvedWebTitle
         selectedWebFormat = prepared.selectedWebFormat
         externalAudioCache = prepared.externalAudioCache
         externalAudioFormat = prepared.externalAudio?.source.format.audio
         info = source
+        if prepared.readCache != nil, source.url.isFileURL, prepared.externalAudio == nil {
+            audioTracks = enableAudio ? PlaybackTrack.list(source, kind: AVMEDIA_TYPE_AUDIO) : []
+            subtitles = PlaybackTrack.list(source, kind: AVMEDIA_TYPE_SUBTITLE)
+        }
         index = initialIndex
         if let pendingSegments {
             segmentsSource = pendingSegments.seconds
@@ -429,7 +531,10 @@ public final class PlayerCore {
                                  estimatedFrameBytes: source.estimatedFrameBytes,
                                  playbackLookahead: max(8, Int(source.frameRate * 2)),
                                  preferHardware: config.hwdec.prefersHardware, readCache: readCache,
-                                 policy: networkPolicy, frameRate: source.frameRate, prefersPackedOutput: cacheCompression,
+                                 policy: networkPolicy, frameRate: source.frameRate,
+                                 // FFmpeg Metal needs P010 integer texture views, even when switching
+                                 // methods after opening the file. Keep packed HEVC for progressive sources.
+                                 prefersPackedOutput: cacheCompression && source.interlacedFields == nil,
                                  hlsSession: prepared.hlsSession)
         filler.onInsert = { [weak self] n in
             DispatchQueue.main.async { self?.frameInserted(n, session: current) }
@@ -467,7 +572,7 @@ public final class PlayerCore {
         self.filler = filler
         syncCacheRegions()
 
-        rebuildExporter()
+        invalidateExporter()
         let hasAudio = source.audioStreamIndex != nil || prepared.externalAudio != nil
         if hasAudio {
             setUpAudioInBackground(prepared, session: current)
@@ -487,8 +592,8 @@ public final class PlayerCore {
         }
         let initialFrame = virtualBounds != nil || isWebStream ? landingTime.map(initialIndex.frameNumber(forSeconds:)) ?? 0 : 0
         seek(toFrame: initialFrame)
-        waitsForHandoffPicture = startPaused && landingTime != nil
-        if waitsForHandoffPicture, !initialIndex.isExact { pendingHandoffTime = landingTime }
+        waitsForExactPicture = startPaused && landingTime != nil
+        if waitsForExactPicture, !initialIndex.isExact { pendingHandoffTime = landingTime }
         resumeIfRemembered(url, fallback: fallbackPosition, seeks: landingTime == nil)
         if config.autoplay, virtualBounds == nil, !startPaused,
            !isResolvedPage || position < initialIndex.frameCount - 1 { play() }
@@ -505,10 +610,13 @@ public final class PlayerCore {
     /// `announcing` false: `onSegmentChange` is left for the caller (`open` restoring segments given before it).
     private func close(announcing: Bool) {
         pendingHandoffTime = nil
-        waitsForHandoffPicture = false
+        waitsForExactPicture = false
         cancelEdgeDrag()   // before the marks are remembered: the drag never reached them
         // Persist only an observed display date: Home may have hidden this paused video for hours.
         rememberPosition()
+        nextReviewBounds = nil
+        previewImages = nil
+        isHighlightReview = false
         virtualPlaybackBounds = nil
         exportFlag?.cancel()
         exportFlag = nil
@@ -523,6 +631,11 @@ public final class PlayerCore {
         filler = nil
         sharpnessCancel.cancel()
         sharpnessCancel = CancellationFlag()
+        openingAudio = false
+        selectedAudio = nil
+        audioTracks = []
+        subtitles = []
+        captions.select(nil)
         audio?.stop()
         audio = nil
         externalAudioCache?.close()
@@ -544,11 +657,13 @@ public final class PlayerCore {
         readCache?.close()
         readCache = nil
         url = nil
+        artifactFiltersOverride = nil
+        config.artifactFilters.enabled = artifactFiltersDefaultEnabled
         sceneInfo = nil
         frameFolder = nil
         info = nil
         index = nil
-        exporter = nil
+        cachedExporter = nil
         pendingScreenshot = nil
         pendingCopy = nil
         savedCount = 0
@@ -584,29 +699,86 @@ public final class PlayerCore {
         }
         let cacheChanged = newConfig.cacheSizeMiB != config.cacheSizeMiB
         let syncChanged = newConfig.videoSync != config.videoSync
+        let normalizationChanged = newConfig.normalizeAudio != config.normalizeAudio
+        if config.permitsExportTools && !newConfig.permitsExportTools { cancelRangeExport() }
+        if config.permitsMarkEditing && !newConfig.permitsMarkEditing { cancelEdgeDrag() }
         config = newConfig
+        applyArtifactFilters(newConfig.artifactFilters)
         if syncChanged { resetDisplayPlayback() }
+        if normalizationChanged, let audio {
+            audio.normalizeAudio = newConfig.normalizeAudio
+            if !isPaused, direction > 0 { restartClock() }
+        }
         applyScrubAudioSettings()
         filler?.preferHardware = newConfig.hwdec.prefersHardware
         if cacheChanged {
             baseBudget = newConfig.cacheSizeMiB << 20
             setMemoryPressureFactor(pressureFactor)   // keeps a budget lowered by memory pressure
         }
-        rebuildExporter()
+        invalidateExporter()
     }
 
     public func applyArtifactFilters(_ filters: ArtifactFilterSettings) {
+        artifactFiltersDefaultEnabled = filters.enabled
         config.artifactFilters = filters
+        config.artifactFilters.enabled = artifactFiltersOverride ?? artifactFiltersDefaultEnabled
     }
 
-    private func rebuildExporter() {
-        guard let url, let info else { return }
-        exporter = FrameExporter(videoURL: info.url, nameURL: sceneInfo?.namingURL(for: url) ?? (info.url == url ? nil : url), folder: frameFolder,
-                                 rotationClockwise: info.rotationClockwise,
-                                 settings: ExportSettings(config: config, fallbackRoot: fallbackRoot,
-                                                          screenPixels: screenPixelSize, color: colorCorrection,
-                                                          geometry: displayGeometry),
-                                 readCache: readCache)
+    public var artifactFilterSwitch: ArtifactFilterSwitch? {
+        guard url != nil else { return nil }
+        guard let enabled = artifactFiltersOverride else { return .inherited(artifactFiltersDefaultEnabled) }
+        return resumeStore != nil && artifactFilterResumeKey != nil ? .videoOverride(enabled) : .currentOpen(enabled)
+    }
+
+    public func toggleArtifactFilters() -> Bool? {
+        guard url != nil else { return nil }
+        let enabled = !config.artifactFilters.enabled
+        setArtifactFiltersOverride(enabled)
+        return enabled
+    }
+
+    /// Promote the current switch without altering the picture. A later toggle or open owns any newer file state.
+    /// Returns nil when a newer preference supersedes the default.
+    @discardableResult
+    public func saveArtifactFiltersAsDefault(in preferences: PreferencesStore) async throws -> Bool? {
+        guard url != nil else { return nil }
+        let enabled = config.artifactFilters.enabled
+        let openedSession = session
+        let revision = artifactFiltersRevision
+        try await preferences.updatePersisted(["artifact-enabled"]) { $0.artifactFilters.enabled = enabled }
+        guard preferences.config.artifactFilters.enabled == enabled else { return nil }
+        if session == openedSession, artifactFiltersRevision == revision {
+            artifactFiltersDefaultEnabled = enabled
+            setArtifactFiltersOverride(nil)
+        }
+        return enabled
+    }
+
+    private func setArtifactFiltersOverride(_ enabled: Bool?) {
+        artifactFiltersRevision += 1
+        artifactFiltersOverride = enabled
+        config.artifactFilters.enabled = enabled ?? artifactFiltersDefaultEnabled
+        if let key = artifactFilterResumeKey { resumeStore?.setArtifactFiltersEnabled(enabled, forKey: key) }
+    }
+
+    private var artifactFilterResumeKey: String? {
+        guard let url, isWebStream || readCache != nil else { return nil }
+        return resumeKey(for: url)
+    }
+
+    private func invalidateExporter() { cachedExporter = nil }
+
+    private func frameExporter() -> FrameExporter? {
+        if let cachedExporter { return cachedExporter }
+        guard let url, let info else { return nil }
+        let exporter = FrameExporter(videoURL: info.url, nameURL: sceneInfo?.namingURL(for: url) ?? (info.url == url ? nil : url),
+                                     folder: frameFolder, rotationClockwise: info.rotationClockwise,
+                                     settings: ExportSettings(config: config, fallbackRoot: fallbackRoot,
+                                                              screenPixels: screenPixelSize, color: colorCorrection,
+                                                              geometry: displayGeometry),
+                                     readCache: readCache)
+        cachedExporter = exporter
+        return exporter
     }
 
     /// Seek-bar click or drag: lands on the keyframe nearest the target when `seek-mode=keyframe`
@@ -659,7 +831,8 @@ public final class PlayerCore {
 
     /// Opening the audio decoders and starting the engine takes 0.1–0.5 s (two probes of the file, the audio
     /// device), so it is done beside the video; playback that started meanwhile picks the sound up when it is ready.
-    private func setUpAudioInBackground(_ prepared: PreparedOpen, session current: Int) {
+    private func setUpAudioInBackground(_ prepared: PreparedOpen, session current: Int, preferredAudio: Int32? = nil) {
+        openingAudio = true
         let withOutput = enableAudio
         let source = prepared.source
         let url = source.url
@@ -671,23 +844,35 @@ public final class PlayerCore {
             if withOutput {
                 do {
                     let decoder = try prepared.externalAudio ?? AudioDecoder(url: url, zeroSeconds: zero,
-                                                                            readCache: readCache, hlsSession: hlsSession)
+                                                                            readCache: readCache, hlsSession: hlsSession,
+                                                                            preferredAudio: preferredAudio)
                     output = try AudioOutput(decoder: decoder)
                 } catch {
                     Self.audioLog.error("Audio: no sound for the file: \(error, privacy: .public)")
                 }
             }
-            let scrubDecoder = withScrub ? try? AudioDecoder(url: url, zeroSeconds: zero, readCache: readCache) : nil
+            let scrubDecoder = withScrub ? try? AudioDecoder(url: url, zeroSeconds: zero, readCache: readCache,
+                                                              hlsSession: nil, preferredAudio: preferredAudio) : nil
             StartupTrace.mark("audio ready")
             DispatchQueue.main.async {
                 guard let self, current == self.session else { output?.stop(); return }
+                self.openingAudio = false
+                if preferredAudio != nil {
+                    guard output != nil else { self.osd("Audio unavailable"); return }
+                    self.scrubAudio?.stop()
+                    self.scrubAudio = nil
+                    self.audio?.stop()
+                }
+                self.selectedAudio = output == nil ? nil : (preferredAudio ?? prepared.source.audioStreamIndex)
                 self.attachAudio(output, scrubDecoder: scrubDecoder)
+                if preferredAudio != nil { self.osd("Audio · " + self.audioTrackLabel) }
             }
         }
     }
 
     private func attachAudio(_ output: AudioOutput?, scrubDecoder: AudioDecoder?) {
         audio = output
+        output?.normalizeAudio = config.normalizeAudio
         clock.audioSeconds = output.map { output in { output.currentSeconds } }
         clock.audioStarting = output.map { output in { output.isStarting } }
         output?.onRestart = { [weak self, weak output] in
@@ -768,7 +953,12 @@ public final class PlayerCore {
             let first = index.frameNumber(forSeconds: bounds.lowerBound)
             let range = first...max(first, index.frameNumber(before: bounds.upperBound))
             virtualFrameBounds = range
-            filler?.setRegions([range], advance: .repeating)
+            let nextRange = nextReviewBounds.map {
+                let first = index.frameNumber(forSeconds: $0.lowerBound)
+                return first...max(first, index.frameNumber(before: $0.upperBound))
+            }
+            filler?.setRegions(nextRange.map { [range, $0] } ?? [range],
+                               advance: nextRange == nil ? .repeating : .next)
         } else if let a = loopA, let b = loopB {
             virtualFrameBounds = nil
             filler?.setRegions([min(a, b)...max(a, b)], advance: .repeating)
@@ -826,12 +1016,21 @@ public final class PlayerCore {
     // MARK: Transport
 
     public func play() {
+        play(keepsExactPosition: false)
+    }
+
+    /// Resumes the frame and transport selected by a review landing without end-of-file wrapping.
+    public func playAfterReviewLanding() {
+        play(keepsExactPosition: true)
+    }
+
+    private func play(keepsExactPosition: Bool) {
         guard let index else { return }
         pendingHandoffTime = nil
-        waitsForHandoffPicture = false
-        if shuttleSpeed { applySpeed(1) }   // Space after the shuttle: 1× (spec §2)
+        waitsForExactPicture = false
+        if shuttleSpeed, !keepsExactPosition { applySpeed(1) }   // Space after the shuttle: 1× (spec §2)
         let loop = playbackLoop
-        if virtualPlaybackBounds != nil {
+        if keepsExactPosition || virtualPlaybackBounds != nil {
             // The cut coordinator already chose the starting frame, including the final frame of a source.
         } else if playMarksOnly, lockedSegments == nil,
            let start = PlaybackEdges.markStart(position: position, direction: direction, marks: marks.segments) {
@@ -902,29 +1101,28 @@ public final class PlayerCore {
         return true
     }
 
-    private func seek(toFrame n: Int, direction: Int, hold: SegmentHold, supersedesRead: Bool = true) {
+    private func seek(toFrame n: Int, direction: Int, hold: SegmentHold, supersedesRead: Bool = true,
+                      exactPictureOnly: Bool = false) {
         landingID += 1
         exportKeyframeLanding = nil
         readCache?.cancelReadAhead()   // blocks queued for the old position would delay this one
-        move(toFrame: n, direction: direction, hold: hold, supersedesRead: supersedesRead)
+        move(toFrame: n, direction: direction, hold: hold, supersedesRead: supersedesRead,
+             exactPictureOnly: exactPictureOnly)
     }
 
     /// Every seek, step and scrub ends here, so each is held inside the locked segments.
-    private func move(toFrame n: Int, direction: Int, hold: SegmentHold, supersedesRead: Bool = true) {
+    private func move(toFrame n: Int, direction: Int, hold: SegmentHold, supersedesRead: Bool = true,
+                      exactPictureOnly: Bool = false) {
         guard let index else { return }
         let previousPicture = displayedFrame
         pendingHandoffTime = nil
-        waitsForHandoffPicture = false
-        if let bounds = virtualFrameBounds {
-            position = min(max(n, bounds.lowerBound), bounds.upperBound)
-        } else {
-            position = held(min(max(n, 0), max(index.frameCount - 1, 0)), hold: hold)
-        }
+        position = boundedPosition(n, from: position, index: index, hold: hold)
+        waitsForExactPicture = exactPictureOnly && position != previousPicture
         refocus(direction: direction, supersedesRead: supersedesRead)
         if !isPaused { restartClock() }
         showCurrent()
         if supersedesRead, isPaused, !networkPolicy.isNetwork, info?.isHLS != true, index.isExact,
-           virtualFrameBounds == nil, !segmentsLocked, loopRange == nil, !waitsForHandoffPicture,
+           virtualFrameBounds == nil, !segmentsLocked, loopRange == nil, !waitsForExactPicture,
            let previousPicture, previousPicture - position > 48, !cache.isResolved(position),
            let shown = displayedFrame {
             let distance = abs(shown - position)
@@ -942,10 +1140,10 @@ public final class PlayerCore {
 
     /// `scrub(by:)`; `ticks`: a plain (not fast, multiplier 1) mouse-wheel scrub, which plays `.mark` when it passes a
     /// mark edge, A or B and `.keyframe` when it passes a keyframe (spec §5.6).
-    public func scrub(by frames: Int, ticks: Bool) {
+    public func scrub(by frames: Int, ticks: Bool, skippingUndecodable: Bool = true) {
         scrubAudio?.userActed()
         let from = position
-        step(by: frames)
+        step(by: frames, skippingUndecodable: skippingUndecodable)
         if ticks { playScrubTick(from: from, marks: tickMarks) }
     }
 
@@ -980,12 +1178,19 @@ public final class PlayerCore {
             return
         }
         let clockAt = traceRefresh == nil ? 0 : CACurrentMediaTime()
+        // A bounded audio render can stop a fraction before the video boundary, or the source
+        // can have a silent tail. Continue from the last audio clock sample on the host clock.
+        if isHighlightReview, virtualPlaybackBounds != nil, clock.followsAudio, audio?.reviewAudioDrained == true {
+            clock.followsAudio = false
+            resetDisplayPlayback()
+        }
         let matchDisplay = config.videoSync == .displayResample && speed == 1 && direction > 0
+            && (!isHighlightReview || clock.followsAudio)
         let audioTime = matchDisplay ? audio?.currentSeconds : nil
         let mediaTime = audioTime ?? clock.seconds
-        let clockFrame = index.frameNumber(forSeconds: max(mediaTime, 0))
+        let clockFrame = index.playbackFrameNumber(forSeconds: max(mediaTime, 0))
         let timing: DisplayPlaybackSync.Timing?
-        if matchDisplay, let displayRefresh, let frameDuration = index.constantFrameDuration,
+        if matchDisplay, let displayRefresh, let frameDuration = index.playbackFrameDuration,
            audioTime != nil || audio?.isStarting != true {
             timing = displaySync.update(refresh: displayRefresh, frameDuration: frameDuration,
                                         mediaTime: mediaTime, frame: clockFrame, audioTime: audioTime)
@@ -1187,8 +1392,9 @@ public final class PlayerCore {
         case .toggleSegmentLock: toggleSegmentLock()
         case .scrub, .cycleFullscreen, .setFullscreen, .cycleOntop, .stats, .quit, .ignore,
              .zoom, .zoomReset, .vrAuto, .vr180, .vr360, .vrOrdinary, .vrNextEye, .vrStabilization, .vrLevelView, .vrTiltLeft, .vrTiltRight, .vrRaiseViewer, .vrLowerViewer,
-             .playlistPrev, .playlistNext, .togglePlaylist, .cyclePlaylistSort, .playlistFilter, .deleteFile, .closeFile, .showInFolder, .cycleABLoopMode, .toggleArtifactFilters, .toggleArtifactFilterPanel, .toggleUpscaler, .cycleUpscaler, .cycleMouseProfile, .toggleVibrance, .toggleAutoColor, .saveAutoColor, .saveVibrance, .resetColor, .toggleScrubAudio, .toggleScrubAudioPitch, .toggleSubjectFocus, .cycleSubjectFocus, .toggleSubjectFocusPanel, .cycleAspect, .windowScale, .windowFit,
+             .playlistPrev, .playlistNext, .togglePlaylist, .cyclePlaylistSort, .playlistFilter, .deleteFile, .closeFile, .showInFolder, .cycleABLoopMode, .toggleArtifactFilters, .saveArtifactFilters, .toggleArtifactFilterPanel, .toggleDeinterlace, .toggleUpscaler, .cycleUpscaler, .cycleMouseProfile, .toggleVibrance, .toggleAutoColor, .saveAutoColor, .saveVibrance, .resetColor, .toggleScrubAudio, .toggleScrubAudioPitch, .toggleSubjectFocus, .cycleSubjectFocus, .toggleSubjectFocusPanel, .cycleAspect, .windowScale, .windowFit,
              .revealFrames, .goTo, .holdSpeed, .showKeys, .sceneStep, .sceneBackStep,
+             .highlights, .livingGrid, .cameraMosaic, .instantReplay, .sceneAtlas, .activityMap, .nextActivity, .previousActivity, .switchCamera,
              .addAutoColorStrength, .addVibranceStrength, .addArtifactStrength, .scrubEdge, .pluginAction: break
         case .shuttleBack: shuttle(.back)
         case .shuttleStop: shuttle(.stop)
@@ -1349,9 +1555,13 @@ public final class PlayerCore {
         }
         clock.followsAudio = direction > 0
         applyClockRates()
-        let start = max(currentSeconds, virtualPlaybackBounds?.lowerBound ?? currentSeconds)
+        let pictureTime = index?.playbackSeconds(forFrame: position) ?? currentSeconds
+        let start = max(pictureTime, virtualPlaybackBounds?.lowerBound ?? pictureTime)
         clock.start(at: start)
-        if direction > 0 { audio?.play(fromSeconds: start, until: virtualPlaybackBounds?.upperBound) } else { audio?.pause() }
+        if direction > 0 {
+            audio?.play(fromSeconds: start, until: virtualPlaybackBounds?.upperBound,
+                        reportsDrain: isHighlightReview && virtualPlaybackBounds != nil)
+        } else { audio?.pause() }
     }
 
     /// Reverse the current direction without the shuttle's speed reset or implicit play from pause.
@@ -1373,6 +1583,29 @@ public final class PlayerCore {
     private func shuttle(_ key: ShuttleKey) {
         guard index != nil else { return }
         let next = Shuttle.press(key, in: PlayState(paused: isPaused, direction: direction, speed: speed))
+        applyShuttle(next)
+    }
+
+    /// Signed playback rate selected by a spring-return jog/shuttle control.
+    public func ringShuttle(rate: Double) {
+        guard index != nil, rate.isFinite else { return }
+        heldFrom = nil   // A later hold release must not restore the pre-shuttle rate.
+        applyShuttle(PlayState(paused: rate == 0, direction: rate < 0 ? -1 : 1, speed: abs(rate)))
+        delegate?.playerStateDidChange(self)
+    }
+
+    public func endRingShuttle(keepPlaying: Bool = false) {
+        guard index != nil else { return }
+        shuttleSpeed = false
+        if keepPlaying && !isPaused { return }  // Keep the running clock and audio continuous.
+        pause()
+        direction = 1
+        applySpeed(1)
+        feedback(.pause)
+        delegate?.playerStateDidChange(self)
+    }
+
+    private func applyShuttle(_ next: PlayState) {
         if next.paused {
             pause()
             feedback(.pause)
@@ -1381,7 +1614,7 @@ public final class PlayerCore {
         let turned = next.direction != direction
         direction = next.direction
         applySpeed(next.speed)
-        shuttleSpeed = next.speed > 1
+        shuttleSpeed = next.speed != 1
         if isPaused {
             let keep = shuttleSpeed
             shuttleSpeed = false   // play() would reset the speed the shuttle just chose
@@ -1428,7 +1661,7 @@ public final class PlayerCore {
             delegate?.playerStateDidChange(self)
             return
         }
-        if waitsForHandoffPicture {
+        if waitsForExactPicture {
             if let frame = cache.frame(position) { display(frame) }
             delegate?.playerStateDidChange(self)
             return
@@ -1463,13 +1696,13 @@ public final class PlayerCore {
 
     private func primeScrubAudio() {
         guard let scrubAudio, let shown = displayedFrame, let index else { return }
-        scrubAudio.prime(seconds: index.seconds(forFrame: shown))
+        scrubAudio.prime(seconds: index.playbackSeconds(forFrame: shown))
     }
 
     /// Puts `frame` on screen; in pause it also gets its piece of scrub audio.
     private func display(_ frame: DecodedFrame, withScrubAudio: Bool = true) {
-        guard pendingHandoffTime == nil, !waitsForHandoffPicture || frame.number == position else { return }
-        waitsForHandoffPicture = false
+        guard pendingHandoffTime == nil, !waitsForExactPicture || frame.number == position else { return }
+        waitsForExactPicture = false
         StartupTrace.markOnce("first frame to view")
         if !isPaused, !clockWaitsForPicture, speed == 1 {
             if let previous = playbackGapAnchor {
@@ -1484,10 +1717,13 @@ public final class PlayerCore {
             } else { playbackGapAnchor = frame.number }
         }
         displayedFrame = frame.number
+        if captions.selected != nil, let index, let info {
+            captions.display(index.seconds(forFrame: frame.number), source: info)
+        }
         if viewingVisible { recordActualView() }
         delegate?.player(self, display: frame)
         if clockWaitsForPicture, !isPaused { restartClock() }
-        if withScrubAudio, isPaused, let seconds = index?.seconds(forFrame: frame.number) {
+        if withScrubAudio, isPaused, !isHighlightReview, let seconds = index?.playbackSeconds(forFrame: frame.number) {
             scrubAudio?.frameShown(seconds: seconds)
         }
     }
@@ -1497,11 +1733,12 @@ public final class PlayerCore {
     public func setViewingVisible(_ visible: Bool) {
         guard viewingVisible != visible else { return }
         viewingVisible = visible
+        adaptPreviewMemory()
         if visible, displayedFrame != nil, url != nil { recordActualView(persistImmediately: true) }
     }
 
     private func recordActualView(persistImmediately: Bool = false) {
-        guard !isWebStream, virtualPlaybackBounds == nil else { return }
+        guard !isWebStream, virtualPlaybackBounds == nil, !isHighlightReview else { return }
         let firstView = lastViewedAt == nil
         lastViewedAt = Date()
         if firstView || persistImmediately, let url, let size = readCache?.fileSize, let lastViewedAt {
@@ -1519,9 +1756,13 @@ public final class PlayerCore {
     private func frameInserted(_ n: Int, session current: Int) {
         guard current == session else { return }
         defer { if n == position { updateExportForegroundDecode() } }
-        if config.lowLatency.forPlayback(playing: !isPaused).noiseActive, n != position, n >= position - 1, n <= position + 2 {
-            onDisplayReferencesChange?()
-        }
+        let metalFields = config.deinterlaceMethod != .match
+        let fieldReady = isPaused && displayedFrame == position && config.deinterlace &&
+            (n == position - 1 && (config.deinterlaceTemporal || metalFields) || n == position + 1 && metalFields) &&
+            info?.interlacedFields != nil
+        let noiseReady = n != position && n >= position - 1 && n <= position + 2 &&
+            config.lowLatency.forPlayback(playing: !isPaused).noiseActive
+        if fieldReady || noiseReady { onDisplayReferencesChange?() }
         guard n == position || n == pendingScreenshot?.frame || n == pendingCopy?.frame || seekTimer.isRunning,
               let frame = cache.frame(n) else { return }
         // Spec §3.2: while a seek series has not reached its target, a decoded frame between the picture and
@@ -1566,7 +1807,7 @@ public final class PlayerCore {
         onWebPlaybackInterrupted()
     }
 
-    private func step(by frames: Int) {
+    private func step(by frames: Int, skippingUndecodable: Bool = true) {
         guard frames != 0, let index else { return }
         if !isPaused {
             pause()
@@ -1575,9 +1816,44 @@ public final class PlayerCore {
         let direction = frames > 0 ? 1 : -1
         let from = position
         defer { noteEnd(moved: position != from, direction: direction) }
-        var n = min(max(position + frames, 0), index.frameCount - 1)
-        while cache.isUndecodable(n), n + direction >= 0, n + direction < index.frameCount { n += direction }
-        seek(toFrame: n, direction: direction, hold: .glued, supersedesRead: false)
+        let target = frameStepTarget(from: position, by: frames, index: index,
+                                     skippingUndecodable: skippingUndecodable)
+        guard skippingUndecodable || !cache.isUndecodable(target) else { return }
+        seek(toFrame: target, direction: direction, hold: .glued, supersedesRead: false,
+             exactPictureOnly: !skippingUndecodable)
+        frameOSDPending = !cache.hasReadyFrame(position)
+        osd(frameText)
+    }
+
+    private func frameStepTarget(from origin: Int, by frames: Int, index: FrameIndex,
+                                 skippingUndecodable: Bool = true) -> Int {
+        var target = origin + min(max(frames, -origin), index.frameCount - 1 - origin)
+        if skippingUndecodable {
+            let direction = frames > 0 ? 1 : -1
+            while cache.isUndecodable(target), (0..<index.frameCount).contains(target + direction) {
+                target += direction
+            }
+        }
+        return target
+    }
+
+    /// Apply the detents in order so reversing after a boundary still moves one frame.
+    /// Request a picture only for the final target.
+    public func performFrameSteps(_ steps: [Int]) {
+        guard let index, let direction = steps.last else { return }
+        scrubAudio?.userActed()
+        if !isPaused {
+            pause()
+            scrubAudio?.userActed()
+        }
+        var target = position
+        for step in steps {
+            let candidate = frameStepTarget(from: target, by: step, index: index)
+            let next = boundedPosition(candidate, from: target, index: index, hold: .glued)
+            noteEnd(moved: next != target, direction: step)
+            target = next
+        }
+        seek(toFrame: target, direction: direction, hold: .glued, supersedesRead: false)
         frameOSDPending = !cache.hasReadyFrame(position)
         osd(frameText)
     }
@@ -1848,11 +2124,18 @@ public final class PlayerCore {
         return segments.ranges[i]
     }
 
+    private func boundedPosition(_ frame: Int, from origin: Int, index: FrameIndex, hold: SegmentHold) -> Int {
+        if let bounds = virtualFrameBounds {
+            return min(max(frame, bounds.lowerBound), bounds.upperBound)
+        }
+        return held(min(max(frame, 0), max(index.frameCount - 1, 0)), hold: hold, from: origin)
+    }
+
     /// `frame` held inside the locked segments (spec §1): kept when inside one, else moved per `hold`.
-    private func held(_ frame: Int, hold: SegmentHold) -> Int {
+    private func held(_ frame: Int, hold: SegmentHold, from origin: Int? = nil) -> Int {
         guard let segments = lockedSegments, segments.index(containing: frame) == nil else { return frame }
         switch hold {
-        case .glued: return segments.glued(from: position, to: frame)
+        case .glued: return segments.glued(from: origin ?? position, to: frame)
         case .nearest: return segments.nearest(frame)
         }
     }
@@ -1883,7 +2166,7 @@ public final class PlayerCore {
         if let index, let time = landing.time {
             if landing.paused == true, !index.isExact {
                 pendingHandoffTime = time
-                waitsForHandoffPicture = true
+                waitsForExactPicture = true
             } else {
                 seek(toFrame: index.frameNumber(forSeconds: time), direction: 0, hold: .nearest)
             }
@@ -2002,6 +2285,7 @@ public final class PlayerCore {
     /// cancelled first, so the edit applies to the marks as they were before it (later wheel steps begin a new drag).
     /// An edit that returns nil found nothing to do: `refusal` is shown as a refusal.
     private func changeMarks(refusing refusal: String? = nil, _ edit: (inout CutMarks) -> String?) {
+        guard config.permitsMarkEditing else { return }
         cancelEdgeDrag()
         var changed = marks
         guard let message = edit(&changed) else {
@@ -2043,6 +2327,7 @@ public final class PlayerCore {
     }
 
     private func snapMark() {
+        guard config.permitsMarkEditing else { return }
         guard let index, index.isExact else { refuse("Wait for the index to finish"); return }
         changeMarks(refusing: "No mark here") { marks in
             guard let number = marks.snapStart(at: position, index: index), let start = marks.start(ofNumber: number) else {
@@ -2053,6 +2338,7 @@ public final class PlayerCore {
     }
 
     private func markLoop() {
+        guard config.permitsMarkEditing else { return }
         guard let a = loopA, let b = loopB else { refuse("Set an A-B range first"); return }
         changeMarks { marks in markText(marks.add(CutSegment(start: a, end: b)), containing: a, in: marks) }
     }
@@ -2082,7 +2368,7 @@ public final class PlayerCore {
     /// Direct manipulation selects the painted boundary even when the playhead is in another segment.
     @discardableResult
     public func beginMarkEdgeDrag(_ handle: MarkEdgeHandle) -> Bool {
-        guard edgeDrag == nil, let index,
+        guard config.permitsMarkEditing, edgeDrag == nil, let index,
               let drag = EdgeDrag(handle: handle, marks: marks, frameCount: index.frameCount) else { return false }
         edgeDrag = drag
         edgeAtLimit = false
@@ -2091,7 +2377,7 @@ public final class PlayerCore {
     }
 
     public func moveMarkEdge(toFrame target: Int) {
-        guard let drag = edgeDrag, drag.directHandle != nil else { return }
+        guard config.permitsMarkEditing, let drag = edgeDrag, drag.directHandle != nil else { return }
         let bounded = min(drag.allowed.upperBound, max(drag.allowed.lowerBound, target))
         let frame = held(bounded, hold: .nearest)
         guard drag.allowed.contains(frame) else { return }
@@ -2108,7 +2394,7 @@ public final class PlayerCore {
     /// `scrub-edge` wheel step: begins a drag if none (keeping its edge until it ends), scrubs by `frames` within
     /// the drag's bounds, and puts the edge on the frame reached.
     public func scrubEdge(_ edge: MarkEdge, by frames: Int) {
-        guard let index else { return }
+        guard config.permitsMarkEditing, let index else { return }
         if edgeDrag == nil { edgeAtLimit = false }
         let drag = edgeDrag ?? EdgeDrag(edge: edge, marks: marks, position: position, frameCount: index.frameCount)
         edgeDrag = drag
@@ -2161,6 +2447,7 @@ public final class PlayerCore {
 
     /// ⌘Z: the marks before the last change.
     public func undoMarks() {
+        guard config.permitsMarkEditing else { return }
         cancelEdgeDrag()
         guard let step = marksHistory.undo(marks) else { return }
         marks = step.marks
@@ -2170,6 +2457,7 @@ public final class PlayerCore {
 
     /// ⇧⌘Z: the change undone last, again.
     public func redoMarks() {
+        guard config.permitsMarkEditing else { return }
         cancelEdgeDrag()
         guard let step = marksHistory.redo(marks) else { return }
         marks = step.marks
@@ -2180,7 +2468,7 @@ public final class PlayerCore {
     /// What `c` would save in each mode, for its sheet (spec §4.1); nil = no closed mark (with the open one closed
     /// at the playhead when it is after its start).
     public func clipSummary() -> ClipSummary? {
-        guard !isResolvedPage, let index else { return nil }
+        guard config.permitsExportTools, !isResolvedPage, let index else { return nil }
         let saving = CutMarks(segments: marks.closed(at: position).segments)
         guard !saving.segments.isEmpty else { return nil }
         func span(_ range: ClosedRange<Int>) -> Double {
@@ -2199,19 +2487,22 @@ public final class PlayerCore {
                            invertedSeconds: saving.clipRanges(.inverted, index: index).map { $0.joined().reduce(0) { $0 + span($1) } })
     }
 
-    /// `c`: queues the marks as clips in `mode` and clears them (⌘Z brings them back). The open mark is closed at the
-    /// playhead when that is after its start, else it stays for later.
+    /// Queues the marks as clips. With editing enabled, queued marks are cleared as one undo step.
+    /// The open mark is included only when the playhead is after its start.
     public func saveMarks(_ mode: ClipMode) {
+        guard config.permitsExportTools else { return }
         guard !isResolvedPage else { refuse("Saving clips isn’t available for video pages"); return }
         cancelEdgeDrag()   // a mark edit: the clips are of the marks before the drag
         let closed = marks.closed(at: position)
         guard !closed.segments.isEmpty else { osd("Mark a range first"); return }
-        guard let clipQueue, let url, let index else { return }
+        guard let url, let index else { return }
         guard let ranges = CutMarks(segments: closed.segments).clipRanges(mode, index: index) else {
             refuse("Wait for the index to finish")
             return
         }
         guard !ranges.isEmpty else { osd("Nothing left outside the marks"); return }
+        guard let clipQueue = clipQueue ?? makeClipQueue?() else { return }
+        self.clipQueue = clipQueue
         let naming = FrameNaming(directoryTemplate: config.frameDirectory, fileTemplate: config.frameTemplate)
         let named = sceneInfo?.namingURL(for: url) ?? url
         let busy = clipQueue.isBusy   // an idle queue starts the first job at once; do not count it while the worker wakes
@@ -2230,8 +2521,10 @@ public final class PlayerCore {
         var text = mode != .separate ? "Joined clip queued" : ranges.count == 1 ? "Clip queued" : "\(ranges.count) clips queued"
         if waiting > 0 { text += " · \(waiting) waiting" }
         if closed.open != nil { text += "\nOpen mark left out" }
-        marksHistory.record(marks, label: "Marks saved as clips")
-        marks = CutMarks(open: closed.open)
+        if config.permitsMarkEditing {
+            marksHistory.record(marks, label: "Marks saved as clips")
+            marks = CutMarks(open: closed.open)
+        }
         osd(text)
         delegate?.playerStateDidChange(self)
     }
@@ -2283,7 +2576,7 @@ public final class PlayerCore {
     }
 
     private func copy(_ frame: DecodedFrame, view: VRViewSnapshot?) {
-        guard let exporter else { return }
+        guard let exporter = frameExporter() else { return }
         let current = session
         exporter.copyFrame(frame, view: view) { [weak self] result in
             DispatchQueue.main.async {
@@ -2300,7 +2593,7 @@ public final class PlayerCore {
     }
 
     private func save(_ frame: DecodedFrame, view: VRViewSnapshot?) {
-        guard let exporter, let index else { return }
+        guard let exporter = frameExporter(), let index else { return }
         let current = session
         exporter.saveFrame(frame, seconds: index.seconds(forPTS: frame.pts), view: view) { [weak self] result in
             DispatchQueue.main.async {
@@ -2322,12 +2615,16 @@ public final class PlayerCore {
     }
 
     private func toggleExport() {
-        if let flag = exportFlag {
-            flag.cancel()
-            osd("Cancelling export…")
-            return
-        }
-        startExport(selection: ExportSelection(config: config))
+        guard config.permitsExportTools else { return }
+        if isExporting { cancelRangeExport() }
+        else { startExport(selection: ExportSelection(config: config)) }
+    }
+
+    /// Keep ownership until the worker replies so re-enabling cannot start overlapping exports.
+    public func cancelRangeExport() {
+        guard let flag = exportFlag, !flag.isCancelled else { return }
+        flag.cancel()
+        osd("Cancelling export…")
     }
 
     /// "Exported 52 frames, 33 blurry and 140 duplicates skipped".
@@ -2339,7 +2636,9 @@ public final class PlayerCore {
     }
 
     /// The exporter's configured image format and destination paths. Writability is checked when writing.
-    public var frameExportDestination: (primary: URL, fallback: URL, format: ImageFormat)? { exporter?.destination }
+    public var frameExportDestination: (primary: URL, fallback: URL, format: ImageFormat)? {
+        config.permitsExportTools ? frameExporter()?.destination : nil
+    }
 
     /// Number of files selected before content filters, or nil without a complete range.
     public func exportCount(for selection: ExportSelection) -> Int? {
@@ -2350,8 +2649,8 @@ public final class PlayerCore {
     /// Exports the A–B range with `selection` (the Export dialog passes the user's choice).
     public func startExport(selection: ExportSelection, view: VRViewSnapshot? = nil, sourcePicture: Bool = false,
                             cameraOrientation: (@Sendable (Double) -> SIMD4<Float>?)? = nil) {
-        guard exportFlag == nil else { return }
-        guard let a = loopA, let b = loopB, let exporter, let index else {
+        guard config.permitsExportTools, exportFlag == nil else { return }
+        guard let a = loopA, let b = loopB, let exporter = frameExporter(), let index else {
             refuse("Set an A-B range first")
             return
         }
@@ -2392,7 +2691,7 @@ public final class PlayerCore {
 
     /// Saves where the file is (and its A–B range, marks, length) now, as leaving it does: Home shows it over the video.
     public func rememberPosition() {
-        guard virtualPlaybackBounds == nil else { return }
+        guard virtualPlaybackBounds == nil, !isHighlightReview else { return }
         if !isWebStream, let lastViewedAt, let url, let size = readCache?.fileSize {
             resumeStore?.recordView(for: url, size: size, at: lastViewedAt)
         }
@@ -2406,7 +2705,8 @@ public final class PlayerCore {
                                          : marks.segments.map { [index.seconds(forFrame: $0.start), index.seconds(forFrame: $0.end)] }
                                          + (marks.open.map { [[index.seconds(forFrame: $0)]] } ?? []),
                                      duration: durationSeconds > 0 ? durationSeconds : nil,
-                                     color: existing?.color, vr: existing?.vr, lastViewedAt: lastViewedAt)
+                                     color: existing?.color, vr: existing?.vr,
+                                     artifactFiltersEnabled: existing?.artifactFiltersEnabled, lastViewedAt: lastViewedAt)
         // A shutdown following the termination flush must not enqueue the same state again merely
         // because ResumeEntry's default updated date is newer. Actual changes still get a fresh date.
         if let existing {
@@ -2523,6 +2823,7 @@ public final class PlayerCore {
     /// Scales the cache budget for memory pressure; stays in force across `apply`.
     func setMemoryPressureFactor(_ factor: Double) {
         pressureFactor = factor
+        adaptPreviewMemory()
         cache.budgetBytes = Int(Double(baseBudget) * factor)
         readCache?.budgetBytes = readCacheBudget(factor)
     }
@@ -2651,5 +2952,23 @@ public struct PreparedOpen: @unchecked Sendable {
                                        renderThumbnail: render)
         picture?.provider = provider
         return provider
+    }
+}
+
+extension Config {
+    package var permitsExportTools: Bool {
+#if FRAMESCRUB_NO_EXPORT_TOOLS
+        false
+#else
+        exportTools
+#endif
+    }
+
+    package var permitsMarkEditing: Bool {
+#if FRAMESCRUB_NO_MARK_EDITING
+        false
+#else
+        markEditing
+#endif
     }
 }

@@ -1,5 +1,5 @@
+import MouseContract
 import Foundation
-import LogiHIDPP
 import Testing
 @testable import FrameScrubCore
 
@@ -93,6 +93,63 @@ import Testing
         #expect(Config.keys.contains("stash-stream"))
     }
 
+    @Test func builtInToolsAreIndependentOfEachOtherAndWebStartup() {
+        let keys = ["export-tools", "mark-editing", "subject-focus", "external-catalogs", "stash-library"]
+        for key in keys {
+            var config = Config()
+            let accepted = config.set(key, "no")
+            #expect(accepted)
+            #expect(config.text(forKey: key) == "no")
+            let invalid = config.set(key, "invalid")
+            #expect(!invalid)
+            #expect(config.text(forKey: key) == "no")
+            for other in keys where other != key { #expect(config.text(forKey: other) == "yes") }
+            #expect(config.cutEditor && config.pluginStartup == .background)
+        }
+        var config = Config()
+        config.stashURL = "https://example.invalid"
+#if FRAMESCRUB_NO_STASH_LIBRARY
+        #expect(!config.showsStashLibrary)
+#else
+        #expect(config.showsStashLibrary)
+#endif
+        config.stashLibraryEnabled = false
+        #expect(!config.showsStashLibrary && config.stashEnabled)
+    }
+
+    @Test func cutEditorIsIndependentOfPluginLoading() {
+        #expect(Config().cutEditor)
+        let (config, warnings) = Config.parse("cut-editor=no\nplugin-startup=on-demand")
+        #expect(warnings.isEmpty)
+        #expect(!config.cutEditor)
+        #expect(config.text(forKey: "cut-editor") == "no")
+        #expect(config.pluginStartup == .onDemand)
+        #expect(Config.parse("cut-editor=yes\nplugin-startup=disabled").0.cutEditor)
+        #expect(Config.parse("cut-editor=invalid").1.count == 1)
+    }
+
+    @Test func pluginStartupPreservesConfiguredTabs() throws {
+        let url = makeTemporaryDirectory().appendingPathComponent("framescrub.conf")
+        let original = """
+        plugin=Notes | https://example.com/notes
+        plugin=Stats | https://example.com/stats
+        slot-left=plugin:Notes + plugin:Stats, overlay, glass, mouse-leaves, 560, hidden, at-once
+        """
+        try original.write(to: url, atomically: true, encoding: .utf8)
+        let (initial, warnings) = Config.parse(original)
+        #expect(warnings.isEmpty)
+        #expect(initial.pluginStartup == .background)
+        #expect(Config.parse("plugin-startup=invalid").1.count == 1)
+        for mode in [PluginStartup.disabled, .onDemand, .background] {
+            var updated = initial
+            updated.pluginStartup = mode
+            try updated.write(keys: ["plugin-startup"], to: url)
+            let (read, errors) = Config.parse(try String(contentsOf: url, encoding: .utf8))
+            #expect(errors.isEmpty)
+            #expect(read == updated)
+        }
+    }
+
     @Test func parsesPluginKeys() {
         let (c, warnings) = Config.parse("""
         plugin-open-allowed=http://host:8000,file://
@@ -162,6 +219,7 @@ import Testing
         #expect(warnings.isEmpty)
         #expect(c.homeCardSize == 300 && c.recentCount == 12 && !c.homeSidebar)
         #expect(c.text(forKey: "home-card-size") == "300" && c.text(forKey: "recent-count") == "12")
+        #expect(Config.parse("home-card-size=960").0.homeCardSize == 960)
         #expect(Config.parse("home-card-size=1000").0.homeCardSize == 220)
         #expect(Config.parse("recent-count=0").0.recentCount == 50)
         for key in ["home-tab", "home-card-size", "recent-count", "home-sidebar", "icon-set"] { #expect(Config.keys.contains(key)) }
@@ -276,12 +334,12 @@ import Testing
         #expect(d.mxSideButtons == .watch)
         let (c, warnings) = Config.parse("haptic-end=knock\nmouse-long-press=150\nhaptic-strong-strength=100\nmx-side-buttons=Take\nmouse-haptics=no\nhaptic-mark=none")
         #expect(warnings.isEmpty)
-        #expect(c.haptics.choice(for: .end) == HapticChoice(pattern: .knock, strong: false))
+        #expect(c.haptics.choice(for: .end) == PointerHapticChoice(pattern: .knock, strong: false))
         #expect(c.haptics.choice(for: .mark) == nil && c.text(forKey: "haptic-mark") == "none")
         #expect(c.mouseLongPress == 150 && !c.mouseHaptics && c.hapticStrongStrength == 100)
         #expect(c.mxSideButtons == .take)
         let (strong, _) = Config.parse("haptic-step=Sharp_Collision strong")
-        #expect(strong.haptics.choice(for: .step) == HapticChoice(pattern: .sharpCollision, strong: true))
+        #expect(strong.haptics.choice(for: .step) == PointerHapticChoice(pattern: .sharpCollision, strong: true))
     }
 
     @Test func rejectsBadMouseSettings() {
@@ -304,7 +362,7 @@ import Testing
         c.mouseLongPress = 700
         c.mouseHaptics = false
         c.haptics.choices[.toggle] = .some(nil)
-        c.haptics.choices[.done] = HapticChoice(pattern: .knock, strong: true)
+        c.haptics.choices[.done] = PointerHapticChoice(pattern: .knock, strong: true)
         c.hapticStrongStrength = 95
         c.mxSideButtons = .system
         let keys = ["mouse-long-press", "mouse-haptics"] + HapticEvent.allCases.map(\.configKey)
@@ -336,6 +394,11 @@ import Testing
         #expect(audioWarnings.isEmpty && !audio.scrubAudio && audio.scrubAudioLengthMs == 120)
         #expect(audio.text(forKey: "scrub-audio") == "no" && audio.text(forKey: "scrub-audio-length") == "120")
         #expect(Config.parse("scrub-audio-length=10").1.count == 1 && Config.parse("scrub-audio-length=600").1.count == 1)
+        #expect(Config().text(forKey: "normalize-audio") == "no")
+        let (normalized, normalizationWarnings) = Config.parse("normalize-audio=yes")
+        #expect(normalizationWarnings.isEmpty && normalized.normalizeAudio)
+        #expect(normalized.text(forKey: "normalize-audio") == "yes")
+        #expect(Config.parse("normalize-audio=invalid").1.count == 1)
         #expect(Config().scrubAudioPitch == .tape)
         let (pitch, pitchWarnings) = Config.parse("scrub-audio-pitch=natural")
         #expect(pitchWarnings.isEmpty && pitch.scrubAudioPitch == .natural && pitch.text(forKey: "scrub-audio-pitch") == "natural")

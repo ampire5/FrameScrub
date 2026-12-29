@@ -22,6 +22,8 @@ public struct ScrubSettings: Equatable, Sendable {
     public var fastMultiplier = 10.0
     /// `scrub-accel`: faster movement takes bigger steps; off, every frame is visited (one per notch / `pxPerFrame`).
     public var accelerate = true
+    /// Pace device scrubbing by presentation while adjacent source frames are ready.
+    public var sequential = false
     /// `wheel-precision-frames`: frames a notch of a high-resolution wheel moves a plain scrub (0.5…6; 6 = a frame
     /// per event of the ~6 a notch sends).
     public var precisionFramesPerNotch = 6.0
@@ -36,6 +38,57 @@ public struct ScrubSettings: Equatable, Sendable {
         self.accelMax = accelMax
         self.invert = invert
         self.fastMultiplier = fastMultiplier
+    }
+}
+
+/// Keeps only a short signed distance while one frame is being decoded and presented.
+public struct SequentialScrub {
+    public enum Step: Equatable {
+        case present(Int)
+        case jump(Int)
+    }
+
+    private var pending = 0
+    public private(set) var waitingForPresentation = false
+
+    public init() {}
+
+    /// Returns the whole outstanding distance for an immediate jump when presentation falls behind.
+    public mutating func offer(_ frames: Int, limit: Int) -> Int? {
+        guard frames != 0, limit > 0 else { return nil }
+        if pending.signum() != frames.signum() { pending = 0 }
+        let (total, overflow) = pending.addingReportingOverflow(frames)
+        let distance = overflow ? (frames > 0 ? Int.max : Int.min) : total
+        guard (-limit...limit).contains(distance) else {
+            self = SequentialScrub()
+            return distance
+        }
+        pending = distance
+        return nil
+    }
+
+    /// Jumps by the pending distance on a cache miss.
+    public mutating func beginStep(nextFrameReady: (Int) -> Bool) -> Step? {
+        guard !waitingForPresentation, pending != 0 else { return nil }
+        let direction = pending.signum()
+        guard nextFrameReady(direction) else {
+            let distance = pending
+            pending = 0
+            return .jump(distance)
+        }
+        pending -= direction
+        waitingForPresentation = true
+        return .present(direction)
+    }
+
+    public mutating func finishStep() { waitingForPresentation = false }
+
+    /// The in-flight step already moved the playhead. Only the unapplied distance remains.
+    public mutating func finishFailedStep() -> Int {
+        guard waitingForPresentation else { return 0 }
+        let remaining = pending
+        self = SequentialScrub()
+        return remaining
     }
 }
 

@@ -16,6 +16,8 @@ public struct PreviewImage: @unchecked Sendable {
 public final class PreviewProvider: @unchecked Sendable {
     public typealias ThumbnailRenderer = @Sendable (DecodedFrame, Double, Int) -> CGImage?
     public var onImage: ((PreviewImage) -> Void)?          // main queue
+    /// Optional first picture from the same seek. Never completes or replaces the exact request.
+    package var onApproximation: (@MainActor (PreviewImage) -> Void)?
     public var onUnavailable: (() -> Void)?                // main queue; the file cannot be previewed
     /// Main queue, after image delivery (or failure): a serial consumer may submit its next visible thumbnail.
     public var onRequestFinished: (() -> Void)?
@@ -40,6 +42,8 @@ public final class PreviewProvider: @unchecked Sendable {
     private let lock = NSLock()
     private var index: FrameIndex
     private var decoder: VideoDecoder?
+    private var skimCursor: (frame: Int, pts: Int64)? // serial decoder worker only
+    private var requestedSkimKey: Int? // protected by lock
     private var failed = false
     private var stopped = false
     private var decodes = 0
@@ -49,11 +53,17 @@ public final class PreviewProvider: @unchecked Sendable {
         let seconds: Double
         let readyOnly: Bool
         let speculative: Bool
+        let progressive: Bool
         let generation: Int
         let at: Double
     }
-    private var worker: LatestOnlyWorker<Request>!
+    private let owner = UUID()
+    private let policy: NetworkPolicy
+    private let priority: PreviewWorkQueue.Priority
+    private var throttleWake: DispatchWorkItem?
+    private var waitingForPlayback: Request?
     private let exactSample: Bool
+    private let exactIndexedTimes: Bool
     private let retainsSourceFrame: Bool
     private let renderThumbnail: ThumbnailRenderer?
     private let canRenderReadyThumbnail: (@Sendable (Double) -> Bool)?
@@ -66,7 +76,7 @@ public final class PreviewProvider: @unchecked Sendable {
                 retainsSourceFrame: Bool = false, foregroundNeedsFrame: (@Sendable () -> Bool)? = nil,
                 shouldYield: (@Sendable () -> Bool)? = nil, renderThumbnail: ThumbnailRenderer? = nil,
                 canRenderReadyThumbnail: (@Sendable (Double) -> Bool)? = nil,
-                renderReadyThumbnail: ThumbnailRenderer? = nil) {
+                renderReadyThumbnail: ThumbnailRenderer? = nil, exactIndexedTimes: Bool = false) {
         self.url = url
         self.readCache = readCache
         self.index = index
@@ -75,6 +85,7 @@ public final class PreviewProvider: @unchecked Sendable {
         self.frameCache = frameCache
         self.shouldYield = shouldYield
         self.exactSample = exactSample
+        self.exactIndexedTimes = exactIndexedTimes
         self.retainsSourceFrame = retainsSourceFrame
         self.renderThumbnail = renderThumbnail
         self.canRenderReadyThumbnail = canRenderReadyThumbnail
@@ -87,28 +98,74 @@ public final class PreviewProvider: @unchecked Sendable {
         // A filmstrip samples one keyframe at a time. Its software fallback stays within the serial utility budget.
         softwareThreads = qos == .utility || qos == .background ? 1 : 0
         diagnosticGroup = policy.isNetwork ? "preview.network" : "preview.local"
-        worker = LatestOnlyWorker<Request>(label: "framescrub.preview", qos: qos) { [weak self] in self?.handle($0) }
+        self.policy = policy
+        priority = qos == .utility || qos == .background ? .filmstrip : .hover
     }
 
-    public func request(seconds: Double, readyOnly: Bool = false, speculative: Bool = false) {
+    public func request(seconds: Double, readyOnly: Bool = false, speculative: Bool = false, progressive: Bool = false) {
         let (generation, current, skip) = lock.withLock { () -> (Int, FrameIndex, Bool) in
             requestedGeneration += 1
+            requestedSkimKey = progressive && index.isExact
+                ? index.keyframe(atOrBefore: index.frameNumber(forSeconds: seconds)) : nil
+            waitingForPlayback = nil
+            throttleWake?.cancel()
+            throttleWake = nil
             return (requestedGeneration, index, stopped || failed)
         }
         guard !skip else { finishRequest(); return }
-        let request = Request(seconds: seconds, readyOnly: readyOnly, speculative: speculative,
+        let request = Request(seconds: seconds, readyOnly: readyOnly, speculative: speculative, progressive: progressive,
                               generation: generation, at: PlaybackDiagnostics.enabled ? PlaybackDiagnostics.now() : 0)
         // Shared ready images bypass a worker waiting on a cold-read deadline or decoding.
         if current.isExact || !HLSDemuxInput.matches(url) {
             let key = current.pts(forFrame: sampleFrame(seconds, index: current))
-            if let image = imagePool.image(pts: key, widthPixels: widthPixels) {
+            if let image = imagePool.image(pts: key, widthPixels: widthPixels, use: request.speculative ? .warmup : .timeline) {
                 if PlaybackDiagnostics.enabled { PlaybackDiagnostics.shared.record("cache_hit", 1, group: diagnosticGroup) }
                 deliver(image, request: request, frameSeconds: current.seconds(forPTS: key))
                 finishRequest()
                 return
             }
         }
-        worker.submit(request)
+        enqueue(request)
+    }
+
+    private func enqueue(_ request: Request) {
+        lock.withLock {
+            guard !stopped, request.generation == requestedGeneration else { return }
+            PreviewWorkQueue.shared.submit(owner: owner, cache: readCache, policy: policy,
+                                           priority: request.speculative ? .prewarm : priority) { [weak self] interrupted in
+                self?.handle(request, interrupted: interrupted)
+            }
+        }
+    }
+
+    /// Hover has no serial loader to resubmit a cold miss. Retain its latest
+    /// request until playback signals readiness, or the pointer leaves.
+    package func resumeAfterPlayback() {
+        guard let request = lock.withLock({ waitingForPlayback }),
+              foregroundNeedsFrame?() != true, shouldYield?() != true else { return }
+        let resume = lock.withLock {
+            guard waitingForPlayback?.generation == request.generation else { return false }
+            waitingForPlayback = nil
+            return true
+        }
+        if resume { enqueue(request) }
+    }
+
+    package func cancelPending() {
+        lock.withLock {
+            requestedGeneration += 1
+            deliveredGeneration = requestedGeneration
+            waitingForPlayback = nil
+            throttleWake?.cancel()
+            throttleWake = nil
+            PreviewWorkQueue.shared.cancel(owner: owner)
+        }
+    }
+
+    /// A serial film loader can replace an unstarted warm request immediately.
+    /// If it already started the loader must still wait for its completion.
+    package func withdrawQueuedRequest() -> Bool {
+        PreviewWorkQueue.shared.cancel(owner: owner)
     }
 
     /// The exact index arrived: later requests use it.
@@ -133,26 +190,56 @@ public final class PreviewProvider: @unchecked Sendable {
 
     private func sampleFrame(_ seconds: Double, index: FrameIndex) -> Int {
         let frame = index.frameNumber(forSeconds: seconds)
-        return exactSample ? frame : index.keyframe(atOrBefore: frame)
+        // The filmstrip submits exact frame timestamps only for detail tiles. Its other
+        // samples arrive already bucketed to keyframes (or nominal time without an exact index).
+        if exactSample || (exactIndexedTimes && index.isExact && index.seconds(forFrame: frame) == seconds) {
+            return frame
+        }
+        return index.keyframe(atOrBefore: frame)
     }
 
     public func stop() {
         lock.withLock { stopped = true }
+        cancelPending()
         onImage = nil
+        onApproximation = nil
         onUnavailable = nil
         onRequestFinished = nil
         onDeferred = nil
     }
 
-    private func handle(_ request: Request) {
+    private func handle(_ request: Request, interrupted: CancellationFlag) {
         let seconds = request.seconds
-        defer { finishRequest() }
+        var retrying = false
+        defer { if !retrying { finishRequest() } }
+        func yieldColdRead() {
+            if priority == .hover, foregroundNeedsFrame != nil, !request.speculative {
+                retrying = lock.withLock {
+                    guard !stopped, request.generation == requestedGeneration else { return false }
+                    waitingForPlayback = request
+                    return true
+                }
+                // Readiness may have arrived between the decoder check and parking.
+                if retrying { DispatchQueue.main.async { [weak self] in self?.resumeAfterPlayback() } }
+            } else {
+                deferToForeground()
+            }
+        }
+        var activeSkimKey: Int?
+        func obsolete() -> Bool {
+            if shouldYield?() == true || foregroundNeedsFrame?() == true { interrupted.cancel() }
+            return interrupted.isCancelled || lock.withLock {
+                // Finish useful work within one GOP even when the pointer never stops moving.
+                stopped || request.generation <= deliveredGeneration ||
+                    (activeSkimKey != nil && request.generation != requestedGeneration && requestedSkimKey != activeSkimKey)
+            }
+        }
         let report = PlaybackDiagnostics.shared
         func measure(_ name: String, since start: Double) {
             if PlaybackDiagnostics.enabled { report.record(name, (PlaybackDiagnostics.now() - start) * 1000, group: diagnosticGroup) }
         }
         measure("request_queue_ms", since: request.at)
-        let (current, skip) = lock.withLock { (index, stopped || failed) }
+        let (current, skip) = lock.withLock { (index, stopped || failed || request.generation != requestedGeneration) }
         guard !skip else { return }
         let n = current.frameNumber(forSeconds: seconds)
         let sample = sampleFrame(seconds, index: current)
@@ -160,7 +247,7 @@ public final class PreviewProvider: @unchecked Sendable {
         // Nominal indexes can still select an exact PTS hit. Verify actual decoded PTS before
         // reusing a playback frame, since the nominal frame number alone can match a different picture.
         let key: Int64? = hls && !current.isExact ? frameCache?.frame(sample)?.pts : current.pts(forFrame: sample)
-        if let key, let hit = imagePool.image(pts: key, widthPixels: widthPixels) {
+        if let key, let hit = imagePool.image(pts: key, widthPixels: widthPixels, use: request.speculative ? .warmup : .timeline) {
             if PlaybackDiagnostics.enabled { report.record("cache_hit", 1, group: diagnosticGroup) }
             deliver(hit, request: request, frameSeconds: current.seconds(forPTS: key))
             return
@@ -168,12 +255,12 @@ public final class PreviewProvider: @unchecked Sendable {
         if let key, let frame = frameCache?.frame(sample), frame.pts == key {
             let frameSeconds = current.seconds(forPTS: frame.pts)
             if !request.readyOnly, renderThumbnail != nil, canRenderReadyThumbnail?(frameSeconds) != true,
-               shouldYield?() == true {
-                deferToForeground()
+               obsolete() {
+                yieldColdRead()
                 return
             }
             if let image = thumbnail(frame, seconds: frameSeconds, readyOnly: request.readyOnly) {
-                imagePool.set(image, pts: frame.pts, widthPixels: widthPixels)
+                imagePool.set(image, pts: frame.pts, widthPixels: widthPixels, use: request.speculative ? .warmup : .timeline)
                 deliver(image, request: request, frameSeconds: frameSeconds,
                         sourceFrame: retainsSourceFrame ? frame : nil)
                 return
@@ -189,21 +276,37 @@ public final class PreviewProvider: @unchecked Sendable {
         let delay = readThrottle.delay(at: ProcessInfo.processInfo.systemUptime, interval: interval)
         if delay > 0 {
             let start = PlaybackDiagnostics.now()
-            Thread.sleep(forTimeInterval: delay)
-            measure("read_throttle_ms", since: start)
-            if worker.hasPending { return }
+            // Return the decode slot while rate limited. New input still uses
+            // the previous cold read's deadline, never a new dwell per event.
+            let wake = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                if PlaybackDiagnostics.enabled {
+                    PlaybackDiagnostics.shared.record("read_throttle_ms", (PlaybackDiagnostics.now() - start) * 1000,
+                                                      group: self.diagnosticGroup)
+                }
+                self.enqueue(request)
+            }
+            retrying = lock.withLock {
+                guard !stopped, request.generation == requestedGeneration else { return false }
+                throttleWake = wake
+                DispatchQueue.global(qos: priority == .hover ? .userInitiated : .utility)
+                    .asyncAfter(deadline: .now() + delay, execute: wake)
+                return true
+            }
+            return
         }
         guard lock.withLock({ !stopped && request.generation == requestedGeneration }) else { return }
-        if shouldYield?() == true { deferToForeground(); return }
+        if obsolete() { yieldColdRead(); return }
         readThrottle.started(at: ProcessInfo.processInfo.systemUptime)
         if decoder == nil {
             let start = PlaybackDiagnostics.now()
             defer { measure("decoder_open_ms", since: start) }
             do {
-                decoder = try VideoDecoder(source: MediaSource(url: url, readCache: readCache, readAhead: readAhead),
+                decoder = try VideoDecoder(source: MediaSource(url: url, readCache: readCache, readAhead: readAhead, hlsSession: nil, videoWorker: true),
                                            index: current, preferHardware: true, allowVideoToolboxBackend: true,
                                            softwareThreads: softwareThreads)
             } catch {
+                if obsolete() { yieldColdRead(); return }
                 // A folded filmstrip may hit a temporary read failure before the user asks for previews.
                 guard !request.speculative else { return }
                 lock.withLock { failed = true }
@@ -218,25 +321,57 @@ public final class PreviewProvider: @unchecked Sendable {
             let decoder = decoder!
             decoder.diagnosticRole = "preview"
             decoder.index = current
+            if obsolete() { yieldColdRead(); return }
             let seekStart = PlaybackDiagnostics.now()
-            if exactSample { try decoder.seek(toFrame: n) }
-            else { try decoder.seekToKeyframe(near: n) }
-            let obsolete: (() -> Bool)? = shouldYield.map { yield in
-                { yield() || self.lock.withLock { self.stopped } }
+            let keyframe = current.keyframe(atOrBefore: sample)
+            let progressive = request.progressive && current.isExact && sample > keyframe && priority == .hover
+            var continuingTo: Int?
+            let cursor = skimCursor
+            skimCursor = nil
+            if progressive, let cursor, cursor.frame >= keyframe, cursor.frame < sample,
+               current.pts(forFrame: cursor.frame) == cursor.pts {
+                activeSkimKey = keyframe
+                continuingTo = sample
+            } else if progressive {
+                // Read one ordinary output first. Suppressing preroll output here would leave
+                // VideoToolbox's reorder queue waiting for the end of a long GOP.
+                try decoder.seekToKeyframe(near: keyframe)
+                if let first = try decoder.nextFrame(keepingPrerollFrom: nil, isObsolete: obsolete, onPreroll: { _ in }),
+                   first.number == keyframe {
+                    continuingTo = sample
+                    let time = current.seconds(forPTS: first.pts)
+                    let cached = imagePool.image(pts: first.pts, widthPixels: widthPixels, use: .timeline)
+                    if let image = cached ?? thumbnail(first, seconds: time) {
+                        if cached == nil { imagePool.set(image, pts: first.pts, widthPixels: widthPixels, use: .timeline) }
+                        activeSkimKey = keyframe
+                        deliver(image, request: request, frameSeconds: time, sourceFrame: retainsSourceFrame ? first : nil,
+                                approximation: true)
+                    }
+                }
             }
-            guard let frame = try decoder.nextFrame(keepingPrerollFrom: nil, isObsolete: obsolete, onPreroll: { _ in })
-            else { return }
+            if continuingTo == nil {
+                if exactSample || sample != current.keyframe(atOrBefore: n) { try decoder.seek(toFrame: sample) }
+                else { try decoder.seekToKeyframe(near: n) }
+            }
+            guard let frame = try decoder.nextFrame(keepingPrerollFrom: nil, continuingTo: continuingTo,
+                isObsolete: obsolete, onPreroll: { _ in }) else {
+                if obsolete() { yieldColdRead() }
+                return
+            }
+            if request.progressive && current.isExact && frame.number == sample {
+                skimCursor = (sample, frame.pts)
+            }
             measure("seek_decode_ms", since: seekStart)
-            if obsolete?() == true { deferToForeground(); return }
+            if obsolete() { yieldColdRead(); return }
             let renderStart = PlaybackDiagnostics.now()
             guard let image = thumbnail(frame, seconds: current.seconds(forPTS: frame.pts)) else { return }
             measure("thumbnail_render_ms", since: renderStart)
             lock.withLock { decodes += 1 }
-            imagePool.set(image, pts: frame.pts, widthPixels: widthPixels)
+            imagePool.set(image, pts: frame.pts, widthPixels: widthPixels, use: request.speculative ? .warmup : .timeline)
             deliver(image, request: request, frameSeconds: current.seconds(forPTS: frame.pts),
                     sourceFrame: retainsSourceFrame ? frame : nil)
-        } catch is CancellationError where shouldYield != nil {
-            deferToForeground()
+        } catch is CancellationError {
+            yieldColdRead()
         } catch {
             decoder = nil      // a transient seek/decode error drops this request; the next one reopens the file
         }
@@ -266,7 +401,8 @@ public final class PreviewProvider: @unchecked Sendable {
         }
     }
 
-    private func deliver(_ image: CGImage, request: Request, frameSeconds: Double, sourceFrame: DecodedFrame? = nil) {
+    private func deliver(_ image: CGImage, request: Request, frameSeconds: Double, sourceFrame: DecodedFrame? = nil,
+                         approximation: Bool = false) {
         let ready = PlaybackDiagnostics.enabled ? PlaybackDiagnostics.now() : 0
         let result = PreviewImage(image: image, requestedSeconds: request.seconds, frameSeconds: frameSeconds,
                                   requestedAt: request.at, readyAt: ready, sourceFrame: sourceFrame)
@@ -276,10 +412,11 @@ public final class PreviewProvider: @unchecked Sendable {
             let deliverable = self.lock.withLock { () -> Bool in
                 // A slow cold result is useful until a newer ready image has actually been delivered.
                 guard !self.stopped, request.generation > self.deliveredGeneration else { return false }
-                self.deliveredGeneration = request.generation
+                if !approximation { self.deliveredGeneration = request.generation }
                 return true
             }
             guard deliverable else { return }
+            if approximation { self.onApproximation?(result); return }
             if PlaybackDiagnostics.enabled {
                 PlaybackDiagnostics.shared.record("ready_to_callback_ms", (PlaybackDiagnostics.now() - ready) * 1000, group: group)
                 PlaybackDiagnostics.shared.record("request_to_callback_ms", (PlaybackDiagnostics.now() - request.at) * 1000, group: group)

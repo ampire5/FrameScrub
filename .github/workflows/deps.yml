@@ -6,7 +6,7 @@ name: Prebuilt dependencies
 on:
   push:
     branches: [main]
-    paths: [scripts/build-deps.sh, .github/workflows/deps.yml]
+    paths: [scripts/build-deps.sh, scripts/deps.sh, third_party/ffmpeg/*.patch, .github/workflows/deps.yml]
   workflow_dispatch:
 
 permissions:
@@ -48,7 +48,9 @@ jobs:
           sudo xcode-select -s "$xcode"
       - name: Homebrew tools
         if: steps.check.outputs.published != 'true'
-        run: brew install ${{ matrix.tools }}
+        run: |
+          brew install ${{ matrix.tools }}
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Build from source
         if: steps.check.outputs.published != 'true'
         run: scripts/deps.sh fetch

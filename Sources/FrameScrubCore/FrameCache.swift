@@ -211,21 +211,37 @@ public final class FrameCache: @unchecked Sendable {
 
     /// Runs of resident frames, including packed entries, for the seek bar.
     public func cachedRanges() -> [ClosedRange<Int>] {
-        lock.withLock {
-            if let residentRanges { return residentRanges }
-            let keys = (Array(frames.keys) + Array(packed.keys)).sorted()
-            var ranges: [ClosedRange<Int>] = []
-            for k in keys {
-                if let last = ranges.last, last.upperBound + 1 == k {
-                    ranges[ranges.count - 1] = last.lowerBound...k
-                } else {
-                    ranges.append(k...k)
-                }
+        lock.withLock { cachedRangesLocked() }
+    }
+
+    private func cachedRangesLocked() -> [ClosedRange<Int>] {
+        if let residentRanges { return residentRanges }
+        let keys = (Array(frames.keys) + Array(packed.keys)).sorted()
+        var ranges: [ClosedRange<Int>] = []
+        for k in keys {
+            if let last = ranges.last, last.upperBound + 1 == k {
+                ranges[ranges.count - 1] = last.lowerBound...k
+            } else {
+                ranges.append(k...k)
             }
-            residentRanges = ranges
-            return ranges
+        }
+        residentRanges = ranges
+        return ranges
+    }
+
+#if DEBUG
+    /// Times the ordinary range lookup using the same lock and work as the uninstrumented call.
+    public func measureCachedRanges() -> (ranges: [ClosedRange<Int>], wait: Double, work: Double, rebuilt: Bool, residentFrames: Int) {
+        let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        return lock.withLock {
+            let acquired = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            let rebuilt = residentRanges == nil
+            let ranges = cachedRangesLocked()
+            let end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            return (ranges, Double(acquired - start) / 1e6, Double(end - acquired) / 1e6, rebuilt, frames.count + packed.count)
         }
     }
+#endif
 
     public func removeAll() {
         lock.withLock {

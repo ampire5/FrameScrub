@@ -1,5 +1,6 @@
 import CFFmpeg
 import CoreVideo
+import Darwin
 
 /// libavcodec decoding, in software or through FFmpeg's VideoToolbox hwaccel.
 final class FFmpegBackend: DecoderBackend {
@@ -11,6 +12,9 @@ final class FFmpegBackend: DecoderBackend {
     private let frame: UnsafeMutablePointer<AVFrame>
     private let converter = SoftwareFrameConverter()
     private var draining = false
+    /// The codec already supplies pictures in bitstream presentation order. For damaged PTS,
+    /// keep the packet identity rather than FFmpeg's best-effort replacement from the DTS.
+    var usePacketPTS = false
 
     init(stream: UnsafeMutablePointer<AVStream>, hardware: Bool, softwareThreads: Int32 = 0) throws {
         frame = av_frame_alloc()!
@@ -22,6 +26,15 @@ final class FFmpegBackend: DecoderBackend {
         var f: UnsafeMutablePointer<AVFrame>? = frame
         av_frame_free(&f)
     }
+
+    // Two independent cache workers may decode together. On 14-core M4 Max, four
+    // threads per VC-1 decoder improved all three FATE streams (see playback bench).
+    private static let vc1Threads: Int32 = {
+        var cores: Int32 = 1
+        var size = MemoryLayout<Int32>.size
+        sysctlbyname("hw.physicalcpu", &cores, &size, nil, 0)
+        return min(4, max(1, cores / 3))
+    }()
 
     private func open(stream: UnsafeMutablePointer<AVStream>, hardware: Bool, softwareThreads: Int32) throws {
         avcodec_free_context(&codecContext)
@@ -60,7 +73,10 @@ final class FFmpegBackend: DecoderBackend {
                 useHardware = false
             }
         }
-        if !useHardware { context.pointee.thread_count = softwareThreads }
+        if !useHardware {
+            let vc1 = id == AV_CODEC_ID_VC1 || id == AV_CODEC_ID_WMV3
+            context.pointee.thread_count = vc1 && softwareThreads == 0 ? Self.vc1Threads : softwareThreads
+        }
         try check(avcodec_open2(context, codec, nil), "open decoder")
 
         kind = useHardware ? .ffmpegVideoToolbox : .software
@@ -109,8 +125,10 @@ final class FFmpegBackend: DecoderBackend {
     }
 
     private func makeFrame() throws -> BackendFrame {
-        var timestamp = frame.pointee.best_effort_timestamp
-        if timestamp == cff_nopts() { timestamp = frame.pointee.pts }
+        var timestamp = usePacketPTS ? frame.pointee.pts : frame.pointee.best_effort_timestamp
+        if timestamp == cff_nopts() {
+            timestamp = usePacketPTS ? frame.pointee.best_effort_timestamp : frame.pointee.pts
+        }
 
         let pixelBuffer: CVPixelBuffer
         if frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue,

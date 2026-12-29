@@ -15,15 +15,15 @@ import Slots
     var topInset: CGFloat { get { host.topInset } set { host.topInset = newValue } }
     var isEnabled: Bool { get { host.isEnabled } set { host.isEnabled = newValue } }
     let playlistView: PlaylistPanelView
-    var makeSubjectFocusPanel: (() -> SubjectFocusPanelView)?
+    private var makeSubjectFocusPanel: (() -> SlotPage?)?
     var makeArtifactFilterPanel: (() -> ArtifactFilterPanelView)?
     private var artifactFilterPanel: ArtifactFilterPanelView?
     private static let artifactFilters = SlotTabID(rawValue: "artifact-filters")
-    private var subjectFocusPanel: SubjectFocusPanelView?
     private static let subjectFocus = SlotTabID(rawValue: "subject-focus")
     private let host: Slots.SlotsController
+    private var pluginStartup: PluginStartup
     private var plugins: [PluginEntry]
-    private var linkPluginURL: URL?
+    private(set) var linkPluginURL: URL?
     // Keep the session-only page separate from configured tabs, including any named "Plugin".
     private static let linkPlugin = SlotTabID(rawValue: "link-plugin")
     private var entryURLs: [ObjectIdentifier: URL] = [:]
@@ -34,11 +34,12 @@ import Slots
     init(container: NSView, above: NSView, config: Config, playlistView: PlaylistPanelView) {
         self.playlistView = playlistView
         host = Slots.SlotsController(container: container, above: above)
-        plugins = config.plugins; flashEnabled = config.slotFlash
+        pluginStartup = config.pluginStartup
+        plugins = config.pluginStartup == .disabled ? [] : config.plugins
+        flashEnabled = config.slotFlash
         host.revealBand = CGFloat(config.slotRevealDistance)
         registerPlaylist()
         registerPlugins()
-        registerSubjectFocus()
         registerArtifactFilters()
         var playlistTaken = false
         for edge in SlotEdge.allCases {
@@ -74,9 +75,17 @@ import Slots
     }
     func start() {
         host.start()
-        // Preserve configured pages' bridge actions even before their first reveal, as the old host did.
+        prepareBackgroundPlugins()
+    }
+
+    /// The host creates visible tabs itself. Only the compatibility mode also
+    /// starts the active configured page in each hidden slot for bridge actions.
+    private func prepareBackgroundPlugins() {
+        guard pluginStartup == .background, !plugins.isEmpty else { return }
         for edge in SlotEdge.allCases {
-            if let id = host.activeTab(edge), id.rawValue.hasPrefix("plugin:") { host.prepare(id, edge: edge) }
+            if let id = host.activeTab(edge), id.rawValue.hasPrefix("plugin:"), host.page(id, edge: edge) == nil {
+                host.prepare(id, edge: edge)
+            }
         }
     }
     func containerDidLayout() { host.refreshLayout() }
@@ -104,9 +113,13 @@ import Slots
         SlotEdge.allCases.first { host.configuration($0).tabs.contains(id) }
     }
     private func edge(showing id: SlotTabID) -> SlotEdge? { SlotEdge.allCases.first { host.activeTab($0) == id } }
+#if DEBUG
+    var benchSubjectFocusTab: Bool { edge(holding: Self.subjectFocus) != nil }
+#endif
     private var firstEmpty: SlotEdge? { [SlotEdge.right, .left, .bottom].first { host.configuration($0).tabs.isEmpty } }
     /// A transient native tab: its contents/settings remain app-owned, the shared host owns presentation.
     func toggleSubjectFocusPanel() {
+        guard makeSubjectFocusPanel != nil else { return }
         let id = Self.subjectFocus, edge = edge(holding: Self.subjectFocus) ?? .right
         if host.isShown(edge), host.activeTab(edge) == id {
             host.hide(edge)
@@ -135,18 +148,21 @@ import Slots
             return page
         })
     }
-    private func registerSubjectFocus() {
-        host.register(SlotTabDescriptor(id: Self.subjectFocus, title: "Subject Focus", symbol: "person.crop.rectangle", singleton: true) { [weak self] _ in
-            guard let self else { return nil }
-            if subjectFocusPanel == nil { subjectFocusPanel = makeSubjectFocusPanel?() }
-            guard let panel = subjectFocusPanel else { return nil }
-            panel.prepare()
-            let page = SlotPage(view: panel, visibilityChanged: { [weak panel] shown in
-                if shown { panel?.refresh() }
+    func setSubjectFocusPanel(_ make: (() -> SlotPage?)?) {
+        let wasRegistered = makeSubjectFocusPanel != nil
+        makeSubjectFocusPanel = make
+        if make != nil {
+            host.register(SlotTabDescriptor(id: Self.subjectFocus, title: "Subject Focus", symbol: "person.crop.rectangle", singleton: true) { [weak self] _ in
+                self?.makeSubjectFocusPanel?()
             })
-            page.isTyping = { [weak panel] in panel?.isEditingText ?? false }
-            return page
-        })
+        } else if wasRegistered {
+            let id = Self.subjectFocus
+            if let edge = edge(holding: id) {
+                if host.tabIDs(in: edge) == [id] { host.hide(edge) }
+                host.remove(id, edge: edge)
+            }
+            host.unregister(id)
+        }
     }
     func togglePlaylist() {
         let id = Self.playlist, edge = edge(holding: Self.playlist) ?? firstEmpty ?? .right
@@ -164,6 +180,10 @@ import Slots
     }
 
     func togglePlugin(focus: Bool = false) {
+        guard pluginStartup != .disabled else {
+            onMessage?("Plugin pages are disabled in Settings › Advanced")
+            return
+        }
         func isPlugin(_ id: SlotTabID) -> Bool { id == Self.linkPlugin || id.rawValue.hasPrefix("plugin:") }
         for edge in SlotEdge.allCases {
             guard let first = host.tabIDs(in: edge).first(where: isPlugin) else { continue }
@@ -181,18 +201,20 @@ import Slots
     }
 
     @discardableResult func registerLinkPage(_ url: URL) -> Bool {
-        guard PluginPageSource.link.accepts(url) else { return false }
-        if linkPluginURL == nil {
-            host.register(SlotTabDescriptor(id: Self.linkPlugin, title: SlotDefaults.linkPluginName) { [weak self] _ in
-                guard let self, let url = linkPluginURL else { return nil }
-                return makePluginPage(url, source: .link)
-            })
-        }
+        guard pluginStartup != .disabled, PluginPageSource.link.accepts(url) else { return false }
+        if linkPluginURL == nil { registerLinkDescriptor() }
         linkPluginURL = url
         for (_, id, live) in host.livePages where id == Self.linkPlugin {
             (live.view as? PluginPanel)?.load(url, from: .link)
         }
         return true
+    }
+
+    private func registerLinkDescriptor() {
+        host.register(SlotTabDescriptor(id: Self.linkPlugin, title: SlotDefaults.linkPluginName) { [weak self] _ in
+            guard let self, pluginStartup != .disabled, let url = linkPluginURL else { return nil }
+            return makePluginPage(url, source: .link)
+        })
     }
     @discardableResult func hideOverlays() -> Bool { host.hideOverlays() }
     func hide(page: PluginPanel) {
@@ -201,19 +223,40 @@ import Slots
     func pageChosePlay(_ page: PluginPanel) {
         if let edge = host.livePages.first(where: { $0.2.view === page })?.0 { host.choice(in: edge) }
     }
+    func hidePlaylistForCapture() {
+        if let edge = edge(showing: Self.playlist), host.isShown(edge) { host.hide(edge) }
+    }
     func playlistChosePlay() { if let edge = edge(holding: Self.playlist) { host.choice(in: edge) } }
     func escape(in view: NSView) -> Bool { host.escape(in: view) }
     func videoChanged(cause: VideoChangeCause) { host.flash(Self.playlist, cause: cause, enabled: flashEnabled) }
 
     func configChanged(_ config: Config) {
-        let oldNames = Set(plugins.map(\.name))
-        plugins = config.plugins; flashEnabled = config.slotFlash
-        let newNames = Set(plugins.map(\.name))
-        for name in oldNames.subtracting(newNames) { host.unregister(Self.id(name)) }
+        flashEnabled = config.slotFlash
         host.revealBand = CGFloat(config.slotRevealDistance)
+        let entries = config.pluginStartup == .disabled ? [] : config.plugins
+        guard plugins != entries || pluginStartup != config.pluginStartup else { return }
+        let previous = pluginStartup
+        pluginStartup = config.pluginStartup
+        let oldNames = Set(plugins.map(\.name))
+        plugins = entries
+        let newNames = Set(plugins.map(\.name))
+        // Unregister drops live pages and their actions but leaves slot tab IDs,
+        // order and persistence alone. A session link remains session-only.
+        for name in oldNames.subtracting(newNames) { host.unregister(Self.id(name)) }
+        if linkPluginURL != nil {
+            if pluginStartup == .disabled { host.unregister(Self.linkPlugin) }
+            else if previous == .disabled { registerLinkDescriptor() }
+        }
         registerPlugins()
         for (edge, id, live) in host.livePages {
             guard id != Self.linkPlugin, let page = live.view as? PluginPanel else { continue }
+            // Release background-only work immediately. A pinned slot behind Home
+            // is still configured as shown and will return with the player.
+            if previous == .background, pluginStartup == .onDemand, !page.hasBeenShown,
+               !host.configuration(edge).shown || host.activeTab(edge) != id {
+                host.invalidatePage(id, edge: edge)
+                continue
+            }
             let name = String(id.rawValue.dropFirst(7))
             guard let entry = plugins.first(where: { $0.name == name }) else { host.invalidatePage(id, edge: edge); continue }
             if entryURLs[ObjectIdentifier(page)] != entry.url {
@@ -222,6 +265,7 @@ import Slots
             }
         }
         host.refreshContents()
+        prepareBackgroundPlugins()
     }
     private func registerPlugins() {
         for entry in plugins {
@@ -236,7 +280,10 @@ import Slots
         panel.load(url, from: source)
         if source == .settings { entryURLs[ObjectIdentifier(panel)] = url }
         let page = SlotPage(view: panel, visibilityChanged: { [weak panel] shown in panel?.isShownInSlot = shown }, dropped: { [weak self, weak panel] in
-            guard let panel else { return }; self?.entryURLs[ObjectIdentifier(panel)] = nil; self?.onPageDropped?(panel)
+            guard let panel else { return }
+            panel.detach()
+            self?.entryURLs[ObjectIdentifier(panel)] = nil
+            self?.onPageDropped?(panel)
         })
         page.focus = { [weak panel] in panel?.focus() }
         page.isTyping = { [weak panel] in panel?.isTyping ?? false }

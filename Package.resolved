@@ -1,5 +1,5 @@
 {
-  "originHash" : "210536f085438dca9a9a80a3aaa3ad740ec1186d0d7b382169c8ed11496fb351",
+  "originHash" : "28fb89d6663364c9db57572ad9b801d7902a9e876cff26a68854b45659726e03",
   "pins" : [
     {
       "identity" : "everythingmac",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ampire5/HomeScreenKit.git",
       "state" : {
-        "revision" : "8c060d2e9e8067f6fdd86146e6a94014fc8c06b4",
-        "version" : "0.16.4"
+        "revision" : "4d1d242e830d3b4e36e73759291b4fa7d1965aff",
+        "version" : "0.24.0"
       }
     },
     {
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ampire5/MouseService.git",
       "state" : {
-        "revision" : "b41650dcbb5f8391aae49e9053dcdb8b7c31e125",
-        "version" : "0.5.0"
+        "revision" : "37379b490bc9292606666557e468cea913f07222",
+        "version" : "0.6.1"
       }
     },
     {
@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jpsim/Yams.git",
       "state" : {
-        "revision" : "a27b21e0c81c5bf42049b897a62aaf387e80f279",
-        "version" : "6.2.2"
+        "revision" : "ec58c1dfc0eed69642d2a68458449e72edcdcabf",
+        "version" : "6.4.1"
       }
     }
   ],

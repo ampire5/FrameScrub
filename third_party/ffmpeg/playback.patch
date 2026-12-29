@@ -1,0 +1,3108 @@
+diff --git a/libavcodec/aarch64/vc1dsp_neon.S b/libavcodec/aarch64/vc1dsp_neon.S
+index a93df5d..04de0b0 100644
+--- a/libavcodec/aarch64/vc1dsp_neon.S
++++ b/libavcodec/aarch64/vc1dsp_neon.S
+@@ -761,10 +761,10 @@ function ff_vc1_v_loop_filter4_neon, export=1
+         cmhs            v7.4h, v19.4h, v17.4h   // test a3 >= a0
+         mul             v0.4h, v5.4h, v0.h[1]   // a0 >= a3 ? 5*(a0-a3) : 0
+         orr             v5.8b, v2.8b, v7.8b     // test clip == 0 || a0 >= pq || a3 >= a0
+-        mov             w0, v5.s[1]             // move to gp reg
++        dup             v7.4h, v5.h[2]          // the third pixel pair decides for all 4
++        orr             v2.8b, v2.8b, v7.8b
+         ushr            v0.4h, v0.4h, #3        // a0 >= a3 ? (5*(a0-a3))>>3 : 0
+         cmhs            v5.4h, v0.4h, v4.4h
+-        tbnz            w0, #0, 1f              // none of the 4 pixel pairs should be updated if this one is not filtered
+         bsl             v5.8b, v4.8b, v0.8b     // FFMIN(d, clip)
+         bic             v0.8b, v5.8b, v2.8b     // set each d to zero if it should not be filtered because clip == 0 || a0 >= pq (a3 > a0 case already zeroed by saturating sub)
+         mls             v6.4h, v0.4h, v3.4h     // invert d depending on clip_sign & a0_sign, or zero it if they match, and accumulate into P4
+@@ -773,7 +773,7 @@ function ff_vc1_v_loop_filter4_neon, export=1
+         sqxtun          v1.8b, v1.8h
+         st1             {v0.s}[0], [x3], x1
+         st1             {v1.s}[0], [x3]
+-1:      ret
++        ret
+ endfunc
+ 
+ // VC-1 in-loop deblocking filter for 4 pixel pairs at boundary of horizontally-neighbouring blocks
+@@ -832,10 +832,10 @@ function ff_vc1_h_loop_filter4_neon, export=1
+         cmhs            v7.4h, v19.4h, v17.4h   // test a3 >= a0
+         mul             v0.4h, v5.4h, v0.h[1]   // a0 >= a3 ? 5*(a0-a3) : 0
+         orr             v5.8b, v3.8b, v7.8b     // test clip == 0 || a0 >= pq || a3 >= a0
+-        mov             w2, v5.s[1]             // move to gp reg
++        dup             v7.4h, v5.h[2]          // the third pixel pair decides for all 4
++        orr             v3.8b, v3.8b, v7.8b
+         ushr            v0.4h, v0.4h, #3        // a0 >= a3 ? (5*(a0-a3))>>3 : 0
+         cmhs            v5.4h, v0.4h, v6.4h
+-        tbnz            w2, #0, 1f              // none of the 4 pixel pairs should be updated if this one is not filtered
+         bsl             v5.8b, v6.8b, v0.8b     // FFMIN(d, clip)
+         bic             v0.8b, v5.8b, v3.8b     // set each d to zero if it should not be filtered because clip == 0 || a0 >= pq (a3 > a0 case already zeroed by saturating sub)
+         mla             v4.4h, v0.4h, v2.4h     // invert d depending on clip_sign & a0_sign, or zero it if they match, and accumulate into P5
+@@ -846,7 +846,7 @@ function ff_vc1_h_loop_filter4_neon, export=1
+         st2             {v2.b, v3.b}[1], [x0], x1
+         st2             {v2.b, v3.b}[2], [x0], x1
+         st2             {v2.b, v3.b}[3], [x0]
+-1:      ret
++        ret
+ endfunc
+ 
+ // VC-1 in-loop deblocking filter for 8 pixel pairs at boundary of vertically-neighbouring blocks
+@@ -908,14 +908,10 @@ function ff_vc1_v_loop_filter8_neon, export=1
+         mul             v0.8h, v6.8h, v0.h[1]   // a0 >= a3 ? 5*(a0-a3) : 0
+         orr             v5.16b, v3.16b, v16.16b // test clip == 0 || a0 >= pq || a3 >= a0
+         cmtst           v2.2d, v5.2d, v2.2d     // if 2nd of each group of is not filtered, then none of the others in the group should be either
+-        mov             w0, v5.s[1]             // move to gp reg
+         ushr            v0.8h, v0.8h, #3        // a0 >= a3 ? (5*(a0-a3))>>3 : 0
+-        mov             w2, v5.s[3]
+         orr             v2.16b, v3.16b, v2.16b
+         cmhs            v3.8h, v0.8h, v17.8h
+-        and             w0, w0, w2
+         bsl             v3.16b, v17.16b, v0.16b // FFMIN(d, clip)
+-        tbnz            w0, #0, 1f              // none of the 8 pixel pairs should be updated in this case
+         bic             v0.16b, v3.16b, v2.16b  // set each d to zero if it should not be filtered
+         mls             v7.8h, v0.8h, v4.8h     // invert d depending on clip_sign & a0_sign, or zero it if they match, and accumulate into P4
+         mla             v1.8h, v0.8h, v4.8h     // invert d depending on clip_sign & a0_sign, or zero it if they match, and accumulate into P5
+@@ -923,7 +919,7 @@ function ff_vc1_v_loop_filter8_neon, export=1
+         sqxtun          v1.8b, v1.8h
+         st1             {v0.8b}, [x3], x1
+         st1             {v1.8b}, [x3]
+-1:      ret
++        ret
+ endfunc
+ 
+ // VC-1 in-loop deblocking filter for 8 pixel pairs at boundary of horizontally-neighbouring blocks
+@@ -1009,29 +1005,26 @@ function ff_vc1_h_loop_filter8_neon, export=1
+         orr             v4.16b, v6.16b, v4.16b  // test clip == 0 || a0 >= pq
+         mul             v0.8h, v5.8h, v0.h[1]   // a0 >= a3 ? 5*(a0-a3) : 0
+         orr             v5.16b, v4.16b, v7.16b  // test clip == 0 || a0 >= pq || a3 >= a0
+-        mov             w2, v5.s[1]             // move to gp reg
++        trn2            v7.4s, v5.4s, v5.4s
++        trn1            v7.8h, v7.8h, v7.8h     // the third pixel pair of each 4 decides for all 4
++        orr             v4.16b, v4.16b, v7.16b
+         ushr            v0.8h, v0.8h, #3        // a0 >= a3 ? (5*(a0-a3))>>3 : 0
+-        mov             w3, v5.s[3]
+         cmhs            v5.8h, v0.8h, v1.8h
+-        and             w5, w2, w3
+         bsl             v5.16b, v1.16b, v0.16b  // FFMIN(d, clip)
+-        tbnz            w5, #0, 2f              // none of the 8 pixel pairs should be updated in this case
+         bic             v0.16b, v5.16b, v4.16b  // set each d to zero if it should not be filtered because clip == 0 || a0 >= pq (a3 > a0 case already zeroed by saturating sub)
+         mla             v2.8h, v0.8h, v3.8h     // invert d depending on clip_sign & a0_sign, or zero it if they match, and accumulate into P5
+         mls             v16.8h, v0.8h, v3.8h    // invert d depending on clip_sign & a0_sign, or zero it if they match, and accumulate into P4
+         sqxtun          v1.8b, v2.8h
+         sqxtun          v0.8b, v16.8h
+-        tbnz            w2, #0, 1f              // none of the first 4 pixel pairs should be updated if so
+         st2             {v0.b, v1.b}[0], [x0], x1
+         st2             {v0.b, v1.b}[1], [x0], x1
+         st2             {v0.b, v1.b}[2], [x0], x1
+         st2             {v0.b, v1.b}[3], [x0]
+-1:      tbnz            w3, #0, 2f              // none of the second 4 pixel pairs should be updated if so
+         st2             {v0.b, v1.b}[4], [x4], x1
+         st2             {v0.b, v1.b}[5], [x4], x1
+         st2             {v0.b, v1.b}[6], [x4], x1
+         st2             {v0.b, v1.b}[7], [x4]
+-2:      ret
++        ret
+ endfunc
+ 
+ // VC-1 in-loop deblocking filter for 16 pixel pairs at boundary of vertically-neighbouring blocks
+@@ -1133,36 +1126,28 @@ function ff_vc1_v_loop_filter16_neon, export=1
+         ushr            v3.8h, v3.8h, #3        // a0[0..7] >= a3[0..7] ? (5*(a0[0..7]-a3[0..7]))>>3 : 0
+         orr             v7.16b, v29.16b, v21.16b // test clip[8..15] == 0 || a0[8..15] >= pq
+         cmtst           v17.2d, v5.2d, v2.2d    // if 2nd of each group of is not filtered, then none of the others in the group should be either
+-        mov             w0, v5.s[1]             // move to gp reg
+         cmhs            v19.8h, v3.8h, v27.8h
+         ushr            v0.8h, v0.8h, #3        // a0[8..15] >= a3[8..15] ? (5*(a0[8..15]-a3[8..15]))>>3 : 0
+-        mov             w2, v5.s[3]
+         orr             v5.16b, v7.16b, v16.16b // test clip[8..15] == 0 || a0[8..15] >= pq || a3[8..15] >= a0[8..15]
+         orr             v16.16b, v20.16b, v17.16b
+         bsl             v19.16b, v27.16b, v3.16b // FFMIN(d[0..7], clip[0..7])
+         cmtst           v2.2d, v5.2d, v2.2d
+         cmhs            v3.8h, v0.8h, v23.8h
+-        mov             w4, v5.s[1]
+-        mov             w5, v5.s[3]
+-        and             w0, w0, w2
+         bic             v5.16b, v19.16b, v16.16b // set each d[0..7] to zero if it should not be filtered because clip[0..7] == 0 || a0[0..7] >= pq (a3 > a0 case already zeroed by saturating sub)
+         orr             v2.16b, v7.16b, v2.16b
+         bsl             v3.16b, v23.16b, v0.16b // FFMIN(d[8..15], clip[8..15])
+         mls             v25.8h, v5.8h, v4.8h    // invert d[0..7] depending on clip_sign[0..7] & a0_sign[0..7], or zero it if they match, and accumulate into P4[0..7]
+-        and             w2, w4, w5
+         bic             v0.16b, v3.16b, v2.16b  // set each d[8..15] to zero if it should not be filtered because clip[8..15] == 0 || a0[8..15] >= pq (a3 > a0 case already zeroed by saturating sub)
+         mla             v24.8h, v5.8h, v4.8h    // invert d[0..7] depending on clip_sign[0..7] & a0_sign[0..7], or zero it if they match, and accumulate into P5[0..7]
+-        and             w0, w0, w2
+         mls             v18.8h, v0.8h, v6.8h    // invert d[8..15] depending on clip_sign[8..15] & a0_sign[8..15], or zero it if they match, and accumulate into P4[8..15]
+         sqxtun          v2.8b, v25.8h
+-        tbnz            w0, #0, 1f              // none of the 16 pixel pairs should be updated in this case
+         mla             v1.8h, v0.8h, v6.8h     // invert d[8..15] depending on clip_sign[8..15] & a0_sign[8..15], or zero it if they match, and accumulate into P5[8..15]
+         sqxtun          v0.8b, v24.8h
+         sqxtun2         v2.16b, v18.8h
+         sqxtun2         v0.16b, v1.8h
+         st1             {v2.16b}, [x3], x1
+         st1             {v0.16b}, [x3]
+-1:      ret
++        ret
+ endfunc
+ 
+ // VC-1 in-loop deblocking filter for 16 pixel pairs at boundary of horizontally-neighbouring blocks
+@@ -1323,22 +1308,20 @@ function ff_vc1_h_loop_filter16_neon, export=1
+         orr             v2.16b, v7.16b, v2.16b  // test clip[8..15] == 0 || a0[8..15] >= pq || a3[8..15] >= a0[8..15]
+         orr             v5.16b, v19.16b, v5.16b // test clip[0..7] == 0 || a0[0..7] >= pq || a3[0..7] >= a0[0..7]
+         ushr            v3.8h, v3.8h, #3        // a0[8..15] >= a3[8..15] ? (5*(a0[8..15]-a3[8..15]))>>3 : 0
+-        mov             w7, v2.s[1]
+-        mov             w8, v2.s[3]
++        trn2            v28.4s, v2.4s, v2.4s
++        trn1            v28.8h, v28.8h, v28.8h     // the third pixel pair of each 4 decides for all 4
++        orr             v7.16b, v7.16b, v28.16b
+         ushr            v0.8h, v0.8h, #3        // a0[0..7] >= a3[0..7] ? (5*(a0[0..7]-a3[0..7]))>>3 : 0
+-        mov             w2, v5.s[1]             // move to gp reg
++        trn2            v22.4s, v5.4s, v5.4s
++        trn1            v22.8h, v22.8h, v22.8h     // the third pixel pair of each 4 decides for all 4
++        orr             v19.16b, v19.16b, v22.16b
+         cmhs            v2.8h, v3.8h, v26.8h
+-        mov             w3, v5.s[3]
+         cmhs            v5.8h, v0.8h, v23.8h
+         bsl             v2.16b, v26.16b, v3.16b // FFMIN(d[8..15], clip[8..15])
+-        and             w9, w7, w8
+         bsl             v5.16b, v23.16b, v0.16b // FFMIN(d[0..7], clip[0..7])
+-        and             w10, w2, w3
+         bic             v0.16b, v2.16b, v7.16b  // set each d[8..15] to zero if it should not be filtered because clip[8..15] == 0 || a0[8..15] >= pq (a3 > a0 case already zeroed by saturating sub)
+-        and             w9, w10, w9
+         bic             v2.16b, v5.16b, v19.16b // set each d[0..7] to zero if it should not be filtered because clip[0..7] == 0 || a0[0..7] >= pq (a3 > a0 case already zeroed by saturating sub)
+         mls             v4.8h, v0.8h, v1.8h     // invert d[8..15] depending on clip_sign[8..15] & a0_sign[8..15], or zero it if they match, and accumulate into P4
+-        tbnz            w9, #0, 4f              // none of the 16 pixel pairs should be updated in this case
+         mls             v27.8h, v2.8h, v6.8h    // invert d[0..7] depending on clip_sign[0..7] & a0_sign[0..7], or zero it if they match, and accumulate into P4
+         mla             v16.8h, v2.8h, v6.8h    // invert d[0..7] depending on clip_sign[0..7] & a0_sign[0..7], or zero it if they match, and accumulate into P5
+         sqxtun          v2.8b, v4.8h
+@@ -1346,27 +1329,23 @@ function ff_vc1_h_loop_filter16_neon, export=1
+         sqxtun          v0.8b, v27.8h
+         sqxtun          v1.8b, v16.8h
+         sqxtun          v3.8b, v18.8h
+-        tbnz            w2, #0, 1f
+         st2             {v0.b, v1.b}[0], [x0], x1
+         st2             {v0.b, v1.b}[1], [x0], x1
+         st2             {v0.b, v1.b}[2], [x0], x1
+         st2             {v0.b, v1.b}[3], [x0]
+-1:      tbnz            w3, #0, 2f
+         st2             {v0.b, v1.b}[4], [x5], x1
+         st2             {v0.b, v1.b}[5], [x5], x1
+         st2             {v0.b, v1.b}[6], [x5], x1
+         st2             {v0.b, v1.b}[7], [x5]
+-2:      tbnz            w7, #0, 3f
+         st2             {v2.b, v3.b}[0], [x4], x1
+         st2             {v2.b, v3.b}[1], [x4], x1
+         st2             {v2.b, v3.b}[2], [x4], x1
+         st2             {v2.b, v3.b}[3], [x4]
+-3:      tbnz            w8, #0, 4f
+         st2             {v2.b, v3.b}[4], [x6], x1
+         st2             {v2.b, v3.b}[5], [x6], x1
+         st2             {v2.b, v3.b}[6], [x6], x1
+         st2             {v2.b, v3.b}[7], [x6]
+-4:      ret
++        ret
+ endfunc
+ 
+ // Copy at most the specified number of bytes from source to destination buffer,
+diff --git a/libavcodec/av1_parser.c b/libavcodec/av1_parser.c
+index 68a9828..b7aa122 100644
+--- a/libavcodec/av1_parser.c
++++ b/libavcodec/av1_parser.c
+@@ -62,6 +62,7 @@ static int av1_parser_parse(AVCodecParserContext *ctx,
+     const CodedBitstreamAV1Context *av1 = s->cbc->priv_data;
+     const AV1RawSequenceHeader *seq;
+     const AV1RawColorConfig *color;
++    int seq_header_in_tu = 0, first_frame = 1, delayed_rap = 0;
+     int ret;
+ 
+     *out_data = data;
+@@ -103,6 +104,9 @@ static int av1_parser_parse(AVCodecParserContext *ctx,
+         const AV1RawOBU *obu = unit->content;
+         const AV1RawFrameHeader *frame;
+ 
++        if (unit->type == AV1_OBU_SEQUENCE_HEADER)
++            seq_header_in_tu = 1;
++
+         if (unit->type == AV1_OBU_FRAME)
+             frame = &obu->obu.frame.header;
+         else if (unit->type == AV1_OBU_FRAME_HEADER)
+@@ -113,6 +117,17 @@ static int av1_parser_parse(AVCodecParserContext *ctx,
+         if (obu->header.spatial_id > 0)
+             continue;
+ 
++        /* A hidden Key Frame opening a Temporal Unit that carries a Sequence
++         * Header is a Delayed Random Access Point. When it refreshes every
++         * reference slot, nothing decoded before it is reachable afterwards
++         * and decoding can start right there. */
++        if (first_frame) {
++            first_frame = 0;
++            delayed_rap = seq_header_in_tu && !frame->show_existing_frame &&
++                          frame->frame_type == AV1_FRAME_KEY && !frame->show_frame &&
++                          frame->refresh_frame_flags == 0xFF;
++        }
++
+         if (!frame->show_frame && !frame->show_existing_frame)
+             continue;
+ 
+@@ -134,6 +149,8 @@ static int av1_parser_parse(AVCodecParserContext *ctx,
+             break;
+         }
+         ctx->picture_structure = AV_PICTURE_STRUCTURE_FRAME;
++        if (delayed_rap)
++            ctx->key_frame = 1;
+ 
+         /* Extract SAR from render_height_minus_1 & render_width_minus_1 */
+         av_reduce(&avctx->sample_aspect_ratio.num,
+diff --git a/libavcodec/error_resilience.c b/libavcodec/error_resilience.c
+index 8cf5bc6..5625665 100644
+--- a/libavcodec/error_resilience.c
++++ b/libavcodec/error_resilience.c
+@@ -789,11 +789,11 @@ static int is_intra_more_likely(ERContext *s)
+                 if (s->avctx->codec_id == AV_CODEC_ID_H264) {
+                     // FIXME
+                 } else {
+-                    ff_thread_progress_await(s->last_pic.progress, mb_y);
++                    // the second SAD reads the row below too
++                    ff_thread_progress_await(s->last_pic.progress, mb_y + 1);
+                 }
+                 is_intra_likely += s->sad(NULL, last_mb_ptr, mb_ptr,
+                                           linesize[0], 16);
+-                // FIXME need await_progress() here
+                 is_intra_likely -= s->sad(NULL, last_mb_ptr,
+                                           last_mb_ptr + linesize[0] * 16,
+                                           linesize[0], 16);
+diff --git a/libavcodec/mlp_parser.c b/libavcodec/mlp_parser.c
+index 4f348c5..88321e3 100644
+--- a/libavcodec/mlp_parser.c
++++ b/libavcodec/mlp_parser.c
+@@ -27,6 +27,7 @@
+ #include <stdint.h>
+ 
+ #include "libavutil/internal.h"
++#include "libavutil/mathematics.h"
+ #include "get_bits.h"
+ #include "parser.h"
+ #include "mlp_parse.h"
+@@ -42,14 +43,63 @@ typedef struct MLPParseContext
+     int in_sync;
+ 
+     int num_substreams;
++
++    /* While searching for a major sync: the last known timestamps and the number
++     * of access units dropped since them. */
++    int resync;
++    int64_t skipped_offset;
++    int64_t skipped_pts, skipped_dts;
++    int64_t skipped_units;
++
++    /* The last timestamps output, and the number of access units since them. */
++    int64_t output_pts, output_dts;
++    int64_t output_units;
+ } MLPParseContext;
+ 
+ static av_cold int mlp_init(AVCodecParserContext *s)
+ {
++    MLPParseContext *mp = s->priv_data;
++
++    mp->skipped_offset = INT64_MIN;
++    mp->skipped_pts    =
++    mp->skipped_dts    =
++    mp->output_pts     =
++    mp->output_dts     = AV_NOPTS_VALUE;
++
+     ff_mlp_init_crc();
+     return 0;
+ }
+ 
++/**
++ * Account for size bytes at the current position that are dropped while
++ * searching for a major sync.
++ */
++static void mlp_skip(AVCodecParserContext *s, const uint8_t *buf, int size)
++{
++    MLPParseContext *mp = s->priv_data;
++    int idx = s->cur_frame_start_index;
++    int pos = 0, units = 0;
++
++    if (s->cur_frame_offset[idx] != mp->skipped_offset) {
++        mp->skipped_offset = s->cur_frame_offset[idx];
++        if (s->cur_frame_pts[idx] != AV_NOPTS_VALUE) {
++            mp->skipped_pts   = s->cur_frame_pts[idx];
++            mp->skipped_dts   = s->cur_frame_dts[idx];
++            mp->skipped_units = 0;
++        }
++    }
++
++    while (size - pos >= 2) {
++        int length = (AV_RB16(buf + pos) & 0xfff) * 2;
++        if (!length || length > size - pos)
++            break;
++        pos += length;
++        units++;
++    }
++    /* Not a whole number of access units: a part of a single one. */
++    mp->skipped_units += pos == size ? units : 1;
++}
++
+ static int mlp_parse(AVCodecParserContext *s,
+                      AVCodecContext *avctx,
+                      const uint8_t **poutbuf, int *poutbuf_size,
+@@ -87,11 +137,17 @@ static int mlp_parse(AVCodecParserContext *s,
+             }
+ 
+             if (!mp->in_sync) {
++                mlp_skip(s, buf, buf_size);
+                 if (ff_combine_frame(&mp->pc, END_NOT_FOUND, &buf, &buf_size) != -1)
+                     av_log(avctx, AV_LOG_WARNING, "ff_combine_frame failed\n");
+                 return buf_size;
+             }
+ 
++            /* A sync that began in the previous buffer was counted with it. */
++            if (i >= 7)
++                mlp_skip(s, buf, i - 7);
++            mp->resync = 1;
++
+             if ((ret = ff_combine_frame(&mp->pc, i - 7, &buf, &buf_size)) < 0) {
+                 av_log(avctx, AV_LOG_WARNING, "ff_combine_frame failed\n");
+                 return ret;
+@@ -193,14 +249,49 @@ static int mlp_parse(AVCodecParserContext *s,
+             avctx->bit_rate = mh.peak_bitrate;
+ 
+         mp->num_substreams = mh.num_substreams;
++
++        /* The timestamps were fetched for the first of the dropped access units. */
++        if (mp->resync && mp->skipped_pts != AV_NOPTS_VALUE &&
++            mh.group1_samplerate > 0 && avctx->pkt_timebase.num > 0 && avctx->pkt_timebase.den > 0) {
++            int64_t skipped = av_rescale_q(mp->skipped_units * mh.access_unit_size,
++                                           (AVRational){ 1, mh.group1_samplerate },
++                                           avctx->pkt_timebase);
++            s->pts = mp->skipped_pts + skipped;
++            if (mp->skipped_dts != AV_NOPTS_VALUE)
++                s->dts = mp->skipped_dts + skipped;
++        }
++        mp->resync = 0;
+     }
+ 
++    if (s->pts != AV_NOPTS_VALUE) {
++        mp->output_pts   = s->pts;
++        mp->output_dts   = s->dts;
++        mp->output_units = 0;
++    } else
++        mp->output_units++;
++
+     *poutbuf = buf;
+     *poutbuf_size = buf_size;
+ 
+     return next;
+ 
+ lost_sync:
++    if (!mp->resync) {
++        int64_t offset = s->cur_frame_offset[s->cur_frame_start_index];
++
++        /* The timestamps of the current packet belong to its first access unit.
++         * If that one is behind us already, count from the last output. */
++        mp->skipped_offset = s->next_frame_offset >= offset ? offset : INT64_MIN;
++        if (s->pts != AV_NOPTS_VALUE) {
++            mp->skipped_pts   = s->pts;
++            mp->skipped_dts   = s->dts;
++            mp->skipped_units = 0;
++        } else {
++            mp->skipped_pts   = mp->output_pts;
++            mp->skipped_dts   = mp->output_dts;
++            mp->skipped_units = mp->output_units + 1;
++        }
++    }
+     mp->in_sync = 0;
+     return 1;
+ }
+diff --git a/libavcodec/vc1.c b/libavcodec/vc1.c
+index 6806608..b085e7d 100644
+--- a/libavcodec/vc1.c
++++ b/libavcodec/vc1.c
+@@ -889,6 +889,8 @@ int ff_vc1_parse_frame_header_adv(VC1Context *v, GetBitContext* gb)
+     int pqindex, lowquant;
+     int status;
+     int field_mode, fcm;
++    enum AVPictureType pict_type;
++    const int saved_fptype = v->fptype;
+ 
+     v->numref          = 0;
+     v->p_frame_skipped = 0;
+@@ -904,6 +906,7 @@ int ff_vc1_parse_frame_header_adv(VC1Context *v, GetBitContext* gb)
+             goto parse_common_info;
+     }
+ 
++    pict_type  = v->s.pict_type;
+     field_mode = 0;
+     if (v->interlace) {
+         fcm = decode012(gb);
+@@ -949,6 +952,21 @@ int ff_vc1_parse_frame_header_adv(VC1Context *v, GetBitContext* gb)
+             break;
+         }
+     }
++    /* A slice can repeat the picture header, and a copy that turns a B
++     * picture into a reference picture or back is damaged. Rejecting it here
++     * keeps the picture's type, and keeps a B picture from changing the
++     * intensity compensation tables later pictures take over. FPTYPE also
++     * sets the second field's type, so it goes back as well. */
++    if (v->pic_header_flag &&
++        (pict_type == AV_PICTURE_TYPE_B || pict_type == AV_PICTURE_TYPE_BI) !=
++        (v->s.pict_type == AV_PICTURE_TYPE_B || v->s.pict_type == AV_PICTURE_TYPE_BI)) {
++        if (v->second_field)
++            v->bi_type = pict_type == AV_PICTURE_TYPE_BI;
++        v->s.pict_type     = v->bi_type ? AV_PICTURE_TYPE_B : pict_type;
++        v->p_frame_skipped = 0;
++        v->fptype          = saved_fptype;
++        return AVERROR_INVALIDDATA;
++    }
+     if (v->tfcntrflag)
+         skip_bits(gb, 8);
+     if (v->broadcast) {
+diff --git a/libavcodec/vc1.h b/libavcodec/vc1.h
+index 3d55130..77eebc5 100644
+--- a/libavcodec/vc1.h
++++ b/libavcodec/vc1.h
+@@ -27,6 +27,7 @@
+ #include "get_bits.h"
+ #include "h264chroma.h"
+ #include "mpegvideo.h"
++#include "threadprogress.h"
+ #include "intrax8.h"
+ #include "vc1_common.h"
+ #include "vc1dsp.h"
+@@ -353,10 +354,20 @@ typedef struct VC1Context{
+     uint8_t *blk_mv_type_base, *blk_mv_type;    ///< 0: frame MV, 1: field MV (interlaced frame)
+     uint8_t *mv_f_base, *mv_f[2];               ///< 0: MV obtained from same field, 1: opposite field
+     uint8_t *mv_f_next_base, *mv_f_next[2];
++    size_t mv_f_size;       ///< bytes in each of mv_f_base and mv_f_next_base
++    /**
++     * Field flags of reference field pictures. Each one writes mv_f[0] into a
++     * buffer of its own, which B field pictures then read as mv_f_next[0],
++     * so a later frame thread can read it while it is still being written.
++     */
++    struct AVRefStructPool *mv_f_pool;
++    uint8_t *mv_f_next_ref;     ///< RefStruct reference: the buffer mv_f_next[0] points into, if any
++    int progress_row;           ///< last row reported to other frame threads, -1 if none
+     int field_mode;         ///< 1 for interlaced field pictures
+     int fptype;
+     int second_field;
+     int refdist;            ///< distance of the current picture from reference
++    int refdist_next;       ///< refdist after the picture header, which the next frame thread takes
+     int numref;             ///< number of past field pictures used as reference
+                             // 0 corresponds to 1 and 1 corresponds to 2 references
+     int reffield;           ///< if numref = 0 (1 reference) then reffield decides which
+@@ -458,4 +469,64 @@ void ff_vc1_mc_4mv_chroma4(VC1Context *v, int dir, int dir2, int avg);
+ 
+ void ff_vc1_interp_mc(VC1Context *v);
+ 
++/**
++ * Frame threading. A reference picture reports its progress in macroblock
++ * rows of the frame (16 luma lines); a picture that reads it waits for the
++ * rows it is about to touch. A field picture reports while it decodes its
++ * second field, when the rows of both fields are there.
++ */
++
++/**
++ * Rows behind the row being decoded that a picture still changes: its pixels
++ * are put one row behind, once the overlap filter has run, and the loop
++ * filter runs behind that. In a field picture these are field rows.
++ */
++#define VC1_PROGRESS_LAG 3
++
++/** Report the rows the macroblock row just decoded has made final. */
++static av_always_inline void ff_vc1_report_row(VC1Context *v)
++{
++    const MpegEncContext *s = &v->s;
++
++    int row;
++
++    /* Error concealment rewrites the picture at its end. After an error, the
++     * rest of the picture is only reported then, as in the H.263 decoder;
++     * the rows reported before it are kept out of the concealment. */
++    if (!s->cur_pic.reference || s->er.error_occurred ||
++        s->mb_y < VC1_PROGRESS_LAG ||
++        !(s->avctx->active_thread_type & FF_THREAD_FRAME))
++        return;
++    if (!v->field_mode) {
++        row = s->mb_y - VC1_PROGRESS_LAG;
++        /* Concealment also fills in a missing slice, so nothing below one is
++         * reported before the picture ends. */
++        if (row != v->progress_row + 1)
++            return;
++    } else if (v->second_field) { // field row y covers frame rows 2y and 2y + 1
++        row = 2 * (s->mb_y - VC1_PROGRESS_LAG) + 1;
++    } else
++        return;
++    v->progress_row = row;
++    ff_thread_progress_report(&s->cur_pic.ptr->progress, row);
++}
++
++/**
++ * Wait until a reference picture is final down to a line.
++ * @param last_line lowest luma line about to be read, as the current picture
++ *                  addresses it (a field line in a field picture)
++ */
++static av_always_inline void ff_vc1_await_ref(const VC1Context *v,
++                                              const MPVWorkPicture *ref,
++                                              int last_line)
++{
++    if (ref->ptr == v->s.cur_pic.ptr) // second field reading the first one
++        return;
++    if (v->field_mode)
++        last_line = 2 * last_line + 1;
++    /* A block above the picture reads its first line through edge emulation;
++     * row -1 is the initial progress and would not wait at all. */
++    ff_thread_progress_await(&ref->ptr->progress, FFMAX(last_line, 0) >> 4);
++}
++
+ #endif /* AVCODEC_VC1_H */
+diff --git a/libavcodec/vc1_block.c b/libavcodec/vc1_block.c
+index 9984ba1..7d63134 100644
+--- a/libavcodec/vc1_block.c
++++ b/libavcodec/vc1_block.c
+@@ -2499,6 +2499,24 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+     return 0;
+ }
+ 
++/**
++ * Mark the slice as damaged up to the current macroblock. Concealment only
++ * writes into damaged macroblocks, so the rows already reported to other
++ * frame threads are marked as decoded. The damage then starts a slice of its
++ * own, which keeps the backward marking of errors out of those rows.
++ */
++static void vc1_er_add_error(VC1Context *v, int start_mb_y)
++{
++    MpegEncContext *const s = &v->s;
++    const int keep = v->progress_row + 1;
++
++    if (!v->field_mode && v->progress_row >= 0 && keep > start_mb_y) {
++        ff_er_add_slice(&s->er, 0, start_mb_y, s->mb_width - 1, keep - 1, ER_MB_END);
++        start_mb_y = keep;
++    }
++    ff_er_add_slice(&s->er, 0, start_mb_y, s->mb_x, s->mb_y, ER_MB_ERROR);
++}
++
+ /** Decode blocks of I-frame
+  */
+ static void vc1_decode_i_blocks(VC1Context *v)
+@@ -2594,7 +2612,7 @@ static void vc1_decode_i_blocks(VC1Context *v)
+                 ff_vc1_i_loop_filter(v);
+ 
+             if (get_bits_left(&v->gb) < 0) {
+-                ff_er_add_slice(&s->er, 0, 0, s->mb_x, s->mb_y, ER_MB_ERROR);
++                vc1_er_add_error(v, 0);
+                 av_log(s->avctx, AV_LOG_ERROR, "Bits overconsumption: %i > %i\n",
+                        get_bits_count(&v->gb), v->gb.size_in_bits);
+                 return;
+@@ -2607,6 +2625,7 @@ static void vc1_decode_i_blocks(VC1Context *v)
+         }
+ 
+         s->first_slice_line = 0;
++        ff_vc1_report_row(v);
+     }
+ 
+     /* This is intentionally mb_height and not end_mb_y - unlike in advanced
+@@ -2681,7 +2700,7 @@ static int vc1_decode_i_blocks_adv(VC1Context *v)
+             if (v->fieldtx_is_raw)
+                 v->fieldtx_plane[mb_pos] = get_bits1(gb);
+             if (get_bits_left(gb) <= 1) {
+-                ff_er_add_slice(&s->er, 0, s->start_mb_y, s->mb_x, s->mb_y, ER_MB_ERROR);
++                vc1_er_add_error(v, s->start_mb_y);
+                 return 0;
+             }
+ 
+@@ -2729,7 +2748,7 @@ static int vc1_decode_i_blocks_adv(VC1Context *v)
+ 
+             if (get_bits_left(gb) < 0) {
+                 // TODO: may need modification to handle slice coding
+-                ff_er_add_slice(&s->er, 0, s->start_mb_y, s->mb_x, s->mb_y, ER_MB_ERROR);
++                vc1_er_add_error(v, s->start_mb_y);
+                 av_log(s->avctx, AV_LOG_ERROR, "Bits overconsumption: %i > %i\n",
+                        get_bits_count(gb), gb->size_in_bits);
+                 return 0;
+@@ -2740,6 +2759,7 @@ static int vc1_decode_i_blocks_adv(VC1Context *v)
+             inc_blk_idx(v->cur_blk_idx);
+         }
+         s->first_slice_line = 0;
++        ff_vc1_report_row(v);
+     }
+ 
+     ff_er_add_slice(&s->er, 0, s->start_mb_y << v->field_mode, s->mb_width - 1,
+@@ -2789,7 +2809,7 @@ static void vc1_decode_p_blocks(VC1Context *v)
+ 
+             if (v->fcm == ILACE_FIELD || (v->fcm == PROGRESSIVE && v->mv_type_is_raw) || v->skip_is_raw)
+                 if (get_bits_left(&v->gb) < 1) {
+-                    ff_er_add_slice(&s->er, 0, s->start_mb_y, s->mb_x, s->mb_y, ER_MB_ERROR);
++                    vc1_er_add_error(v, s->start_mb_y);
+                     return;
+                 }
+ 
+@@ -2808,7 +2828,7 @@ static void vc1_decode_p_blocks(VC1Context *v)
+             }
+             if (ret < 0 || get_bits_left(&v->gb) < 0 || get_bits_count(&v->gb) < 0) {
+                 // TODO: may need modification to handle slice coding
+-                ff_er_add_slice(&s->er, 0, s->start_mb_y, s->mb_x, s->mb_y, ER_MB_ERROR);
++                vc1_er_add_error(v, s->start_mb_y);
+                 av_log(s->avctx, AV_LOG_ERROR, "Error or Bits overconsumption: %i > %i at %ix%i\n",
+                        get_bits_count(&v->gb), v->gb.size_in_bits, s->mb_x, s->mb_y);
+                 return;
+@@ -2831,6 +2851,7 @@ static void vc1_decode_p_blocks(VC1Context *v)
+                 v->luma_mv - s->mb_stride,
+                 sizeof(v->luma_mv_base[0]) * 2 * s->mb_stride);
+         s->first_slice_line = 0;
++        ff_vc1_report_row(v);
+     }
+     ff_er_add_slice(&s->er, 0, s->start_mb_y << v->field_mode, s->mb_width - 1,
+                     (s->end_mb_y << v->field_mode) - 1, ER_MB_END);
+@@ -2869,6 +2890,11 @@ static void vc1_decode_b_blocks(VC1Context *v)
+     for (s->mb_y = s->start_mb_y; s->mb_y < s->end_mb_y; s->mb_y++) {
+         s->mb_x = 0;
+         init_block_index(v);
++        /* Direct mode reads the co-located motion vectors of the next picture,
++         * and in a field picture its field flags: field direct mode needs the
++         * next picture to be a field picture, so it wrote mv_f_next. */
++        if (s->next_pic.ptr)
++            ff_vc1_await_ref(v, &s->next_pic, s->mb_y * 16 + 15);
+         for (; s->mb_x < s->mb_width; s->mb_x++) {
+             update_block_index(s);
+ 
+@@ -2927,10 +2953,12 @@ static void vc1_decode_skip_blocks(VC1Context *v)
+         s->mb_x = 0;
+         init_block_index(v);
+         update_block_index(s);
++        ff_vc1_await_ref(v, &s->last_pic, s->mb_y * 16 + 15);
+         memcpy(s->dest[0], s->last_pic.data[0] + s->mb_y * 16 * s->linesize,   s->linesize   * 16);
+         memcpy(s->dest[1], s->last_pic.data[1] + s->mb_y *  8 * s->uvlinesize, s->uvlinesize *  8);
+         memcpy(s->dest[2], s->last_pic.data[2] + s->mb_y *  8 * s->uvlinesize, s->uvlinesize *  8);
+         s->first_slice_line = 0;
++        ff_vc1_report_row(v);
+     }
+ }
+ 
+diff --git a/libavcodec/vc1_mc.c b/libavcodec/vc1_mc.c
+index db19d95..dda25c0 100644
+--- a/libavcodec/vc1_mc.c
++++ b/libavcodec/vc1_mc.c
+@@ -178,6 +178,7 @@ void ff_vc1_mc_1mv(VC1Context *v, int dir)
+     int v_edge_pos = s->v_edge_pos >> v->field_mode;
+     int i;
+     const uint8_t (*luty)[256], (*lutuv)[256];
++    const MPVWorkPicture *ref;
+     int use_ic;
+     int interlace;
+     int linesize, uvlinesize;
+@@ -219,6 +220,7 @@ void ff_vc1_mc_1mv(VC1Context *v, int dir)
+     }
+     if (!dir) {
+         if (v->field_mode && (v->cur_field_type != v->ref_field_type[dir]) && v->second_field) {
++            ref  = &s->cur_pic;
+             srcY = s->cur_pic.data[0];
+             srcU = s->cur_pic.data[1];
+             srcV = s->cur_pic.data[2];
+@@ -227,6 +229,7 @@ void ff_vc1_mc_1mv(VC1Context *v, int dir)
+             use_ic = *v->curr_use_ic;
+             interlace = 1;
+         } else {
++            ref  = &s->last_pic;
+             srcY = s->last_pic.data[0];
+             srcU = s->last_pic.data[1];
+             srcV = s->last_pic.data[2];
+@@ -236,6 +239,7 @@ void ff_vc1_mc_1mv(VC1Context *v, int dir)
+             interlace = v->last_interlaced;
+         }
+     } else {
++        ref  = &s->next_pic;
+         srcY = s->next_pic.data[0];
+         srcU = s->next_pic.data[1];
+         srcV = s->next_pic.data[2];
+@@ -272,6 +276,9 @@ void ff_vc1_mc_1mv(VC1Context *v, int dir)
+         }
+     }
+ 
++    /* the 16 luma lines plus filter taps, the 8 chroma lines plus one */
++    ff_vc1_await_ref(v, ref, FFMAX(src_y + 20, 2 * uvsrc_y + 22));
++
+     srcY += src_y   * s->linesize   + src_x;
+     srcU += uvsrc_y * s->uvlinesize + uvsrc_x;
+     srcV += uvsrc_y * s->uvlinesize + uvsrc_x;
+@@ -458,6 +465,7 @@ void ff_vc1_mc_4mv_luma(VC1Context *v, int n, int dir, int avg)
+     int fieldmv = (v->fcm == ILACE_FRAME) ? v->blk_mv_type[s->block_index[n]] : 0;
+     int v_edge_pos = s->v_edge_pos >> v->field_mode;
+     const uint8_t (*luty)[256];
++    const MPVWorkPicture *ref;
+     int use_ic;
+     int interlace;
+     int linesize;
+@@ -474,17 +482,20 @@ void ff_vc1_mc_4mv_luma(VC1Context *v, int n, int dir, int avg)
+ 
+     if (!dir) {
+         if (v->field_mode && (v->cur_field_type != v->ref_field_type[dir]) && v->second_field) {
++            ref  = &s->cur_pic;
+             srcY = s->cur_pic.data[0];
+             luty = v->curr_luty;
+             use_ic = *v->curr_use_ic;
+             interlace = 1;
+         } else {
++            ref  = &s->last_pic;
+             srcY = s->last_pic.data[0];
+             luty = v->last_luty;
+             use_ic = v->last_use_ic;
+             interlace = v->last_interlaced;
+         }
+     } else {
++        ref  = &s->next_pic;
+         srcY = s->next_pic.data[0];
+         luty = v->next_luty;
+         use_ic = v->next_use_ic;
+@@ -553,6 +564,9 @@ void ff_vc1_mc_4mv_luma(VC1Context *v, int n, int dir, int avg)
+             src_y = av_clip(src_y, -18, s->avctx->coded_height + 1);
+     }
+ 
++    /* 8 lines plus filter taps, every other line for a field MV */
++    ff_vc1_await_ref(v, ref, src_y + (13 << fieldmv) + 2);
++
+     srcY += src_y * s->linesize + src_x;
+     if (v->field_mode && v->ref_field_type[dir])
+         srcY += linesize;
+@@ -641,6 +655,7 @@ void ff_vc1_mc_4mv_chroma(VC1Context *v, int dir)
+     int chroma_ref_type;
+     int v_edge_pos = s->v_edge_pos >> v->field_mode;
+     const uint8_t (*lutuv)[256];
++    const MPVWorkPicture *ref;
+     int use_ic;
+     int interlace;
+     int uvlinesize;
+@@ -698,12 +713,14 @@ void ff_vc1_mc_4mv_chroma(VC1Context *v, int dir)
+ 
+     if (!dir) {
+         if (v->field_mode && (v->cur_field_type != chroma_ref_type) && v->second_field) {
++            ref  = &s->cur_pic;
+             srcU = s->cur_pic.data[1];
+             srcV = s->cur_pic.data[2];
+             lutuv = v->curr_lutuv;
+             use_ic = *v->curr_use_ic;
+             interlace = 1;
+         } else {
++            ref  = &s->last_pic;
+             srcU = s->last_pic.data[1];
+             srcV = s->last_pic.data[2];
+             lutuv = v->last_lutuv;
+@@ -711,6 +728,7 @@ void ff_vc1_mc_4mv_chroma(VC1Context *v, int dir)
+             interlace = v->last_interlaced;
+         }
+     } else {
++        ref  = &s->next_pic;
+         srcU = s->next_pic.data[1];
+         srcV = s->next_pic.data[2];
+         lutuv = v->next_lutuv;
+@@ -723,6 +741,8 @@ void ff_vc1_mc_4mv_chroma(VC1Context *v, int dir)
+         return;
+     }
+ 
++    ff_vc1_await_ref(v, ref, 2 * uvsrc_y + 22);
++
+     srcU += uvsrc_y * s->uvlinesize + uvsrc_x;
+     srcV += uvsrc_y * s->uvlinesize + uvsrc_x;
+ 
+@@ -852,6 +872,7 @@ void ff_vc1_mc_4mv_chroma4(VC1Context *v, int dir, int dir2, int avg)
+     int interlace;
+     int uvlinesize;
+     const uint8_t (*lutuv)[256];
++    const MPVWorkPicture *ref;
+ 
+     if (CONFIG_GRAY && s->avctx->flags & AV_CODEC_FLAG_GRAY)
+         return;
+@@ -880,12 +901,14 @@ void ff_vc1_mc_4mv_chroma4(VC1Context *v, int dir, int dir2, int avg)
+         else
+             uvsrc_y = av_clip(uvsrc_y, -8, s->avctx->coded_height >> 1);
+         if (i < 2 ? dir : dir2) {
++            ref = &s->next_pic;
+             srcU = s->next_pic.data[1];
+             srcV = s->next_pic.data[2];
+             lutuv  = v->next_lutuv;
+             use_ic = v->next_use_ic;
+             interlace = v->next_interlaced;
+         } else {
++            ref = &s->last_pic;
+             srcU = s->last_pic.data[1];
+             srcV = s->last_pic.data[2];
+             lutuv  = v->last_lutuv;
+@@ -894,6 +917,8 @@ void ff_vc1_mc_4mv_chroma4(VC1Context *v, int dir, int dir2, int avg)
+         }
+         if (!srcU)
+             return;
++        /* 4 chroma lines plus one, every other line for a field MV */
++        ff_vc1_await_ref(v, ref, 2 * uvsrc_y + (12 << fieldmv) + 2);
+         srcU += uvsrc_y * s->uvlinesize + uvsrc_x;
+         srcV += uvsrc_y * s->uvlinesize + uvsrc_x;
+         uvmx_field[i] = (uvmx_field[i] & 3) << 1;
+@@ -1056,6 +1081,8 @@ void ff_vc1_interp_mc(VC1Context *v)
+         }
+     }
+ 
++    ff_vc1_await_ref(v, &s->next_pic, FFMAX(src_y + 20, 2 * uvsrc_y + 22));
++
+     srcY += src_y   * s->linesize   + src_x;
+     srcU += uvsrc_y * s->uvlinesize + uvsrc_x;
+     srcV += uvsrc_y * s->uvlinesize + uvsrc_x;
+diff --git a/libavcodec/vc1dec.c b/libavcodec/vc1dec.c
+index e12172e..ec8a98e 100644
+--- a/libavcodec/vc1dec.c
++++ b/libavcodec/vc1dec.c
+@@ -42,6 +42,7 @@
+ #include "msmpeg4_vc1_data.h"
+ #include "profiles.h"
+ #include "simple_idct.h"
++#include "thread.h"
+ #include "vc1.h"
+ #include "vc1data.h"
+ #include "vc1_vlc_data.h"
+@@ -49,6 +50,8 @@
+ #include "libavutil/avassert.h"
+ #include "libavutil/imgutils.h"
+ #include "libavutil/mem.h"
++#include "libavutil/pixdesc.h"
++#include "libavutil/refstruct.h"
+ #include "libavutil/thread.h"
+ 
+ 
+@@ -406,16 +409,22 @@ static av_cold int vc1_decode_init_alloc_tables(VC1Context *v)
+     if (!v->blk_mv_type_base)
+         return AVERROR(ENOMEM);
+     v->blk_mv_type      = v->blk_mv_type_base + s->b8_stride + 1;
+-    v->mv_f_base        = av_mallocz(2 * (s->b8_stride * (mb_height * 2 + 1) + s->mb_stride * (mb_height + 1) * 2));
++    v->mv_f_size        = 2 * (s->b8_stride * (mb_height * 2 + 1) + s->mb_stride * (mb_height + 1) * 2);
++    v->mv_f_base        = av_mallocz(v->mv_f_size);
+     if (!v->mv_f_base)
+         return AVERROR(ENOMEM);
+     v->mv_f[0]          = v->mv_f_base + s->b8_stride + 1;
+     v->mv_f[1]          = v->mv_f[0] + (s->b8_stride * (mb_height * 2 + 1) + s->mb_stride * (mb_height + 1) * 2);
+-    v->mv_f_next_base   = av_mallocz(2 * (s->b8_stride * (mb_height * 2 + 1) + s->mb_stride * (mb_height + 1) * 2));
++    v->mv_f_next_base   = av_mallocz(v->mv_f_size);
+     if (!v->mv_f_next_base)
+         return AVERROR(ENOMEM);
+     v->mv_f_next[0]     = v->mv_f_next_base + s->b8_stride + 1;
+     v->mv_f_next[1]     = v->mv_f_next[0] + (s->b8_stride * (mb_height * 2 + 1) + s->mb_stride * (mb_height + 1) * 2);
++    /* the same layout as the first half of mv_f_base */
++    v->mv_f_pool        = av_refstruct_pool_alloc(v->mv_f_size / 2 + s->b8_stride + 1,
++                                                  AV_REFSTRUCT_POOL_FLAG_ZERO_EVERY_TIME);
++    if (!v->mv_f_pool)
++        return AVERROR(ENOMEM);
+ 
+     if (s->avctx->codec_id == AV_CODEC_ID_WMV3IMAGE || s->avctx->codec_id == AV_CODEC_ID_VC1IMAGE) {
+         for (i = 0; i < 4; i++)
+@@ -451,7 +460,11 @@ static enum AVPixelFormat vc1_get_format(AVCodecContext *avctx)
+ 
+ static void vc1_decode_reset(AVCodecContext *avctx);
+ 
+-av_cold int ff_vc1_decode_init(AVCodecContext *avctx)
++/**
++ * @param negotiate_format 0 keeps avctx->pix_fmt: a frame thread copy takes
++ *                         it from the thread before it
++ */
++static av_cold int vc1_init_context(AVCodecContext *avctx, int negotiate_format)
+ {
+     VC1Context *const v = avctx->priv_data;
+     MpegEncContext *const s = &v->s;
+@@ -465,7 +478,8 @@ av_cold int ff_vc1_decode_init(AVCodecContext *avctx)
+     if (ret < 0)
+         return ret;
+ 
+-    avctx->pix_fmt = vc1_get_format(avctx);
++    if (negotiate_format)
++        avctx->pix_fmt = vc1_get_format(avctx);
+ 
+     ret = ff_mpv_common_init(s);
+     if (ret < 0)
+@@ -479,6 +493,11 @@ av_cold int ff_vc1_decode_init(AVCodecContext *avctx)
+     return 0;
+ }
+ 
++av_cold int ff_vc1_decode_init(AVCodecContext *avctx)
++{
++    return vc1_init_context(avctx, 1);
++}
++
+ av_cold void ff_vc1_init_transposed_scantables(VC1Context *v)
+ {
+     int i;
+@@ -597,6 +616,7 @@ av_cold void ff_vc1_init_common(VC1Context *v)
+     /* defaults */
+     v->pq      = -1;
+     v->mvrange = 0; /* 7.1.1.18, p80 */
++    v->progress_row = -1; // MSS2 decodes blocks without vc1_decode_frame()
+ 
+     s->avctx->chroma_sample_location = AVCHROMA_LOC_LEFT;
+     s->out_format      = FMT_H263;
+@@ -734,7 +754,12 @@ static av_cold int vc1_decode_init(AVCodecContext *avctx)
+             return AVERROR_PATCHWELCOME;
+         }
+     }
+-    return 0;
++
++    /* The picture pool is shared by all frame threads and is only handed to
++     * a thread copy while the codec opens, so create it here rather than
++     * with the rest of the context on the first picture. It comes last, as
++     * nothing frees it when the open fails. */
++    return ff_mpv_decode_init(s, avctx);
+ }
+ 
+ static av_cold void vc1_decode_reset(AVCodecContext *avctx)
+@@ -758,6 +783,8 @@ static av_cold void vc1_decode_reset(AVCodecContext *avctx)
+     av_freep(&v->blk_mv_type_base);
+     av_freep(&v->mv_f_base);
+     av_freep(&v->mv_f_next_base);
++    av_refstruct_unref(&v->mv_f_next_ref);
++    av_refstruct_pool_uninit(&v->mv_f_pool);
+     av_freep(&v->block);
+     av_freep(&v->cbp_base);
+     av_freep(&v->ttblk_base);
+@@ -775,6 +802,114 @@ av_cold int ff_vc1_decode_end(AVCodecContext *avctx)
+     return ff_mpv_decode_close(avctx);
+ }
+ 
++#if HAVE_THREADS
++static int vc1_update_thread_context(AVCodecContext *dst,
++                                     const AVCodecContext *src)
++{
++    VC1Context *const v              = dst->priv_data;
++    const VC1Context *const v1       = src->priv_data;
++    MpegEncContext *const s          = &v->s;
++    const MpegEncContext *const s1   = &v1->s;
++    int ret;
++
++    if (dst == src)
++        return 0;
++
++    /* Only state the source no longer changes is read here: the source may
++     * still be decoding (see ff_thread_finish_setup() in vc1_decode_frame()).
++     * After setup, a B picture's second field and slice headers, its blocks
++     * and the doubled field linesize keep changing its context, and so do the
++     * blocks of a frame or interlaced frame reference picture, and the field
++     * and slice headers of any picture decoded by a hwaccel. */
++
++    /* sequence header and entry point */
++    memcpy(&v->res_sprite, &v1->res_sprite,
++           (const char *)&v1->finterpflag + sizeof(v1->finterpflag) -
++           (const char *)&v1->res_sprite);
++    v->zz_8x4                = v1->zz_8x4;
++    v->zz_4x8                = v1->zz_4x8;
++    v->hrd_num_leaky_buckets = v1->hrd_num_leaky_buckets;
++    v->resync_marker         = v1->resync_marker;
++    v->broken_link           = v1->broken_link;
++    v->closed_entry          = v1->closed_entry;
++    v->range_mapy_flag       = v1->range_mapy_flag;
++    v->range_mapuv_flag      = v1->range_mapuv_flag;
++    v->range_mapy            = v1->range_mapy;
++    v->range_mapuv           = v1->range_mapuv;
++
++    /* the source dropped its context, with its reference pictures */
++    if (!s1->context_initialized) {
++        if (s->context_initialized)
++            vc1_decode_reset(dst);
++        return 0;
++    }
++
++    if (s->context_initialized &&
++        (s->width != s1->width || s->height != s1->height ||
++         s->chroma_x_shift != s1->chroma_x_shift ||
++         s->chroma_y_shift != s1->chroma_y_shift))
++        vc1_decode_reset(dst);
++    if (!s->context_initialized) {
++        ret = vc1_init_context(dst, 0);
++        if (ret < 0)
++            return ret;
++    }
++    s->h_edge_pos      = s1->h_edge_pos;
++    s->v_edge_pos      = s1->v_edge_pos;
++    s->low_delay       = s1->low_delay;
++    s->workaround_bugs = s1->workaround_bugs;
++
++    ff_mpv_replace_picture(&s->last_pic, &s1->last_pic);
++    ff_mpv_replace_picture(&s->next_pic, &s1->next_pic);
++
++    /* ff_mpv_frame_start() rejects a picture whose stride differs from the
++     * one before, and motion compensation addresses the references with the
++     * current stride. The source's own may still be doubled for a field. */
++    if (s->next_pic.ptr || s->last_pic.ptr) {
++        const AVFrame *ref = (s->next_pic.ptr ? s->next_pic.ptr : s->last_pic.ptr)->f;
++        s->linesize   = ref->linesize[0];
++        s->uvlinesize = ref->linesize[1];
++    }
++
++    /* carried from picture to picture */
++    if (v1->profile < PROFILE_ADVANCED) // Advanced codes it in every header
++        v->rnd = v1->rnd;
++    /* A B field picture reads its anchor's. Taken from after the picture
++     * header, as a slice header can write it again. */
++    v->refdist      = v1->refdist_next;
++    v->refdist_next = v1->refdist_next;
++
++    /* A hwaccel does not read these, and its pictures finish setup before
++     * their second field header changes them. The source clears a hwaccel
++     * that is not thread safe when it finishes, which can be while this
++     * runs, so the pixel format is checked instead. */
++    if (!(av_pix_fmt_desc_get(dst->pix_fmt)->flags & AV_PIX_FMT_FLAG_HWACCEL)) {
++        v->last_use_ic = v1->last_use_ic;
++        v->next_use_ic = v1->next_use_ic;
++        v->aux_use_ic  = v1->aux_use_ic;
++        memcpy(v->last_luty,  v1->last_luty,  sizeof(v->last_luty));
++        memcpy(v->last_lutuv, v1->last_lutuv, sizeof(v->last_lutuv));
++        memcpy(v->aux_luty,   v1->aux_luty,   sizeof(v->aux_luty));
++        memcpy(v->aux_lutuv,  v1->aux_lutuv,  sizeof(v->aux_lutuv));
++        memcpy(v->next_luty,  v1->next_luty,  sizeof(v->next_luty));
++        memcpy(v->next_lutuv, v1->next_lutuv, sizeof(v->next_lutuv));
++        v->curr_use_ic = !v1->curr_use_ic ? NULL :
++                         v1->curr_use_ic == &v1->aux_use_ic ? &v->aux_use_ic : &v->next_use_ic;
++        v->curr_luty   = !v1->curr_luty ? NULL :
++                         v1->curr_luty == v1->aux_luty ? v->aux_luty : v->next_luty;
++        v->curr_lutuv  = !v1->curr_lutuv ? NULL :
++                         v1->curr_lutuv == v1->aux_lutuv ? v->aux_lutuv : v->next_lutuv;
++    }
++
++    /* field flags of the last reference field picture (B field direct mode) */
++    av_refstruct_replace(&v->mv_f_next_ref, v1->mv_f_next_ref);
++    v->mv_f_next[0] = (v->mv_f_next_ref ? v->mv_f_next_ref : v->mv_f_next_base) +
++                      s->b8_stride + 1;
++
++    return 0;
++}
++#endif
++
+ /** Decode a VC1/WMV3 frame
+  * @todo TODO: Handle VC-1 IDUs (Transport level?)
+  */
+@@ -796,6 +931,8 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+         int raw_size;
+     } *slices = NULL, *tmp;
+     unsigned slices_allocated = 0;
++    int setup_finished = 0, frame_started = 0;
++    uint8_t *mv_f = NULL;
+ 
+     v->second_field = 0;
+ 
+@@ -809,6 +946,8 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+     if (buf_size == 0) {
+         /* special case for last picture */
+         if (s->low_delay == 0 && s->next_pic.ptr) {
++            /* another frame thread may still be finishing it, see below */
++            ff_thread_progress_await(&s->next_pic.ptr->progress, INT_MAX);
+             if ((ret = av_frame_ref(pict, s->next_pic.ptr->f)) < 0)
+                 return ret;
+             ff_mpv_unref_picture(&s->next_pic);
+@@ -1008,6 +1147,7 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+         }
+     }
+     v->first_pic_header_flag = 0;
++    v->refdist_next = v->refdist;
+ 
+     if (avctx->debug & FF_DEBUG_PICT_INFO)
+         av_log(v->s.avctx, AV_LOG_DEBUG, "pict_type: %c\n", av_get_picture_type_char(s->pict_type));
+@@ -1046,10 +1186,26 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+         goto err;
+     }
+ 
++    /* A reference field picture writes its field flags into a buffer of its
++     * own, which B field pictures read as mv_f_next until the next one; any
++     * other picture writes them into scratch space. A BI picture is a B
++     * picture by now. The buffer is taken first, so that running out of
++     * memory leaves the reference pictures and their flags as they were. */
++    if (v->field_mode && s->pict_type != AV_PICTURE_TYPE_B && !avctx->hwaccel) {
++        mv_f = av_refstruct_pool_get(v->mv_f_pool);
++        if (!mv_f) {
++            ret = AVERROR(ENOMEM);
++            goto err;
++        }
++    }
++
++    frame_started = 1;
+     if ((ret = ff_mpv_frame_start(s, avctx)) < 0) {
++        av_refstruct_unref(&mv_f);
+         goto err;
+     }
+ 
++    v->progress_row = -1;
+     v->s.cur_pic.ptr->field_picture = v->field_mode;
+     v->s.cur_pic.ptr->f->flags |= AV_FRAME_FLAG_INTERLACED * (v->fcm != PROGRESSIVE);
+     v->s.cur_pic.ptr->f->flags |= AV_FRAME_FLAG_TOP_FIELD_FIRST * !!v->tff;
+@@ -1067,6 +1223,33 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+         s->cur_pic.ptr->f->repeat_pict = v->rptfrm * 2;
+     }
+ 
++    if (mv_f) {
++        av_refstruct_unref(&v->mv_f_next_ref);
++        v->mv_f_next_ref = mv_f;
++        v->mv_f[0]       = mv_f + s->b8_stride + 1;
++        v->mv_f_next[0]  = v->mv_f[0];
++    } else {
++        v->mv_f[0] = v->mv_f_base + s->b8_stride + 1;
++    }
++
++    /* Let the next frame thread start once everything it reads is final.
++     * A B picture changes nothing a later picture reads, as the parser
++     * rejects a slice header that repeats it as a reference picture.
++     * A frame or interlaced frame reference picture without slices has
++     * nothing left to change either: later pictures wait for its rows as
++     * they need them.
++     * A reference field picture finishes setup once its second field header
++     * is parsed, which can change the intensity compensation tables. With
++     * slices, the frame thread code does it when the decode has returned,
++     * since a slice may repeat the picture header.
++     * A hwaccel must not be called before setup has finished, so its pictures
++     * all finish here; it does not use the intensity compensation tables. */
++    if (avctx->hwaccel || s->pict_type == AV_PICTURE_TYPE_B ||
++        (!v->field_mode && !n_slices)) {
++        ff_thread_finish_setup(avctx);
++        setup_finished = 1;
++    }
++
+     if (avctx->hwaccel) {
+         const FFHWAccel *hwaccel = ffhwaccel(avctx->hwaccel);
+         s->mb_y = 0;
+@@ -1258,6 +1441,10 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+                             goto err;
+                         continue;
+                     }
++                    if (!setup_finished && n_slices == 1) {
++                        ff_thread_finish_setup(avctx);
++                        setup_finished = 1;
++                    }
+                 } else if (get_bits1(&v->gb)) {
+                     v->pic_header_flag = 1;
+                     if ((header_ret = ff_vc1_parse_frame_header_adv(v, &v->gb)) < 0) {
+@@ -1303,10 +1490,8 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+             s->cur_pic.linesize[2] >>= 1;
+             s->linesize                      >>= 1;
+             s->uvlinesize                    >>= 1;
+-            if (v->s.pict_type != AV_PICTURE_TYPE_BI && v->s.pict_type != AV_PICTURE_TYPE_B) {
+-                FFSWAP(uint8_t *, v->mv_f_next[0], v->mv_f[0]);
++            if (v->s.pict_type != AV_PICTURE_TYPE_BI && v->s.pict_type != AV_PICTURE_TYPE_B)
+                 FFSWAP(uint8_t *, v->mv_f_next[1], v->mv_f[1]);
+-            }
+         }
+         ff_dlog(s->avctx, "Consumed %i/%i bits\n",
+                 get_bits_count(&v->gb), v->gb.size_in_bits);
+@@ -1349,6 +1534,12 @@ image:
+             ff_print_debug_info(s, s->cur_pic.ptr, pict);
+             *got_frame = 1;
+         } else if (s->last_pic.ptr) {
++            /* This picture may not have needed all of the last one, which
++             * another frame thread can still be finishing: concealment sets
++             * its decode_error_flags at the end, and the debug export reads
++             * all of its tables. Its own output comes before this one, so
++             * waiting for it here costs nothing. */
++            ff_thread_progress_await(&s->last_pic.ptr->progress, INT_MAX);
+             if ((ret = av_frame_ref(pict, s->last_pic.ptr->f)) < 0)
+                 goto err;
+             ff_print_debug_info(s, s->last_pic.ptr, pict);
+@@ -1359,6 +1550,11 @@ image:
+ end:
+     ret = buf_size;
+ err:
++    /* A reference picture that fails after it started, in ff_mpv_frame_start()
++     * or later, is never finished by ff_mpv_frame_end(), so a frame thread
++     * waiting for its rows would wait forever. Let it read what is there. */
++    if (ret < 0 && frame_started && s->cur_pic.ptr && s->cur_pic.reference)
++        ff_thread_progress_report(&s->cur_pic.ptr->progress, INT_MAX);
+     av_free(buf2);
+     for (i = 0; i < n_slices; i++)
+         av_free(slices[i].buf);
+@@ -1376,8 +1572,10 @@ const FFCodec ff_vc1_decoder = {
+     .init           = vc1_decode_init,
+     .close          = ff_vc1_decode_end,
+     FF_CODEC_DECODE_CB(vc1_decode_frame),
++    UPDATE_THREAD_CONTEXT(vc1_update_thread_context),
+     .flush          = ff_mpeg_flush,
+-    .p.capabilities = AV_CODEC_CAP_DR1 | AV_CODEC_CAP_DELAY,
++    .p.capabilities = AV_CODEC_CAP_DR1 | AV_CODEC_CAP_DELAY |
++                      AV_CODEC_CAP_FRAME_THREADS,
+     .hw_configs     = (const AVCodecHWConfigInternal *const []) {
+ #if CONFIG_VC1_DXVA2_HWACCEL
+                         HWACCEL_DXVA2(vc1),
+@@ -1418,8 +1616,10 @@ const FFCodec ff_wmv3_decoder = {
+     .init           = vc1_decode_init,
+     .close          = ff_vc1_decode_end,
+     FF_CODEC_DECODE_CB(vc1_decode_frame),
++    UPDATE_THREAD_CONTEXT(vc1_update_thread_context),
+     .flush          = ff_mpeg_flush,
+-    .p.capabilities = AV_CODEC_CAP_DR1 | AV_CODEC_CAP_DELAY,
++    .p.capabilities = AV_CODEC_CAP_DR1 | AV_CODEC_CAP_DELAY |
++                      AV_CODEC_CAP_FRAME_THREADS,
+     .hw_configs     = (const AVCodecHWConfigInternal *const []) {
+ #if CONFIG_WMV3_DXVA2_HWACCEL
+                         HWACCEL_DXVA2(wmv3),
+diff --git a/libavformat/av1.c b/libavformat/av1.c
+index 1a8a0a2..b019116 100644
+--- a/libavformat/av1.c
++++ b/libavformat/av1.c
+@@ -204,8 +204,27 @@ static int parse_color_config(AV1SequenceParameters *seq_params, GetBitContext *
+     return 0;
+ }
+ 
+-static int parse_sequence_header(AV1SequenceParameters *seq_params, const uint8_t *buf, int size)
++/* Sequence Header fields uncompressed_header() depends on up to
++ * refresh_frame_flags. */
++typedef struct AV1FrameHeaderContext {
++    int reduced_still_picture_header;
++    int equal_picture_interval;
++    int decoder_model_info_present_flag;
++    int buffer_removal_time_length;
++    int operating_points_cnt;
++    int operating_point_idc[AV1_MAX_OPERATING_POINTS];
++    int decoder_model_present_for_this_op[AV1_MAX_OPERATING_POINTS];
++    int frame_id_length;
++    int seq_force_screen_content_tools;
++    int seq_force_integer_mv;
++    int order_hint_bits;
++} AV1FrameHeaderContext;
++
++static int parse_sequence_header(AV1SequenceParameters *seq_params,
++                                 AV1FrameHeaderContext *fh,
++                                 const uint8_t *buf, int size)
+ {
++    AV1FrameHeaderContext dummy;
+     GetBitContext gb;
+     int reduced_still_picture_header;
+     int frame_width_bits_minus_1, frame_height_bits_minus_1;
+@@ -219,12 +238,18 @@ static int parse_sequence_header(AV1SequenceParameters *seq_params, const uint8_
+     if (ret < 0)
+         return ret;
+ 
++    if (!fh)
++        fh = &dummy;
+     memset(seq_params, 0, sizeof(*seq_params));
++    memset(fh, 0, sizeof(*fh));
++    fh->seq_force_screen_content_tools = 2; // SELECT_SCREEN_CONTENT_TOOLS
++    fh->seq_force_integer_mv           = 2; // SELECT_INTEGER_MV
+ 
+     seq_params->profile = get_bits(&gb, 3);
+ 
+     skip_bits1(&gb); // still_picture
+     reduced_still_picture_header = get_bits1(&gb);
++    fh->reduced_still_picture_header = reduced_still_picture_header;
+ 
+     if (reduced_still_picture_header) {
+         seq_params->level = get_bits(&gb, 5);
+@@ -237,26 +262,29 @@ static int parse_sequence_header(AV1SequenceParameters *seq_params, const uint8_
+             skip_bits_long(&gb, 32); // num_units_in_display_tick
+             skip_bits_long(&gb, 32); // time_scale
+ 
+-            if (get_bits1(&gb)) // equal_picture_interval
++            fh->equal_picture_interval = get_bits1(&gb);
++            if (fh->equal_picture_interval)
+                 uvlc(&gb); // num_ticks_per_picture_minus_1
+ 
+             decoder_model_info_present_flag = get_bits1(&gb);
+             if (decoder_model_info_present_flag) {
+                 buffer_delay_length_minus_1 = get_bits(&gb, 5);
+                 skip_bits_long(&gb, 32); // num_units_in_decoding_tick
+-                skip_bits(&gb, 10); // buffer_removal_time_length_minus_1 (5)
+-                                    // frame_presentation_time_length_minus_1 (5)
++                fh->buffer_removal_time_length = get_bits(&gb, 5) + 1;
++                skip_bits(&gb, 5); // frame_presentation_time_length_minus_1
+             }
+         } else
+             decoder_model_info_present_flag = 0;
++        fh->decoder_model_info_present_flag = decoder_model_info_present_flag;
+ 
+         initial_display_delay_present_flag = get_bits1(&gb);
+ 
+         operating_points_cnt_minus_1 = get_bits(&gb, 5);
++        fh->operating_points_cnt = operating_points_cnt_minus_1 + 1;
+         for (int i = 0; i <= operating_points_cnt_minus_1; i++) {
+             int seq_level_idx, seq_tier;
+ 
+-            skip_bits(&gb, 12); // operating_point_idc
++            fh->operating_point_idc[i] = get_bits(&gb, 12);
+             seq_level_idx = get_bits(&gb, 5);
+ 
+             if (seq_level_idx > 7)
+@@ -265,7 +293,8 @@ static int parse_sequence_header(AV1SequenceParameters *seq_params, const uint8_
+                 seq_tier = 0;
+ 
+             if (decoder_model_info_present_flag) {
+-                if (get_bits1(&gb)) { // decoder_model_present_for_this_op
++                fh->decoder_model_present_for_this_op[i] = get_bits1(&gb);
++                if (fh->decoder_model_present_for_this_op[i]) {
+                     skip_bits_long(&gb, buffer_delay_length_minus_1 + 1); // decoder_buffer_delay
+                     skip_bits_long(&gb, buffer_delay_length_minus_1 + 1); // encoder_buffer_delay
+                     skip_bits1(&gb); // low_delay_mode_flag
+@@ -291,8 +320,11 @@ static int parse_sequence_header(AV1SequenceParameters *seq_params, const uint8_
+     skip_bits(&gb, frame_height_bits_minus_1 + 1); // max_frame_height_minus_1
+ 
+     if (!reduced_still_picture_header) {
+-        if (get_bits1(&gb)) // frame_id_numbers_present_flag
+-            skip_bits(&gb, 7); // delta_frame_id_length_minus_2 (4), additional_frame_id_length_minus_1 (3)
++        if (get_bits1(&gb)) { // frame_id_numbers_present_flag
++            int delta_frame_id_length_minus_2 = get_bits(&gb, 4);
++            fh->frame_id_length = delta_frame_id_length_minus_2 + 2 +
++                                  get_bits(&gb, 3) + 1; // additional_frame_id_length_minus_1
++        }
+     }
+ 
+     skip_bits(&gb, 3); // use_128x128_superblock (1), enable_filter_intra (1), enable_intra_edge_filter (1)
+@@ -312,13 +344,14 @@ static int parse_sequence_header(AV1SequenceParameters *seq_params, const uint8_
+         else
+             seq_force_screen_content_tools = get_bits1(&gb);
+ 
++        fh->seq_force_screen_content_tools = seq_force_screen_content_tools;
+         if (seq_force_screen_content_tools) {
+             if (!get_bits1(&gb)) // seq_choose_integer_mv
+-                skip_bits1(&gb); // seq_force_integer_mv
++                fh->seq_force_integer_mv = get_bits1(&gb);
+         }
+ 
+         if (enable_order_hint)
+-            skip_bits(&gb, 3); // order_hint_bits_minus_1
++            fh->order_hint_bits = get_bits(&gb, 3) + 1;
+     }
+ 
+     skip_bits(&gb, 3); // enable_superres (1), enable_cdef (1), enable_restoration (1)
+@@ -385,7 +418,7 @@ int ff_av1_parse_seq_header(AV1SequenceParameters *seq, const uint8_t *buf, int
+             if (!obu_size)
+                 return AVERROR_INVALIDDATA;
+ 
+-            return parse_sequence_header(seq, buf + start_pos, obu_size);
++            return parse_sequence_header(seq, NULL, buf + start_pos, obu_size);
+         default:
+             break;
+         }
+@@ -396,6 +429,86 @@ int ff_av1_parse_seq_header(AV1SequenceParameters *seq, const uint8_t *buf, int
+     return is_av1c ? 0 : AVERROR_INVALIDDATA;
+ }
+ 
++/* Whether the first frame of a Temporal Unit is a Key Frame that refreshes
++ * every reference slot. Reads uncompressed_header() up to refresh_frame_flags. */
++static int is_full_key_frame(const AV1FrameHeaderContext *fh, const uint8_t *buf,
++                             int size, int temporal_id, int spatial_id)
++{
++    GetBitContext gb;
++    int frame_type, show_frame, allow_screen_content_tools;
++
++    if (fh->reduced_still_picture_header)
++        return 1;
++
++    if (init_get_bits8(&gb, buf, size) < 0)
++        return 0;
++
++    if (get_bits1(&gb)) // show_existing_frame
++        return 0;
++    frame_type = get_bits(&gb, 2);
++    if (frame_type != AV1_FRAME_KEY)
++        return 0;
++    show_frame = get_bits1(&gb);
++    if (show_frame) // refresh_frame_flags is allFrames
++        return 1;
++
++    skip_bits(&gb, 3); // showable_frame, error_resilient_mode, disable_cdf_update
++    if (fh->seq_force_screen_content_tools == 2)
++        allow_screen_content_tools = get_bits1(&gb);
++    else
++        allow_screen_content_tools = fh->seq_force_screen_content_tools;
++    if (allow_screen_content_tools && fh->seq_force_integer_mv == 2)
++        skip_bits1(&gb); // force_integer_mv
++    skip_bits_long(&gb, fh->frame_id_length); // current_frame_id
++    skip_bits1(&gb); // frame_size_override_flag
++    skip_bits(&gb, fh->order_hint_bits); // order_hint
++    if (fh->decoder_model_info_present_flag && get_bits1(&gb)) { // buffer_removal_time_present_flag
++        for (int i = 0; i < fh->operating_points_cnt; i++) {
++            int idc = fh->operating_point_idc[i];
++            if (!fh->decoder_model_present_for_this_op[i])
++                continue;
++            if (!idc || (((idc >> temporal_id) & 1) && ((idc >> (spatial_id + 8)) & 1)))
++                skip_bits_long(&gb, fh->buffer_removal_time_length);
++        }
++    }
++
++    return get_bits_left(&gb) >= 8 && get_bits(&gb, 8) == 0xFF; // refresh_frame_flags
++}
++
++int ff_av1_is_random_access_point(const uint8_t *buf, int size)
++{
++    AV1SequenceParameters seq;
++    AV1FrameHeaderContext fh;
++    int seq_header = 0;
++
++    while (size > 0) {
++        int64_t obu_size;
++        int start_pos, type, temporal_id, spatial_id;
++        int len = parse_obu_header(buf, size, &obu_size, &start_pos,
++                                   &type, &temporal_id, &spatial_id);
++        if (len < 0)
++            return 0;
++
++        switch (type) {
++        case AV1_OBU_SEQUENCE_HEADER:
++            if (!obu_size || parse_sequence_header(&seq, &fh, buf + start_pos, obu_size) < 0)
++                return 0;
++            seq_header = 1;
++            break;
++        case AV1_OBU_FRAME_HEADER:
++        case AV1_OBU_FRAME:
++            return seq_header && obu_size &&
++                   is_full_key_frame(&fh, buf + start_pos, obu_size, temporal_id, spatial_id);
++        default:
++            break;
++        }
++        size -= len;
++        buf  += len;
++    }
++
++    return 0;
++}
++
+ int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
+                        int write_seq_header)
+ {
+@@ -444,7 +557,7 @@ int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
+                 ret = AVERROR_INVALIDDATA;
+                 goto fail;
+             }
+-            ret = parse_sequence_header(&seq_params, buf + start_pos, obu_size);
++            ret = parse_sequence_header(&seq_params, NULL, buf + start_pos, obu_size);
+             if (ret < 0)
+                 goto fail;
+ 
+diff --git a/libavformat/av1.h b/libavformat/av1.h
+index c67a485..9e0e334 100644
+--- a/libavformat/av1.h
++++ b/libavformat/av1.h
+@@ -89,6 +89,20 @@ int ff_av1_filter_obus_buf(const uint8_t *in, uint8_t **out,
+  */
+ int ff_av1_parse_seq_header(AV1SequenceParameters *seq, const uint8_t *buf, int size);
+ 
++/**
++ * Check whether a Temporal Unit is a random access point: it carries a
++ * Sequence Header OBU and its first frame is a Key Frame that refreshes every
++ * reference slot. That includes a hidden Key Frame (show_frame equal to 0),
++ * the Delayed Random Access Point forward key frame encodes are built on,
++ * as long as nothing decoded before it can be referenced after it.
++ *
++ * @param buf Temporal Unit in low overhead bitstream format
++ * @param size size in bytes of the input data buffer
++ *
++ * @return 1 if it is a random access point, 0 otherwise
++ */
++int ff_av1_is_random_access_point(const uint8_t *buf, int size);
++
+ /**
+  * Writes AV1 extradata (Sequence Header and Metadata OBUs) to the provided
+  * AVIOContext.
+diff --git a/libavformat/isom.h b/libavformat/isom.h
+index 02cebcb..b330355 100644
+--- a/libavformat/isom.h
++++ b/libavformat/isom.h
+@@ -226,6 +226,7 @@ typedef struct MOVFragmentStreamInfo {
+ } MOVFragmentStreamInfo;
+ 
+ typedef struct MOVFragmentIndexItem {
++    int64_t lazy_next; ///< root atom following a loaded fragment
+     int64_t moof_offset;
+     int64_t moof_end;
+     int headers_read;
+@@ -242,6 +243,21 @@ typedef struct MOVFragmentIndex {
+     MOVFragmentIndexItem * item;
+ } MOVFragmentIndex;
+ 
++/* lazy_frag_index: a fragment found by resynchronising or by following the box chain */
++typedef struct MOVLazyFrag {
++    int64_t offset;         ///< of the moof
++    int64_t end;            ///< of the mdat behind it
++    int64_t next;           ///< offset of the next fragment; 0 not looked up, negative: none
++    int64_t time;           ///< reference track: tfdt
++    int64_t time_end;       ///< reference track: tfdt plus the sample durations
++    int has_ref;            ///< the fragment has samples of the reference track
++} MOVLazyFrag;
++
++typedef struct MOVLazyHint {
++    int64_t time;           ///< tfra time of the reference track
++    int64_t offset;         ///< tfra moof offset
++} MOVLazyHint;
++
+ typedef struct MOVIndexRange {
+     int64_t start;
+     int64_t end;
+@@ -510,6 +526,26 @@ typedef struct MOVContext {
+     int have_read_mfra_size;
+     uint32_t mfra_size;
+     uint32_t max_stts_delta;
++    int lazy_frag_index;        ///< option: index fragments as seeks need them
++    int lazy_state;             ///< 0 undecided, 1 in use, -1 not usable for this file
++    int lazy_ref_stream;        ///< stream whose tfdt orders the fragments
++    int lazy_seek_phase;        ///< 1 while seeking the streams that follow the seeked one, 2 while redoing the seeked one
++    int64_t lazy_size;          ///< file size
++    int64_t lazy_media_end;     ///< where the fragments end: the mfra, else the file size
++    int64_t lazy_first;         ///< offset of the first fragment of the reference track
++    int64_t lazy_floor;         ///< offset of the earliest fragment the last seek read
++    int64_t lazy_seek_frag;     ///< offset of the fragment the last seek resolved to
++    int64_t lazy_dur_sum;       ///< reference track duration of the known fragments
++    int lazy_dur_count;
++    MOVLazyFrag *lazy_frags;    ///< known fragments, by offset
++    int nb_lazy_frags;
++    unsigned lazy_frags_allocated;
++    MOVLazyHint *lazy_hints;    ///< fragment positions from the mfra, by offset
++    int nb_lazy_hints;
++    int64_t *lazy_track_end;    ///< per stream: latest end of a known fragment, track time scale
++    int64_t *lazy_sidx_end;     ///< per stream: latest end a sidx between fragments gave
++    int64_t *lazy_chain_end;    ///< per stream: track ends of the moof mov_lazy_chain() parses
++    int64_t *lazy_scan_end;     ///< per stream: track ends of a resynchronised candidate
+     int primary_item_id;
+     int cur_item_id;
+     HEIFItem **heif_item;
+diff --git a/libavformat/matroskadec.c b/libavformat/matroskadec.c
+index 14d611d..e8cf07e 100644
+--- a/libavformat/matroskadec.c
++++ b/libavformat/matroskadec.c
+@@ -60,6 +60,7 @@
+ #include "libavcodec/opus/parse.h"
+ #include "packet_internal.h"
+ 
++#include "av1.h"
+ #include "avformat.h"
+ #include "avio_internal.h"
+ #include "demux.h"
+@@ -494,6 +495,9 @@ typedef struct MatroskaDemuxContext {
+ 
+     /* Bandwidth value for WebM DASH Manifest */
+     int bandwidth;
++
++    /* Skip the Attachments element instead of reading it */
++    int skip_attachments;
+ } MatroskaDemuxContext;
+ 
+ #define CHILD_OF(parent) { .def = { .n = parent } }
+@@ -1536,6 +1540,9 @@ static int ebml_parse(MatroskaDemuxContext *matroska,
+ 
+         if (!data && length != EBML_UNKNOWN_LENGTH)
+             goto skip;
++        if (id == MATROSKA_ID_ATTACHMENTS && matroska->skip_attachments &&
++            length != EBML_UNKNOWN_LENGTH)
++            goto skip;
+     }
+ 
+     switch (syntax->type) {
+@@ -1943,7 +1950,7 @@ static void matroska_convert_tags(AVFormatContext *s)
+                     found = 1;
+                 }
+             }
+-            if (!found) {
++            if (!found && !matroska->skip_attachments) {
+                 av_log(s, AV_LOG_WARNING,
+                        "The tags at index %d refer to a "
+                        "non-existent attachment %"PRId64".\n",
+@@ -2059,6 +2066,9 @@ static void matroska_execute_seekhead(MatroskaDemuxContext *matroska)
+         if (id == MATROSKA_ID_CUES)
+             continue;
+ 
++        if (id == MATROSKA_ID_ATTACHMENTS && matroska->skip_attachments)
++            continue;
++
+         if (matroska_parse_seekhead_entry(matroska, pos) < 0) {
+             // mark index as broken
+             matroska->cues_parsing_deferred = -1;
+@@ -4599,8 +4609,20 @@ static int matroska_parse_block(MatroskaDemuxContext *matroska, AVBufferRef *buf
+     data      += 2;
+     flags      = *data++;
+     size      -= 3;
+-    if (is_keyframe == -1)
++    if (is_keyframe == -1) {
+         is_keyframe = flags & 0x80 ? AV_PKT_FLAG_KEY : 0;
++        /* The AV1 mapping lets a SimpleBlock be a keyframe when it carries a
++         * Sequence Header and its first frame is a Key Frame, and does not
++         * ask for that frame to be shown. Muxers leave the flag off for a
++         * hidden one (a Delayed Random Access Point), so an encode built on
++         * forward key frames has no keyframe, no Cues and nothing to seek
++         * with. Only one that refreshes every reference slot is taken, as
++         * decoding from it is correct right away. */
++        if (!is_keyframe && st->codecpar->codec_id == AV_CODEC_ID_AV1 &&
++            !(flags & 0x06) && !track->encodings.nb_elem &&
++            ff_av1_is_random_access_point(data, size))
++            is_keyframe = AV_PKT_FLAG_KEY;
++    }
+     if (is_discardable == -1)
+         is_discardable = flags & 0x01 ? AV_PKT_FLAG_DISPOSABLE : 0;
+ 
+@@ -6371,6 +6393,7 @@ const FFInputFormat ff_webm_dash_manifest_demuxer = {
+ #endif
+ 
+ static const AVOption matroska_options[] = {
++    { "skip_attachments", "skip attached files when opening", OFFSET(skip_attachments), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, AV_OPT_FLAG_DECODING_PARAM },
+     { "best_fit_ts", "fit timestamps to the units of each stream where the clock of the file is coarser", OFFSET(best_fit_ts), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, AV_OPT_FLAG_DECODING_PARAM },
+     { NULL },
+ };
+diff --git a/libavformat/mov.c b/libavformat/mov.c
+index 846968e..5aad98c 100644
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -2127,6 +2127,7 @@ static int update_frag_index(MOVContext *c, int64_t offset)
+ 
+     item = &c->frag_index.item[index];
+     item->headers_read = 0;
++    item->lazy_next = 0;
+     item->current = 0;
+     item->nb_stream_info = c->fc->nb_streams;
+     item->moof_offset = offset;
+@@ -7376,7 +7377,9 @@ static int mov_read_sidx(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+         pts += duration;
+     }
+ 
+-    st->duration = sc->track_end = av_rescale_q(pts, timescale, st->time_base);
++    sc->track_end = av_rescale_q(pts, timescale, st->time_base);
++    if (c->lazy_state <= 0 || st->duration < sc->track_end)
++        st->duration = sc->track_end;
+     sc->sidx_end = FFMAX(sc->sidx_end, st->duration);
+ 
+     sc->has_sidx = 1;
+@@ -7422,7 +7425,10 @@ static int mov_read_sidx(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+             }
+         }
+ 
+-        if (offadd == 0)
++        /* A sidx in front of the last fragment reaches the end of the file like
++         * one that describes the whole file does. Read on its own, behind a lazy
++         * index, it says nothing about the fragments before it. */
++        if (offadd == 0 && c->lazy_state <= 0)
+             c->frag_index.complete = 1;
+     }
+ 
+@@ -11253,6 +11259,949 @@ static int mov_read_cmpd(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+     return 0;
+ }
+ 
++/*
++ * Lazy fragment index (option lazy_frag_index).
++ *
++ * A fragmented file without a complete sidx is normally indexed by reading every
++ * top-level moof before the header returns, one seek per fragment. With the option,
++ * the header stops after the first moof and a seek finds its fragment on demand:
++ * it estimates a byte offset, resynchronises on the next moof, checks that it really
++ * is one, reads its tfdt and bisects on that. Only fragments reached that way, or by
++ * walking the box chain from one, are ever used, so the estimate decides how many
++ * reads a seek takes and never where it lands.
++ */
++#define MOV_LAZY_PROBE     8192
++#define MOV_LAZY_CHUNK     65536
++#define MOV_LAZY_MAX_MOOF  (32 << 20)
++#define MOV_LAZY_MAX_TRAFS 64
++#define MOV_LAZY_END       (-1)
++#define MOV_LAZY_INVALID   (-2)
++
++/* Index of the first known fragment at or after offset. */
++static int mov_lazy_find(const MOVContext *c, int64_t offset)
++{
++    int a = 0, b = c->nb_lazy_frags;
++
++    while (a < b) {
++        int m = (a + b) >> 1;
++        if (c->lazy_frags[m].offset < offset)
++            a = m + 1;
++        else
++            b = m;
++    }
++    return a;
++}
++
++static int mov_lazy_add(MOVContext *c, const MOVLazyFrag *frag)
++{
++    int index = mov_lazy_find(c, frag->offset);
++    MOVLazyFrag *tab;
++
++    if (index < c->nb_lazy_frags && c->lazy_frags[index].offset == frag->offset)
++        return index;
++    tab = av_fast_realloc(c->lazy_frags, &c->lazy_frags_allocated,
++                          (c->nb_lazy_frags + 1) * sizeof(*tab));
++    if (!tab)
++        return AVERROR(ENOMEM);
++    c->lazy_frags = tab;
++    memmove(tab + index + 1, tab + index, (c->nb_lazy_frags - index) * sizeof(*tab));
++    tab[index] = *frag;
++    c->nb_lazy_frags++;
++    if (frag->has_ref) {
++        c->lazy_dur_sum += frag->time_end - frag->time;
++        c->lazy_dur_count++;
++    }
++    return index;
++}
++
++static void mov_lazy_remove(MOVContext *c, int64_t offset)
++{
++    int index = mov_lazy_find(c, offset);
++
++    if (index >= c->nb_lazy_frags || c->lazy_frags[index].offset != offset)
++        return;
++    if (c->lazy_frags[index].has_ref) {
++        c->lazy_dur_sum -= c->lazy_frags[index].time_end - c->lazy_frags[index].time;
++        c->lazy_dur_count--;
++    }
++    memmove(c->lazy_frags + index, c->lazy_frags + index + 1,
++            (c->nb_lazy_frags - index - 1) * sizeof(*c->lazy_frags));
++    c->nb_lazy_frags--;
++}
++
++static int mov_lazy_read(AVIOContext *pb, int64_t pos, uint8_t *buf, int size)
++{
++    int ret;
++
++    if (avio_seek(pb, pos, SEEK_SET) < 0)
++        return 0;
++    ret = avio_read(pb, buf, size);
++    return FFMAX(ret, 0);
++}
++
++/**
++ * Check that buf holds a moof at file position offset, followed by its mdat, and
++ * describe it. Everything a false "moof" in sample data would have to get right:
++ * box sizes that add up exactly, mfhd first, track ids the moov declares, a tfdt
++ * for every track with samples, and sample data that lies inside the mdat.
++ *
++ * @return 0, AVERROR(EAGAIN) when len is short of FFMIN(size + 16, bytes left in
++ *         the file), AVERROR_INVALIDDATA when this is not a usable moof
++ */
++static int mov_lazy_parse_moof(MOVContext *c, const uint8_t *buf, int64_t len,
++                               int64_t offset, MOVLazyFrag *frag, int64_t *ends)
++{
++    int64_t file_size = c->lazy_size, left = file_size - offset;
++    int64_t size, p, mdat_size, mdat_hdr = 8, implicit = offset;
++    int64_t data_lo = INT64_MAX, data_hi = 0;
++    int     traf_stream[MOV_LAZY_MAX_TRAFS];
++    int64_t traf_end[MOV_LAZY_MAX_TRAFS];
++    int nb_trafs = 0, first = 1;
++
++    if (len < 8 || left < 8)
++        return AVERROR_INVALIDDATA;
++    size = AV_RB32(buf);
++    if (AV_RL32(buf + 4) != MKTAG('m','o','o','f') ||
++        size < 8 + 16 + 8 + 16 || size > MOV_LAZY_MAX_MOOF || size + 8 > left)
++        return AVERROR_INVALIDDATA;
++    if (len < FFMIN(size + 16, left))
++        return AVERROR(EAGAIN);
++
++    memset(frag, 0, sizeof(*frag));
++    frag->offset = offset;
++
++    for (p = 8; p < size;) {
++        int64_t cs;
++        uint32_t ct;
++
++        if (size - p < 8)
++            return AVERROR_INVALIDDATA;
++        cs = AV_RB32(buf + p);
++        ct = AV_RL32(buf + p + 4);
++        if (cs < 8 || cs > size - p)
++            return AVERROR_INVALIDDATA;
++        if (first) {
++            if (ct != MKTAG('m','f','h','d') || cs != 16)
++                return AVERROR_INVALIDDATA;
++            first = 0;
++        } else if (ct == MKTAG('t','r','a','f')) {
++            const uint8_t *t = buf + p;
++            int64_t q, base = -1, cur = -1, tfdt = AV_NOPTS_VALUE, dur_sum = 0;
++            int64_t samples = 0;
++            unsigned def_dur = 0, def_size = 0;
++            int stream = -1, tfhd = 0;
++
++            for (q = 8; q < cs;) {
++                const uint8_t *b = t + q;
++                int64_t bs;
++                uint32_t bt;
++
++                if (cs - q < 8)
++                    return AVERROR_INVALIDDATA;
++                bs = AV_RB32(b);
++                bt = AV_RL32(b + 4);
++                if (bs < 8 || bs > cs - q)
++                    return AVERROR_INVALIDDATA;
++                if (!tfhd && bt != MKTAG('t','f','h','d'))
++                    return AVERROR_INVALIDDATA;
++                if (bt == MKTAG('t','f','h','d')) {
++                    int64_t r = 16;
++                    unsigned flags, id;
++                    const MOVTrackExt *trex = NULL;
++
++                    if (tfhd || bs < 16)
++                        return AVERROR_INVALIDDATA;
++                    tfhd  = 1;
++                    flags = AV_RB24(b + 9);
++                    id    = AV_RB32(b + 12);
++                    for (int i = 0; i < c->trex_count; i++)
++                        if (c->trex_data[i].track_id == id)
++                            trex = &c->trex_data[i];
++                    for (int i = 0; i < c->fc->nb_streams; i++)
++                        if (((MOVStreamContext *)c->fc->streams[i]->priv_data)->id == id)
++                            stream = i;
++                    if (!trex || stream < 0)
++                        return AVERROR_INVALIDDATA;
++                    def_dur  = trex->duration;
++                    def_size = trex->size;
++                    if (flags & MOV_TFHD_BASE_DATA_OFFSET) {
++                        if (bs < r + 8)
++                            return AVERROR_INVALIDDATA;
++                        base = AV_RB64(b + r);
++                        r += 8;
++                    } else if (flags & MOV_TFHD_DEFAULT_BASE_IS_MOOF) {
++                        base = offset;
++                    } else {
++                        base = implicit;
++                    }
++                    if (flags & MOV_TFHD_STSD_ID)
++                        r += 4;
++                    if (flags & MOV_TFHD_DEFAULT_DURATION) {
++                        if (bs < r + 4)
++                            return AVERROR_INVALIDDATA;
++                        def_dur = AV_RB32(b + r);
++                        r += 4;
++                    }
++                    if (flags & MOV_TFHD_DEFAULT_SIZE) {
++                        if (bs < r + 4)
++                            return AVERROR_INVALIDDATA;
++                        def_size = AV_RB32(b + r);
++                        r += 4;
++                    }
++                    if (flags & MOV_TFHD_DEFAULT_FLAGS)
++                        r += 4;
++                    if (bs < r || base < 0)
++                        return AVERROR_INVALIDDATA;
++                    cur = base;
++                } else if (bt == MKTAG('t','f','d','t')) {
++                    if (bs < 16 || (b[8] && bs < 20))
++                        return AVERROR_INVALIDDATA;
++                    tfdt = b[8] ? AV_RB64(b + 12) : AV_RB32(b + 12);
++                    if (tfdt < 0)
++                        return AVERROR_INVALIDDATA;
++                } else if (bt == MKTAG('t','r','u','n')) {
++                    int64_t r = 16, n, es, bytes = 0, dur = 0;
++                    unsigned flags;
++
++                    if (bs < 16)
++                        return AVERROR_INVALIDDATA;
++                    flags = AV_RB24(b + 9);
++                    n     = AV_RB32(b + 12);
++                    if (flags & MOV_TRUN_DATA_OFFSET) {
++                        if (bs < r + 4)
++                            return AVERROR_INVALIDDATA;
++                        cur = base + (int32_t)AV_RB32(b + r);
++                        r += 4;
++                    }
++                    if (flags & MOV_TRUN_FIRST_SAMPLE_FLAGS)
++                        r += 4;
++                    es = !!(flags & MOV_TRUN_SAMPLE_DURATION) * 4 +
++                         !!(flags & MOV_TRUN_SAMPLE_SIZE)     * 4 +
++                         !!(flags & MOV_TRUN_SAMPLE_FLAGS)    * 4 +
++                         !!(flags & MOV_TRUN_SAMPLE_CTS)      * 4;
++                    if (bs < r || (es && (bs - r) / es < n) || n > INT_MAX)
++                        return AVERROR_INVALIDDATA;
++                    if (flags & (MOV_TRUN_SAMPLE_DURATION | MOV_TRUN_SAMPLE_SIZE)) {
++                        const uint8_t *e = b + r;
++                        int size_at = !!(flags & MOV_TRUN_SAMPLE_DURATION) * 4;
++                        for (int64_t i = 0; i < n; i++, e += es) {
++                            dur   += flags & MOV_TRUN_SAMPLE_DURATION ? AV_RB32(e) : def_dur;
++                            bytes += flags & MOV_TRUN_SAMPLE_SIZE ? AV_RB32(e + size_at) : def_size;
++                        }
++                    } else {
++                        dur   = n * def_dur;
++                        bytes = n * def_size;
++                    }
++                    if (n) {
++                        if (cur < 0 || !bytes)
++                            return AVERROR_INVALIDDATA;
++                        data_lo  = FFMIN(data_lo, cur);
++                        cur     += bytes;
++                        data_hi  = FFMAX(data_hi, cur);
++                        dur_sum += dur;
++                        samples += n;
++                    }
++                }
++                q += bs;
++            }
++            if (!tfhd)
++                return AVERROR_INVALIDDATA;
++            if (samples) {
++                /* Without a tfdt the fragment's time is only known by reading
++                 * every fragment before it. */
++                if (tfdt == AV_NOPTS_VALUE || nb_trafs == MOV_LAZY_MAX_TRAFS ||
++                    dur_sum > INT64_MAX - tfdt)
++                    return AVERROR_INVALIDDATA;
++                traf_stream[nb_trafs] = stream;
++                traf_end[nb_trafs++]  = tfdt + dur_sum;
++                if (stream == c->lazy_ref_stream && !frag->has_ref) {
++                    frag->has_ref  = 1;
++                    frag->time     = tfdt;
++                    frag->time_end = tfdt + dur_sum;
++                }
++                implicit = cur;
++            }
++        }
++        p += cs;
++    }
++    if (!nb_trafs)
++        return AVERROR_INVALIDDATA;
++
++    /* the mdat the samples are in */
++    if (AV_RL32(buf + size + 4) != MKTAG('m','d','a','t'))
++        return AVERROR_INVALIDDATA;
++    mdat_size = AV_RB32(buf + size);
++    if (mdat_size == 1) {
++        if (left < size + 16)
++            return AVERROR_INVALIDDATA;
++        mdat_size = AV_RB64(buf + size + 8);
++        mdat_hdr  = 16;
++    } else if (!mdat_size) {
++        mdat_size = left - size;
++    }
++    if (mdat_size < mdat_hdr || mdat_size > left - size)
++        return AVERROR_INVALIDDATA;
++    frag->end = offset + size + mdat_size;
++    if (data_lo < offset + size + mdat_hdr || data_hi > frag->end)
++        return AVERROR_INVALIDDATA;
++
++    for (int i = 0; i < c->fc->nb_streams; i++)
++        ends[i] = AV_NOPTS_VALUE;
++    for (int i = 0; i < nb_trafs; i++)
++        ends[traf_stream[i]] = FFMAX(ends[traf_stream[i]], traf_end[i]);
++    return 0;
++}
++
++/* The track ends of a parsed moof count once the fragment is accepted: a candidate
++ * found by resynchronising may still be dropped, and its times are then sample data. */
++static void mov_lazy_take_ends(MOVContext *c, const int64_t *ends)
++{
++    for (int i = 0; i < c->fc->nb_streams; i++)
++        if (ends[i] != AV_NOPTS_VALUE)
++            c->lazy_track_end[i] = FFMAX(c->lazy_track_end[i], ends[i]);
++}
++
++/* A sidx passed over on the way: mov_read_sidx() makes the end of what it describes
++ * the duration of its track, so a file with a sidx per fragment gets its duration
++ * from the last one. Note that end, as stored there (in the sidx's own time scale). */
++static void mov_lazy_sidx_end(MOVContext *c, const uint8_t *buf, int len)
++{
++    int version, count, p;
++    int64_t end;
++    unsigned id;
++
++    if (len < 32 || (version = buf[8]) > 1)
++        return;
++    id  = AV_RB32(buf + 12);
++    end = version ? AV_RB64(buf + 20) : AV_RB32(buf + 20);
++    p   = version ? 36 : 28;
++    if (len < p + 4)
++        return;
++    count = AV_RB16(buf + p + 2);
++    p += 4;
++    if (len < p + 12 * count)
++        return;
++    for (int i = 0; i < count; i++)
++        end += AV_RB32(buf + p + 12 * i + 4);
++    for (int i = 0; i < c->fc->nb_streams; i++)
++        if (((MOVStreamContext *)c->fc->streams[i]->priv_data)->id == id)
++            c->lazy_sidx_end[i] = FFMAX(c->lazy_sidx_end[i], end);
++}
++
++/**
++ * The box chain puts a top-level box at pos. Find the fragment that starts there,
++ * stepping over the boxes that may sit between fragments.
++ *
++ * @return its index, MOV_LAZY_END when the media ends there, MOV_LAZY_INVALID when
++ *         what is there cannot be followed, or a negative AVERROR
++ */
++static int mov_lazy_chain(MOVContext *c, AVIOContext *pb, int64_t pos)
++{
++    uint8_t buf[MOV_LAZY_PROBE];
++
++    for (int n = 0; n < 256; n++) {
++        int64_t left = c->lazy_size - pos, size;
++        uint32_t type;
++        int index = mov_lazy_find(c, pos), len;
++
++        if (index < c->nb_lazy_frags && c->lazy_frags[index].offset == pos)
++            return index;
++        if (!left || pos == c->lazy_media_end)
++            return MOV_LAZY_END;
++        if (left < 8)
++            return MOV_LAZY_INVALID;
++        len = mov_lazy_read(pb, pos, buf, FFMIN(sizeof(buf), left));
++        if (len < 8)
++            return MOV_LAZY_INVALID;
++        size = AV_RB32(buf);
++        type = AV_RL32(buf + 4);
++        if (type == MKTAG('m','o','o','f')) {
++            MOVLazyFrag frag;
++            int ret = mov_lazy_parse_moof(c, buf, len, pos, &frag, c->lazy_chain_end);
++            if (ret == AVERROR(EAGAIN)) {
++                int need = FFMIN(size + 16, left);
++                uint8_t *big = av_malloc(need);
++                if (!big)
++                    return AVERROR(ENOMEM);
++                ret = mov_lazy_read(pb, pos, big, need) == need ?
++                      mov_lazy_parse_moof(c, big, need, pos, &frag, c->lazy_chain_end) :
++                      AVERROR_INVALIDDATA;
++                av_free(big);
++            }
++            if (ret < 0)
++                return MOV_LAZY_INVALID;
++            mov_lazy_take_ends(c, c->lazy_chain_end);
++            return mov_lazy_add(c, &frag);
++        }
++        if (size == 1) {
++            if (len < 16)
++                return MOV_LAZY_INVALID;
++            size = AV_RB64(buf + 8);
++        } else if (!size) {
++            size = left;
++        }
++        if (size < 8 || size > left)
++            return MOV_LAZY_INVALID;
++        switch (type) {
++        case MKTAG('s','i','d','x'):
++            mov_lazy_sidx_end(c, buf, FFMIN(len, size));
++        case MKTAG('s','s','i','x'):
++        case MKTAG('s','t','y','p'): case MKTAG('p','r','f','t'):
++        case MKTAG('e','m','s','g'): case MKTAG('f','r','e','e'):
++        case MKTAG('s','k','i','p'): case MKTAG('u','u','i','d'):
++        case MKTAG('m','d','a','t'):
++            pos += size;
++            break;
++        case MKTAG('m','f','r','a'): case MKTAG('m','e','t','a'):
++        case MKTAG('u','d','t','a'):
++            return MOV_LAZY_END;
++        default:
++            return MOV_LAZY_INVALID;
++        }
++    }
++    return MOV_LAZY_INVALID;
++}
++
++/** The fragment after the one at offset, as mov_lazy_chain() returns it. */
++static int mov_lazy_next(MOVContext *c, AVIOContext *pb, int64_t offset)
++{
++    int index = mov_lazy_find(c, offset), ret;
++    int64_t end;
++
++    if (index >= c->nb_lazy_frags || c->lazy_frags[index].offset != offset)
++        return MOV_LAZY_INVALID;
++    if (c->lazy_frags[index].next > 0)
++        return mov_lazy_find(c, c->lazy_frags[index].next);
++    if (c->lazy_frags[index].next < 0)
++        return c->lazy_frags[index].next;
++    end = c->lazy_frags[index].end;
++    ret = mov_lazy_chain(c, pb, end);
++    if (ret < MOV_LAZY_INVALID)
++        return ret;
++    index = mov_lazy_find(c, offset);
++    c->lazy_frags[index].next = ret >= 0 ? c->lazy_frags[ret].offset : ret;
++    return ret;
++}
++
++/**
++ * Resynchronise: the first fragment that starts at or after from and before limit.
++ * A candidate counts once it parses and the box chain behind it holds.
++ *
++ * @return its index, MOV_LAZY_END when no fragment starts in that range, or a
++ *         negative AVERROR
++ */
++static int mov_lazy_scan(MOVContext *c, AVIOContext *pb, int64_t from, int64_t limit)
++{
++    uint8_t *buf = NULL;
++    unsigned allocated = 0;
++    int64_t base = from, rp = from;
++    int len = 0, pos = 4, eof = 0, ret = MOV_LAZY_END;
++
++#define MOV_LAZY_FILL(want) do {                                              \
++        int n_;                                                               \
++        uint8_t *nb_ = av_fast_realloc(buf, &allocated, len + (want));        \
++        if (!nb_) { ret = AVERROR(ENOMEM); goto end; }                        \
++        buf = nb_;                                                            \
++        if (avio_tell(pb) != rp && avio_seek(pb, rp, SEEK_SET) < 0) n_ = 0;   \
++        else n_ = avio_read(pb, buf + len, (want));                           \
++        if (n_ <= 0) eof = 1;                                                 \
++        else { len += n_; rp += n_; }                                         \
++    } while (0)
++
++    while (1) {
++        int found = -1, cand;
++        int64_t coff, size;
++
++        for (int i = pos; i + 4 <= len; i++)
++            if (buf[i] == 'm' && AV_RL32(buf + i) == MKTAG('m','o','o','f')) {
++                found = i;
++                break;
++            }
++        if (found < 0) {
++            int keep = FFMIN(len, 7);
++            if (eof || base + len >= limit + 8)
++                break;
++            memmove(buf, buf + len - keep, keep);
++            base += len - keep;
++            len   = keep;
++            pos   = 4;
++            MOV_LAZY_FILL(MOV_LAZY_CHUNK);
++            continue;
++        }
++        cand = found - 4;
++        coff = base + cand;
++        if (coff >= limit)
++            break;
++        size = AV_RB32(buf + cand);
++        if (size >= 8 + 16 + 8 + 16 && size <= MOV_LAZY_MAX_MOOF &&
++            size + 8 <= c->lazy_size - coff) {
++            int64_t need = FFMIN(size + 16, c->lazy_size - coff);
++            MOVLazyFrag frag;
++
++            while (len - cand < need && !eof)
++                MOV_LAZY_FILL(FFMAX(need - (len - cand), MOV_LAZY_CHUNK));
++            if (len - cand >= need &&
++                !mov_lazy_parse_moof(c, buf + cand, len - cand, coff, &frag, c->lazy_scan_end)) {
++                int index = mov_lazy_add(c, &frag);
++                if (index < 0) {
++                    ret = index;
++                    goto end;
++                }
++                ret = mov_lazy_next(c, pb, coff);
++                if (ret < MOV_LAZY_INVALID)
++                    goto end;
++                if (ret != MOV_LAZY_INVALID) {
++                    mov_lazy_take_ends(c, c->lazy_scan_end);
++                    ret = mov_lazy_find(c, coff);
++                    goto end;
++                }
++                mov_lazy_remove(c, coff);
++                ret = MOV_LAZY_END;
++            }
++        }
++        pos = found + 1;
++    }
++end:
++    av_free(buf);
++    return ret;
++}
++
++/* Probe the fragment an mfra entry points at; the mfra is dropped if it lies. */
++static int mov_lazy_hint(MOVContext *c, AVIOContext *pb, int i)
++{
++    int ret = mov_lazy_chain(c, pb, c->lazy_hints[i].offset);
++
++    if (ret == MOV_LAZY_INVALID || ret == MOV_LAZY_END ||
++        (ret >= 0 && c->lazy_frags[ret].offset != c->lazy_hints[i].offset)) {
++        c->nb_lazy_hints = 0;
++        return MOV_LAZY_INVALID;
++    }
++    return ret;
++}
++
++/**
++ * Find the fragment of the reference track that holds decode time t (reference
++ * track time scale, as in tfdt): the last one starting at or before t.
++ *
++ * @return its index, or a negative AVERROR
++ */
++static int mov_lazy_resolve(MOVContext *c, AVIOContext *pb, int64_t t)
++{
++    int64_t lo = -1, hi_limit = c->lazy_size, hi_time = AV_NOPTS_VALUE;
++    int halved = 1, index, ret;
++
++    /* An mfra says where the fragments are and roughly when; go straight there. */
++    if (c->nb_lazy_hints) {
++        int a = 0, b = c->nb_lazy_hints;
++        while (a < b) {
++            int m = (a + b) >> 1;
++            if (c->lazy_hints[m].time <= t)
++                a = m + 1;
++            else
++                b = m;
++        }
++        for (a = FFMAX(a - 1, 0); a >= 0 && c->nb_lazy_hints; a--) {
++            ret = mov_lazy_hint(c, pb, a);
++            if (ret < MOV_LAZY_INVALID)
++                return ret;
++            if (ret < 0 || !c->lazy_frags[ret].has_ref || c->lazy_frags[ret].time <= t)
++                break;
++        }
++    }
++
++    for (int i = 0; i < c->nb_lazy_frags; i++) {
++        const MOVLazyFrag *f = &c->lazy_frags[i];
++        if (!f->has_ref)
++            continue;
++        if (f->time <= t) {
++            lo = f->offset;
++        } else {
++            if (lo < 0)             /* before the first fragment: that one it is */
++                return i;
++            hi_limit = f->offset;
++            hi_time  = f->time;
++            break;
++        }
++    }
++    if (lo < 0)
++        return AVERROR_INVALIDDATA;
++
++    for (int step = 0; step < 1000; step++) {
++        const MOVLazyFrag *l = &c->lazy_frags[mov_lazy_find(c, lo)];
++        int64_t low = l->end, guess, before = hi_limit - low, fdur, ht, first;
++        int scanned, near;
++
++        if (t < l->time_end || low >= hi_limit)
++            break;
++        fdur = FFMAX(c->lazy_dur_sum / FFMAX(c->lazy_dur_count, 1), 1);
++        ht   = hi_time != AV_NOPTS_VALUE ? hi_time :
++               FFMAX(c->lazy_track_end[c->lazy_ref_stream], t + fdur);
++        near = t - l->time_end <= 2 * fdur || before <= 2 * MOV_LAZY_PROBE;
++        if (near)
++            guess = low;
++        else if (halved)            /* interpolate, aiming a fragment and a half early */
++            guess = low + (int64_t)((double)(t - l->time_end - fdur - fdur / 2) * before /
++                                    FFMAX(ht - l->time_end, 1));
++        else                        /* interpolation is not converging: bisect */
++            guess = low + before / 2;
++        guess   = FFMIN(guess, hi_limit - 1);
++        scanned = guess > low + MOV_LAZY_PROBE;
++
++        if (!scanned) {
++            ret = mov_lazy_next(c, pb, lo);
++        } else if (c->nb_lazy_hints) {
++            int a = 0, b = c->nb_lazy_hints;
++            while (a < b) {
++                int m = (a + b) >> 1;
++                if (c->lazy_hints[m].offset < guess)
++                    a = m + 1;
++                else
++                    b = m;
++            }
++            if (a < c->nb_lazy_hints && c->lazy_hints[a].offset < hi_limit) {
++                ret = mov_lazy_hint(c, pb, a);
++                if (ret == MOV_LAZY_INVALID)
++                    continue;       /* the mfra is gone, resynchronise instead */
++            } else {
++                ret = MOV_LAZY_END;
++            }
++        } else {
++            ret = mov_lazy_scan(c, pb, guess, hi_limit);
++        }
++        if (ret < MOV_LAZY_INVALID)
++            return ret;
++        if (ret < 0 && !scanned)
++            break;                  /* the media ends after lo */
++        first = ret >= 0 ? c->lazy_frags[ret].offset : -1;
++        /* A fragment without the reference track decides nothing; the next one does. */
++        while (ret >= 0 && !c->lazy_frags[ret].has_ref)
++            ret = mov_lazy_next(c, pb, c->lazy_frags[ret].offset);
++        if (ret < MOV_LAZY_INVALID)
++            return ret;
++        if (ret >= 0 && c->lazy_frags[ret].time <= t) {
++            lo = c->lazy_frags[ret].offset;
++        } else {
++            /* A scan from guess shows that no fragment starts between guess and
++             * the one it found. */
++            hi_limit = scanned ? guess : low;
++            hi_time  = ret >= 0 ? c->lazy_frags[ret].time : AV_NOPTS_VALUE;
++            if (ret < 0 && first < 0)
++                halved = 0;
++        }
++        l = &c->lazy_frags[mov_lazy_find(c, lo)];
++        if (hi_limit - l->end > before / 2)
++            halved = 0;
++        else
++            halved = 1;
++    }
++    /* What follows lo must start after t. An mfra that leaves fragments out, or a
++     * hole in the timeline, shows here. */
++    for (int n = 0;; n++) {
++        if (t < c->lazy_frags[mov_lazy_find(c, lo)].time_end)
++            break;
++        ret = mov_lazy_next(c, pb, lo);
++        while (ret >= 0 && !c->lazy_frags[ret].has_ref)
++            ret = mov_lazy_next(c, pb, c->lazy_frags[ret].offset);
++        if (ret < MOV_LAZY_INVALID)
++            return ret;
++        if (ret < 0 || c->lazy_frags[ret].time > t)
++            break;
++        lo = c->lazy_frags[ret].offset;
++        if (n == 4 && c->nb_lazy_hints) {
++            c->nb_lazy_hints = 0;
++            return mov_lazy_resolve(c, pb, t);
++        }
++    }
++    index = mov_lazy_find(c, lo);
++    return index;
++}
++
++/**
++ * The reference-track fragment before the one at offset.
++ *
++ * @param resync when 0, only what is known without reading sample data
++ * @return its offset, -1 when there is none or it is not known, or a negative AVERROR
++ */
++static int64_t mov_lazy_prev(MOVContext *c, AVIOContext *pb, int64_t offset, int resync)
++{
++    int64_t back = 4 * MOV_LAZY_CHUNK;
++
++    if (offset <= c->lazy_first)
++        return -1;
++    for (int pass = 0; pass < 16; pass++) {
++        int64_t found = -1, from;
++        int index = mov_lazy_find(c, offset), ret;
++
++        /* walk the known chain back from offset */
++        while (index > 0 && c->lazy_frags[index - 1].next == c->lazy_frags[index].offset) {
++            index--;
++            if (c->lazy_frags[index].has_ref) {
++                found = c->lazy_frags[index].offset;
++                break;
++            }
++        }
++        if (found >= 0)
++            return found;
++        from = c->lazy_frags[index].offset;     /* earliest fragment chained to offset */
++        if (from <= c->lazy_first)
++            return -1;
++
++        if (c->nb_lazy_hints) {
++            int a = 0, b = c->nb_lazy_hints;
++            while (a < b) {
++                int m = (a + b) >> 1;
++                if (c->lazy_hints[m].offset < from)
++                    a = m + 1;
++                else
++                    b = m;
++            }
++            ret = a > 0 ? mov_lazy_hint(c, pb, a - 1) : MOV_LAZY_END;
++        } else if (!resync) {
++            return -1;
++        } else {
++            int64_t start = FFMAX(from - back, c->lazy_first);
++            ret = start <= c->lazy_first ? mov_lazy_find(c, c->lazy_first) :
++                                           mov_lazy_scan(c, pb, start, from);
++            back *= 4;
++        }
++        if (ret < MOV_LAZY_INVALID)
++            return ret;
++        /* chain forward from what was found until it meets the fragment at from */
++        for (int n = 0; ret >= 0 && n < 4096 && c->lazy_frags[ret].offset < from; n++)
++            ret = mov_lazy_next(c, pb, c->lazy_frags[ret].offset);
++        if (ret < MOV_LAZY_INVALID)
++            return ret;
++        if (!c->nb_lazy_hints && !resync)
++            return -1;
++    }
++    return -1;
++}
++
++/* Fragment positions from the mfra, when the file has one. Only used as hints:
++ * each is checked against the moof it points at before it counts. */
++static int mov_lazy_read_mfra(MOVContext *c, AVIOContext *pb, int64_t *tail, int before_last)
++{
++    uint8_t last[16384], *alloc = NULL;
++    const uint8_t *buf;
++    int64_t size, p;
++    int n = FFMIN(c->lazy_size, sizeof(last));
++    unsigned ref_id = ((MOVStreamContext *)c->fc->streams[c->lazy_ref_stream]->priv_data)->id;
++
++    *tail = INT64_MAX;
++    /* one read for the mfro and, unless it is large, the mfra in front of it */
++    if (n < 16 || mov_lazy_read(pb, c->lazy_size - n, last, n) != n)
++        return 0;
++    size = AV_RB32(last + n - 4);
++    if (AV_RL32(last + n - 12) != MKTAG('m','f','r','o') ||
++        size < 8 + 24 + 16 || size > FFMIN(c->lazy_size, 64 << 20))
++        return 0;
++    if (size <= n) {
++        buf = last + n - size;
++    } else {
++        buf = alloc = av_malloc(size);
++        if (!alloc)
++            return AVERROR(ENOMEM);
++        if (mov_lazy_read(pb, c->lazy_size - size, alloc, size) != size) {
++            av_free(alloc);
++            return 0;
++        }
++    }
++    if (AV_RB32(buf) != size || AV_RL32(buf + 4) != MKTAG('m','f','r','a')) {
++        av_free(alloc);
++        return 0;
++    }
++    c->lazy_media_end = c->lazy_size - size;
++    for (p = 8; size - p >= 8;) {
++        int64_t bs = AV_RB32(buf + p);
++
++        if (bs < 8 || bs > size - p)
++            break;
++        if (AV_RL32(buf + p + 4) == MKTAG('t','f','r','a') && bs >= 24) {
++            const uint8_t *e = buf + p + 24;
++            int version    = buf[p + 8];
++            unsigned track = AV_RB32(buf + p + 12), fl = AV_RB32(buf + p + 16);
++            int64_t n      = AV_RB32(buf + p + 20), last = -1, last2 = -1;
++            int es = (version ? 16 : 8) + ((fl >> 4) & 3) + ((fl >> 2) & 3) + (fl & 3) + 3;
++            MOVLazyHint *hints = NULL;
++
++            if ((bs - 24) / es < n)
++                break;
++            if (track == ref_id && !c->lazy_hints && n) {
++                hints = av_malloc_array(n, sizeof(*hints));
++                if (!hints) {
++                    av_free(alloc);
++                    return AVERROR(ENOMEM);
++                }
++            }
++            for (int64_t i = 0; i < n; i++, e += es) {
++                int64_t time   = version ? AV_RB64(e)     : AV_RB32(e);
++                int64_t offset = version ? AV_RB64(e + 8) : AV_RB32(e + 4);
++                /* entries are in time order; keep the ones that also advance in the file */
++                if (offset <= last || offset >= c->lazy_size)
++                    continue;
++                last2 = last;
++                last  = offset;
++                if (hints) {
++                    hints[c->nb_lazy_hints].time     = time;
++                    hints[c->nb_lazy_hints++].offset = offset;
++                }
++            }
++            if (hints)
++                c->lazy_hints = hints;
++            /* A sidx in front of the last fragment is only passed when the walk
++             * to the end starts one fragment earlier. */
++            if (before_last && last2 >= 0)
++                last = last2;
++            if (last >= 0)
++                *tail = FFMIN(*tail, last);
++        }
++        p += bs;
++    }
++    av_free(alloc);
++    return 0;
++}
++
++/* Whether every audio and video stream has a fragment among those parsed since
++ * the ends in before were noted. */
++static int mov_lazy_tail_covers(const MOVContext *c, const int64_t *before)
++{
++    for (int i = 0; i < c->fc->nb_streams; i++) {
++        const AVStream *st = c->fc->streams[i];
++        if ((st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO ||
++             st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) &&
++            !(st->disposition & AV_DISPOSITION_ATTACHED_PIC) &&
++            c->lazy_track_end[i] == before[i])
++            return 0;
++    }
++    return 1;
++}
++
++/* Follow the chain from offset to the end of the media. */
++static int mov_lazy_walk_to_end(MOVContext *c, AVIOContext *pb, int64_t offset)
++{
++    int ret = mov_lazy_chain(c, pb, offset);
++
++    for (int n = 0; ret >= 0 && n < 65536; n++)
++        ret = mov_lazy_next(c, pb, c->lazy_frags[ret].offset);
++    return ret;
++}
++
++/**
++ * Decide, once the first moof has been read, whether this file can be indexed
++ * lazily: its fragments must carry tfdt, and the end of the media must be found
++ * (through the mfra, or by resynchronising near the end of the file) so that the
++ * streams get the duration a full scan would have given them.
++ */
++static void mov_lazy_init(MOVContext *c, AVIOContext *pb)
++{
++    int64_t pos = avio_tell(pb), tail = INT64_MAX, *before = NULL;
++    int ret, has_sidx = 0;
++
++    c->lazy_state = -1;
++    c->lazy_size  = c->lazy_media_end = avio_size(pb);
++    if (c->lazy_size <= 0 || !c->fc->nb_streams)
++        return;
++    /* Edge rebuilds the edit timeline from indexed samples. A sparse
++     * index can truncate it to the first fragment (e.g. delay_moov). */
++    for (unsigned i = 0; i < c->fc->nb_streams; i++) {
++        const MOVStreamContext *sc = c->fc->streams[i]->priv_data;
++        if (!sc || sc->elst_count)
++            return;
++    }
++    c->lazy_ref_stream = 0;
++    for (int i = 0; i < c->fc->nb_streams; i++) {
++        const AVStream *st = c->fc->streams[i];
++        if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
++            !(st->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
++            c->lazy_ref_stream = i;
++            break;
++        }
++    }
++    c->lazy_track_end = av_malloc_array(c->fc->nb_streams, 4 * sizeof(*c->lazy_track_end));
++    if (!c->lazy_track_end)
++        return;
++    c->lazy_sidx_end  = c->lazy_track_end + c->fc->nb_streams;
++    c->lazy_chain_end = c->lazy_track_end + 2 * c->fc->nb_streams;
++    c->lazy_scan_end  = c->lazy_track_end + 3 * c->fc->nb_streams;
++    for (int i = 0; i < 2 * c->fc->nb_streams; i++)
++        c->lazy_track_end[i] = AV_NOPTS_VALUE;
++
++    /* the fragment(s) the header has just read */
++    c->lazy_first = c->frag_index.item[0].moof_offset;
++    ret = mov_lazy_chain(c, pb, c->lazy_first);
++    for (int n = 0; ret >= 0 && !c->lazy_frags[ret].has_ref && n < 64; n++)
++        ret = mov_lazy_next(c, pb, c->lazy_frags[ret].offset);
++    if (ret < 0 || !c->lazy_frags[ret].has_ref)
++        goto end;
++    c->lazy_first = c->lazy_frags[ret].offset;
++
++    /* The end of the media, and with it the duration of every stream: the last
++     * fragment of each audio and video track has to be among those found. */
++    before = av_memdup(c->lazy_track_end, c->fc->nb_streams * sizeof(*before));
++    for (int i = 0; i < c->fc->nb_streams; i++)
++        has_sidx |= ((MOVStreamContext *)c->fc->streams[i]->priv_data)->has_sidx;
++    if (!before || mov_lazy_read_mfra(c, pb, &tail, has_sidx) < 0)
++        goto end;
++    ret = MOV_LAZY_INVALID;
++    if (tail != INT64_MAX)
++        ret = mov_lazy_walk_to_end(c, pb, tail);
++    if (ret != MOV_LAZY_END || !mov_lazy_tail_covers(c, before)) {
++        int64_t limit = c->lazy_media_end, first_end = c->lazy_frags[mov_lazy_find(c, c->lazy_first)].end;
++
++        if (ret != MOV_LAZY_END) {          /* the mfra does not lead to fragments */
++            av_freep(&c->lazy_hints);
++            c->nb_lazy_hints  = 0;
++            c->lazy_media_end = limit = c->lazy_size;
++        }
++        ret = MOV_LAZY_INVALID;
++        for (int64_t window = 4 * MOV_LAZY_CHUNK; window <= (64 << 20); window *= 4) {
++            int64_t from = FFMAX(c->lazy_size - window, first_end);
++            int found = from < limit ? mov_lazy_scan(c, pb, from, limit) : MOV_LAZY_END;
++
++            if (found < MOV_LAZY_INVALID)
++                goto end;
++            if (found >= 0) {
++                ret = mov_lazy_walk_to_end(c, pb, c->lazy_frags[found].offset);
++                if (ret != MOV_LAZY_END)
++                    break;
++            }
++            if (from == first_end) {     /* everything behind the first fragment was searched */
++                ret = mov_lazy_walk_to_end(c, pb, c->lazy_first);
++                break;
++            }
++            if (ret == MOV_LAZY_END && mov_lazy_tail_covers(c, before))
++                break;
++            limit = from;
++        }
++    }
++    if (ret != MOV_LAZY_END || !mov_lazy_tail_covers(c, before))
++        goto end;
++
++    for (int i = 0; i < c->fc->nb_streams; i++) {
++        AVStream *st = c->fc->streams[i];
++        int64_t end = FFMAX(c->lazy_track_end[i], c->lazy_sidx_end[i]);
++        if (end != AV_NOPTS_VALUE && st->duration < end)
++            st->duration = end;
++    }
++    c->lazy_state = 1;
++    av_log(c->fc, AV_LOG_VERBOSE, "fragment index is built lazily%s\n",
++           c->nb_lazy_hints ? ", with the mfra as a hint" : "");
++end:
++    if (c->lazy_state < 0)
++        av_log(c->fc, AV_LOG_VERBOSE, "fragments cannot be indexed lazily, reading them all\n");
++    av_free(before);
++    avio_seek(pb, pos, SEEK_SET);
++}
++
++static int mov_lazy_active(MOVContext *c, AVIOContext *pb)
++{
++    if (!c->lazy_state && c->lazy_frag_index && c->trex_data &&
++        (pb->seekable & AVIO_SEEKABLE_NORMAL) && pb == c->fc->pb &&
++        c->frag_index.nb_items && !c->frag_index.complete)
++        mov_lazy_init(c, pb);
++    return c->lazy_state > 0 && !c->frag_index.complete;
++}
++
+ static const MOVParseTableEntry mov_default_parse_table[] = {
+ { MKTAG('A','C','L','R'), mov_read_aclr },
+ { MKTAG('A','P','R','G'), mov_read_avid },
+@@ -11506,6 +12455,27 @@ static int mov_read_default(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+                 c->atom_depth --;
+                 return 0;
+             }
++            if (c->lazy_frag_index && atom.type == MKTAG('r','o','o','t') &&
++                c->found_moov && c->found_mdat && a.size <= INT64_MAX - start_pos &&
++                mov_lazy_active(c, pb)) {
++                int cur = c->frag_index.current;
++                c->next_root_atom = start_pos + a.size;
++                /* Only when this box belongs to the current fragment: after a seek,
++                 * current is the last fragment the seek read, and reading on can be
++                 * behind an earlier one (an mdat in front of the first moof, then
++                 * that moof's own mdat). Noting it there made the fragment its own
++                 * successor, and reading switched to it forever. */
++                if (cur >= 0 && cur < c->frag_index.nb_items &&
++                    c->frag_index.item[cur].moof_offset <= start_pos &&
++                    (cur + 1 == c->frag_index.nb_items ||
++                     c->frag_index.item[cur + 1].moof_offset > start_pos)) {
++                    /* also when reading on got here: a later seek must not read it again */
++                    c->frag_index.item[cur].headers_read = 1;
++                    c->frag_index.item[cur].lazy_next    = c->next_root_atom;
++                }
++                c->atom_depth --;
++                return 0;
++            }
+             left = a.size - avio_tell(pb) + start_pos;
+             if (left > 0) /* skip garbage at atom end */
+                 avio_skip(pb, left);
+@@ -11979,6 +12949,9 @@ static int mov_read_close(AVFormatContext *s)
+         av_freep(&mov->frag_index.item[i].stream_info);
+     }
+     av_freep(&mov->frag_index.item);
++    av_freep(&mov->lazy_frags);
++    av_freep(&mov->lazy_hints);
++    av_freep(&mov->lazy_track_end);
+ 
+     av_freep(&mov->aes_decrypt);
+     av_freep(&mov->chapter_tracks);
+@@ -13766,7 +14739,7 @@ static int mov_read_header(AVFormatContext *s)
+         }
+     }
+ 
+-    if (mov->trex_data || mov->use_mfra_for > 0) {
++    if ((mov->trex_data || mov->use_mfra_for > 0) && mov->lazy_state <= 0) {
+         for (i = 0; i < s->nb_streams; i++) {
+             AVStream *st = s->streams[i];
+             MOVStreamContext *sc = st->priv_data;
+@@ -13922,6 +14895,14 @@ static int mov_switch_root(AVFormatContext *s, int64_t target, int index)
+     if (index >= 0) {
+         if (index + 1 < fi->nb_items)
+             next = fi->item[index + 1].moof_offset;
++        if (mov->lazy_state > 0 && !fi->complete) {
++            next = fi->item[index].lazy_next;
++            fi->current = index;
++            if (fi->item[index].headers_read) {
++                mov->next_root_atom = next;
++                return 0;
++            }
++        }
+         if (fi->item[index].headers_read) {
+             /* A sparse mfra can omit fragments after this moof. */
+             mov->next_root_atom = fi->item[index].moof_end ? fi->item[index].moof_end : next;
+@@ -14222,6 +15203,12 @@ static int mov_read_packet(AVFormatContext *s, AVPacket *pkt)
+             mov->frag_index.allocated_size = 0;
+             mov->frag_index.current = -1;
+             mov->frag_index.complete = 0;
++            /* the lazy index goes with it and is set up again with the first moof */
++            mov->lazy_state    = 0;
++            mov->nb_lazy_frags = mov->nb_lazy_hints = 0;
++            mov->lazy_dur_sum  = mov->lazy_dur_count = 0;
++            av_freep(&mov->lazy_hints);
++            av_freep(&mov->lazy_track_end);
+         }
+ 
+         for (i = 0; i < s->nb_streams; i++) {
+@@ -14584,6 +15571,289 @@ static int64_t mov_fragment_seek_time(const MOVContext *mov, const MOVStreamCont
+     return av_sat_add64(timestamp, offset);
+ }
+ 
++/* Read the headers of the fragment at offset, unless they have been read. */
++static int mov_lazy_load(AVFormatContext *s, int64_t offset)
++{
++    MOVContext *mov = s->priv_data;
++    int index = update_frag_index(mov, offset);
++
++    if (index < 0)
++        return AVERROR(ENOMEM);
++    if (!mov->frag_index.item[index].headers_read) {
++        int ret = mov_switch_root(s, -1, index);
++        if (ret < 0)
++            return ret;
++    }
++    return 0;
++}
++
++/* Read the headers of every fragment from the one at from up to, not including,
++ * the one at to. */
++static int mov_lazy_load_range(AVFormatContext *s, int64_t from, int64_t to)
++{
++    MOVContext *mov = s->priv_data;
++    int ret;
++
++    for (int n = 0; from < to && n < 4096; n++) {
++        if ((ret = mov_lazy_load(s, from)) < 0)
++            return ret;
++        ret = mov_lazy_next(mov, s->pb, from);
++        if (ret < 0)
++            return ret < MOV_LAZY_INVALID ? ret : 0;
++        from = mov->lazy_frags[ret].offset;
++    }
++    return 0;
++}
++
++/* Whether the stream's samples in the (loaded) fragment at offset include the one
++ * a seek to timestamp with these flags stops at. */
++static int mov_lazy_has_sample(MOVContext *mov, AVStream *st, int64_t offset,
++                               int64_t timestamp, int flags)
++{
++    const MOVStreamContext *sc = st->priv_data;
++    const FFStream *sti = ffstream(st);
++    int index = search_frag_moof_offset(&mov->frag_index, offset);
++    const MOVFragmentStreamInfo *info = get_frag_stream_info(&mov->frag_index, index, sc->id);
++    int start, end = sti->nb_index_entries;
++
++    if (!info || info->index_base < 0)
++        return 0;
++    start = info->index_base;
++    for (int i = index + 1; i < mov->frag_index.nb_items; i++) {
++        const MOVFragmentStreamInfo *next = get_frag_stream_info(&mov->frag_index, i, sc->id);
++        if (next && next->index_base >= 0) {
++            end = next->index_base;
++            break;
++        }
++    }
++    for (int i = start; i < end && i < sti->nb_index_entries; i++) {
++        const AVIndexEntry *e = &sti->index_entries[i];
++        if (!(flags & AVSEEK_FLAG_ANY) && !(e->flags & AVINDEX_KEYFRAME))
++            continue;
++        if (flags & AVSEEK_FLAG_BACKWARD ? e->timestamp <= timestamp : e->timestamp >= timestamp)
++            return 1;
++    }
++    return 0;
++}
++
++/**
++ * Seek with a lazy fragment index: find the fragment that holds timestamp, read
++ * its headers, and read those of its neighbours as far as the sample the seek
++ * stops at needs them. The sample itself is then found in the stream's index as
++ * with a complete fragment index.
++ */
++static int mov_lazy_seek_fragment(AVFormatContext *s, AVStream *st, int64_t timestamp, int flags)
++{
++    MOVContext *mov = s->priv_data;
++    const MOVStreamContext *sc = st->priv_data;
++    AVStream *ref = s->streams[mov->lazy_ref_stream];
++    int64_t t, offset, floor, cur, prev;
++    int index, ret;
++
++    if (mov->lazy_seek_phase || !mov->frag_index.nb_items)
++        return 0;
++
++    t = av_sat_add64(timestamp, sc->time_offset);
++    if (st != ref)
++        t = av_rescale_q(t, st->time_base, ref->time_base);
++    index = mov_lazy_resolve(mov, s->pb, t);
++    if (index < 0)
++        return index;
++    offset = floor = cur = mov->lazy_seek_frag = mov->lazy_frags[index].offset;
++    av_log(s, AV_LOG_DEBUG, "lazy seek: stream %d time %"PRId64" is in the fragment at 0x%"PRIx64
++           " (%"PRId64" to %"PRId64"), %d fragments known\n", st->index, t, offset,
++           mov->lazy_frags[index].time, mov->lazy_frags[index].time_end, mov->nb_lazy_frags);
++    if ((ret = mov_lazy_load(s, offset)) < 0)
++        return ret;
++
++    /* A stream other than the reference track may not have a fragment of its own
++     * here; read on to the first one that has it. */
++    if (st != ref) {
++        for (int n = 0; n < 8; n++) {
++            const MOVFragmentStreamInfo *info =
++                get_frag_stream_info(&mov->frag_index,
++                                     search_frag_moof_offset(&mov->frag_index, cur), sc->id);
++            if (info && info->index_base >= 0)
++                break;
++            index = mov_lazy_next(mov, s->pb, cur);
++            if (index < MOV_LAZY_INVALID)
++                return index;
++            if (index < 0)
++                break;
++            cur = mov->lazy_frags[index].offset;
++            if ((ret = mov_lazy_load(s, cur)) < 0)
++                return ret;
++        }
++    }
++
++    /* The fragment before, when finding it costs no sample data: the other
++     * streams' samples that straddle the seek point are in it. */
++    prev = mov_lazy_prev(mov, s->pb, offset, 0);
++    if (prev < -1)
++        return prev;
++    if (prev >= 0) {
++        if ((ret = mov_lazy_load_range(s, prev, offset)) < 0)
++            return ret;
++        floor = prev;
++    }
++
++    /* The sample this seek stops at: a fragment need not start with a sync
++     * sample, and need not hold one at all. */
++    if (flags & AVSEEK_FLAG_BACKWARD) {
++        for (int n = 0; n < 256 && !mov_lazy_has_sample(mov, st, cur, timestamp, flags); n++) {
++            prev = mov_lazy_prev(mov, s->pb, cur, 1);
++            if (prev < -1)
++                return prev;
++            if (prev < 0)
++                break;
++            if ((ret = mov_lazy_load_range(s, prev, cur)) < 0)
++                return ret;
++            cur   = prev;
++            floor = FFMIN(floor, prev);
++        }
++    } else {
++        for (int n = 0; n < 256 && !mov_lazy_has_sample(mov, st, cur, timestamp, flags); n++) {
++            index = mov_lazy_next(mov, s->pb, cur);
++            if (index < MOV_LAZY_INVALID)
++                return index;
++            if (index < 0)
++                break;
++            cur = mov->lazy_frags[index].offset;
++            if ((ret = mov_lazy_load(s, cur)) < 0)
++                return ret;
++        }
++    }
++
++    /* Reading resumes behind the earliest fragment this seek may land in. What
++     * lies before the first fragment is in the moov and always indexed. */
++    mov->lazy_floor = floor > mov->frag_index.item[0].moof_offset ? floor : 0;
++    index = search_frag_moof_offset(&mov->frag_index, floor);
++    if (index < mov->frag_index.nb_items && mov->frag_index.item[index].moof_offset == floor)
++        mov->next_root_atom = mov->frag_index.item[index].lazy_next;
++    return 0;
++}
++
++/**
++ * After the seeked stream has its sample: the audio and video streams that follow
++ * it are positioned by that sample's time, on a sample a muxer may have put in an
++ * earlier fragment. Read fragments backwards until the fragments read reach back
++ * to that time in each of them, so that they stop where a complete index would
++ * have them stop.
++ *
++ * @return 1 when fragments were read and the seeked stream's sample must be looked
++ *         up again, 0 when nothing changed, or a negative AVERROR
++ */
++static int mov_lazy_seek_others(AVFormatContext *s, int stream_index, int64_t seek_timestamp, int flags)
++{
++    MOVContext *mov = s->priv_data;
++    int changed = 0;
++
++    if (mov->lazy_floor <= mov->lazy_first)
++        return 0;
++    /* a sample at or before the time: the sync sample a backward seek stops at,
++     * any sample to know that nothing is missing in front of a forward one */
++    if (!(flags & AVSEEK_FLAG_BACKWARD))
++        flags = AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY;
++    for (int round = 0; round < 256; round++) {
++        int64_t prev;
++        int need = 0, index, ret;
++
++        for (int i = 0; i < s->nb_streams && !need; i++) {
++            AVStream *st = s->streams[i];
++            const FFStream *sti = ffstream(st);
++            const MOVStreamContext *sc = st->priv_data;
++            int64_t timestamp;
++            int sample;
++
++            if (i == stream_index || sti->nb_index_entries < 2 || st->discard == AVDISCARD_ALL ||
++                (st->disposition & AV_DISPOSITION_ATTACHED_PIC) ||
++                (st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO &&
++                 st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO))
++                continue;
++            timestamp = av_rescale_q(seek_timestamp, s->streams[stream_index]->time_base, st->time_base) -
++                        (sc->min_corrected_pts + sc->dts_shift);
++            sample = av_index_search_timestamp(st, timestamp, flags);
++            need   = sample >= 0 && sti->index_entries[sample].pos < mov->lazy_floor;
++        }
++        if (!need)
++            break;
++        prev = mov_lazy_prev(mov, s->pb, mov->lazy_floor, 1);
++        if (prev < -1)
++            return prev;
++        if (prev < 0)
++            break;
++        if ((ret = mov_lazy_load_range(s, prev, mov->lazy_floor)) < 0)
++            return ret;
++        mov->lazy_floor = prev;
++        index = search_frag_moof_offset(&mov->frag_index, prev);
++        if (index < mov->frag_index.nb_items && mov->frag_index.item[index].moof_offset == prev)
++            mov->next_root_atom = mov->frag_index.item[index].lazy_next;
++        changed = 1;
++    }
++    return changed;
++}
++
++/* The stream's first sample in the (loaded) fragment at offset, or NULL. */
++static const AVIndexEntry *mov_lazy_first_sample(MOVContext *mov, AVStream *st, int64_t offset)
++{
++    const MOVStreamContext *sc = st->priv_data;
++    const FFStream *sti = ffstream(st);
++    int index = search_frag_moof_offset(&mov->frag_index, offset);
++    const MOVFragmentStreamInfo *info = get_frag_stream_info(&mov->frag_index, index, sc->id);
++
++    if (!info || info->index_base < 0 || info->index_base >= sti->nb_index_entries)
++        return NULL;
++    return &sti->index_entries[info->index_base];
++}
++
++/**
++ * Read the fragments from the one the seek resolved to onwards for an audio or
++ * video stream that is positioned without having resolved a fragment of its own
++ * (one that follows the seeked stream, or a seeked stream that is not the
++ * reference track), as far as a complete index could have its sample there:
++ * - forward, until a fragment holds the sample the seek stops at; else the
++ *   nearest sample known could lie behind fragments not read yet, or the stream
++ *   could start on the first sample read, which need not be a sync sample when
++ *   fragments do not start with one;
++ * - backward, while the next fragment starts the stream at or before timestamp:
++ *   a muxer may begin a track's fragment slightly earlier than the reference
++ *   track's, so the sample at timestamp can be in the fragment after.
++ */
++static int mov_lazy_seek_forward(AVFormatContext *s, AVStream *st, int64_t timestamp, int flags)
++{
++    MOVContext *mov = s->priv_data;
++    int64_t cur = mov->lazy_seek_frag, resume = mov->next_root_atom;
++    int index, ret = 0, missing = 0;
++
++    if ((st->disposition & AV_DISPOSITION_ATTACHED_PIC) ||
++        (st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO &&
++         st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO))
++        return 0;
++    for (int n = 0; n < 256; n++) {
++        if ((ret = mov_lazy_load(s, cur)) < 0)
++            break;
++        if (flags & AVSEEK_FLAG_BACKWARD) {
++            const AVIndexEntry *first = mov_lazy_first_sample(mov, st, cur);
++            if (n && first && first->timestamp > timestamp)
++                break;
++            /* a stream that has ended does not come back */
++            if (!first && ++missing == 8)
++                break;
++        } else if (mov_lazy_has_sample(mov, st, cur, timestamp, flags)) {
++            break;
++        }
++        index = mov_lazy_next(mov, s->pb, cur);
++        if (index < 0) {
++            ret = index < MOV_LAZY_INVALID ? index : 0;
++            break;
++        }
++        cur = mov->lazy_frags[index].offset;
++    }
++    /* loading moved the root atom; reading still resumes behind the floor */
++    mov->next_root_atom = resume;
++    return ret;
++}
++
+ static int mov_seek_fragment(AVFormatContext *s, AVStream *st, int64_t timestamp, int64_t presentation)
+ {
+     MOVContext *mov = s->priv_data;
+@@ -14937,7 +16207,14 @@ static int mov_seek_stream(AVFormatContext *s, AVStream *st, int64_t timestamp,
+     check_pts &= key_seek;
+ retry:
+     dts = av_sat_sub64(timestamp, av_sat_add64(sc->min_corrected_pts, sc->dts_shift));
+-    fragment = mov_seek_fragment(s, st, sc->index_ranges ? timestamp : dts, presentation);
++    if (mov->lazy_state > 0 && !mov->frag_index.complete) {
++        fragment = mov_lazy_seek_fragment(s, st, dts, flags);
++        if (fragment >= 0 && mov->lazy_seek_phase != 2 &&
++            (mov->lazy_seek_phase == 1 || st->index != mov->lazy_ref_stream) &&
++            (ret = mov_lazy_seek_forward(s, st, dts, flags)) < 0)
++            return ret;
++    } else
++        fragment = mov_seek_fragment(s, st, sc->index_ranges ? timestamp : dts, presentation);
+     if (fragment < 0)
+         return fragment;
+     nb_entries = sti->nb_index_entries;
+@@ -14984,6 +16261,17 @@ search:
+     if (sample.index < 0 && !sc->index_ranges && sti->nb_index_entries &&
+         timestamp < sti->index_entries[0].timestamp)
+         sample.index = 0;
++    if (mov->lazy_seek_phase == 1) {
++        if (sample.index < 0)
++            sample.index = flags & AVSEEK_FLAG_BACKWARD ? 0 : sti->nb_index_entries;
++        while ((flags & AVSEEK_FLAG_BACKWARD) && sample.index < sti->nb_index_entries &&
++               sti->index_entries[sample.index].pos < mov->lazy_floor)
++            sample.index++;
++        if (sample.index == sti->nb_index_entries) {
++            mov_set_current(sc, sample);
++            return AVERROR(EAGAIN);
++        }
++    }
+     if (sample.index < 0)
+         return AVERROR_INVALIDDATA;
+ 
+@@ -15079,10 +16367,24 @@ static int mov_read_seek(AVFormatContext *s, int stream_index, int64_t sample_ti
+     if (si->seek_has_preroll_flag)
+         recovery_target = av_rescale_q(si->seek_ts, si->seek_time_base,
+                                        st->time_base);
++    mc->lazy_floor = 0;
+     sample = mov_seek_stream(s, st, sample_time, AV_NOPTS_VALUE, recovery_target, flags, 0);
+     if (sample < 0)
+         return sample;
+ 
++    if (mc->seek_individually && mc->lazy_state > 0 && !mc->frag_index.complete && mc->lazy_floor > 0) {
++        int ret = mov_lazy_seek_others(s, stream_index, sti->index_entries[sample].timestamp, flags);
++        if (ret < 0)
++            return ret;
++        if (ret) {
++            mc->lazy_seek_phase = 2;
++            sample = mov_seek_stream(s, st, sample_time, AV_NOPTS_VALUE, recovery_target, flags, 0);
++            mc->lazy_seek_phase = 0;
++            if (sample < 0)
++                return sample;
++        }
++    }
++
+     /* Resend sample-description side data after flushing queued packets. */
+     for (i = 0; i < s->nb_streams; i++) {
+         MOVStreamContext *sc = s->streams[i]->priv_data;
+@@ -15134,7 +16436,9 @@ static int mov_read_seek(AVFormatContext *s, int stream_index, int64_t sample_ti
+                 timestamp = av_sat_sub64(timestamp, av_rescale_q(st->codecpar->seek_preroll,
+                                                                  (AVRational){ 1, st->codecpar->sample_rate },
+                                                                  st->time_base));
++            mc->lazy_seek_phase = mc->lazy_state > 0 && !mc->frag_index.complete;
+             sample = mov_seek_stream(s, st, timestamp, edit_time, target, flags, seek_pts != seek_dts);
++            mc->lazy_seek_phase = 0;
+             if (sample >= 0)
+                 sti->skip_samples = mov_get_skip_samples(st, sample);
+ 
+@@ -15224,6 +16528,8 @@ static const AVOption mov_options[] = {
+         {.i64 = 0}, 0, 1, FLAGS },
+     { "max_stts_delta", "treat offsets above this value as invalid", OFFSET(max_stts_delta), AV_OPT_TYPE_INT, {.i64 = UINT_MAX-48000*10 }, 0, UINT_MAX, .flags = AV_OPT_FLAG_DECODING_PARAM },
+     { "interleaved_read", "Interleave packets from multiple tracks at demuxer level", OFFSET(interleaved_read), AV_OPT_TYPE_BOOL, {.i64 = 1 }, 0, 1, .flags = AV_OPT_FLAG_DECODING_PARAM },
++    { "lazy_frag_index", "Index the fragments of a seekable fragmented file as seeks need them instead of reading every moof before the header returns",
++        OFFSET(lazy_frag_index), AV_OPT_TYPE_BOOL, {.i64 = 0 }, 0, 1, .flags = AV_OPT_FLAG_DECODING_PARAM },
+ 
+     { NULL },
+ };
+diff --git a/libavformat/mpegts.c b/libavformat/mpegts.c
+index ad0e74d..c61c1f2 100644
+--- a/libavformat/mpegts.c
++++ b/libavformat/mpegts.c
+@@ -999,7 +999,8 @@ static int mpegts_set_stream_info(AVStream *st, PESContext *pes,
+     st->codecpar->codec_tag = pes->stream_type;
+ 
+     mpegts_find_stream_type(st, pes->stream_type, ISO_types);
+-    if (pes->stream_type == STREAM_TYPE_AUDIO_MPEG2 || pes->stream_type == STREAM_TYPE_AUDIO_AAC)
++    if (pes->stream_type == STREAM_TYPE_AUDIO_MPEG1 ||
++        pes->stream_type == STREAM_TYPE_AUDIO_MPEG2 || pes->stream_type == STREAM_TYPE_AUDIO_AAC)
+         sti->request_probe = 50;
+     if (pes->stream_type == STREAM_TYPE_PRIVATE_DATA)
+         sti->request_probe = AVPROBE_SCORE_STREAM_RETRY;
+@@ -2642,6 +2643,12 @@ static int is_pes_stream(int stream_type, uint32_t prog_reg_desc)
+     switch (stream_type) {
+     case STREAM_TYPE_PRIVATE_SECTION:
+     case STREAM_TYPE_ISO_IEC_14496_SECTION:
++    /* DSM-CC (ISO/IEC 13818-6) types A to D: object carousels and the like,
++     * all carried in sections. */
++    case STREAM_TYPE_DSMCC_A:
++    case STREAM_TYPE_DSMCC_B:
++    case STREAM_TYPE_DSMCC_C:
++    case STREAM_TYPE_DSMCC_D:
+         return 0;
+     case STREAM_TYPE_SCTE_DATA_SCTE_35:
+         /* This User Private stream_type value is used by multiple organizations
+@@ -2934,6 +2941,9 @@ static void pmt_cb(MpegTSFilter *filter, const uint8_t *section, int section_len
+                     goto out;
+                 st->id = pid;
+                 st->codecpar->codec_type = AVMEDIA_TYPE_DATA;
++                /* No packet follows that would carry the type over to the
++                 * codec context avformat_find_stream_info() checks. */
++                ffstream(st)->need_context_update = 1;
+                 if (stream_type == STREAM_TYPE_SCTE_DATA_SCTE_35 && prog_reg_desc == AV_RL32("CUEI")) {
+                     mpegts_find_stream_type(st, stream_type, SCTE_types);
+                     mpegts_open_section_filter(ts, pid, scte_data_cb, ts, 1);
+diff --git a/libavformat/mpegts.h b/libavformat/mpegts.h
+index 7419054..9ee1639 100644
+--- a/libavformat/mpegts.h
++++ b/libavformat/mpegts.h
+@@ -130,6 +130,10 @@
+ #define STREAM_TYPE_AUDIO_MPEG2     0x04
+ #define STREAM_TYPE_PRIVATE_SECTION 0x05
+ #define STREAM_TYPE_PRIVATE_DATA    0x06
++#define STREAM_TYPE_DSMCC_A         0x0a
++#define STREAM_TYPE_DSMCC_B         0x0b
++#define STREAM_TYPE_DSMCC_C         0x0c
++#define STREAM_TYPE_DSMCC_D         0x0d
+ #define STREAM_TYPE_AUDIO_AAC       0x0f
+ #define STREAM_TYPE_AUDIO_AAC_LATM  0x11
+ #define STREAM_TYPE_VIDEO_MPEG4     0x10

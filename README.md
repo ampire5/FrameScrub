@@ -14,13 +14,32 @@ For editors, reviewers, animators, photographers pulling stills from video — a
 ![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-green)
 ![Stash](https://img.shields.io/badge/works%20with-Stash-8a2be2)
 
-<img src="docs/images/seek.webp" alt="FrameScrub playing CHARGE with the seek-bar preview and keyframe lens">
+<img src="docs/images/seek.webp" alt="FrameScrub showing a synthetic landscape, playback controls and the expanded filmstrip">
 
-<sub><i>CHARGE</i> (Blender Studio, CC BY 4.0) in 4K AV1. Hover the seek bar: a preview of that exact frame and a lens of the keyframes around it.</sub>
+<sub>The expanded filmstrip shows nearby frames around the playhead. The progress bar below it covers the whole video.</sub>
 
 </div>
 
 ---
+
+## Review a recording
+
+Use **Highlights** to find motion in a long recording. **Instant Replay** revisits recent action, and **Camera Mosaic** lets you compare synchronized views. Open the filmstrip with **⌘L** for the final frame choice.
+
+For local files, the control surface cycles embedded audio and text subtitle tracks. Closing the file resets the selections. External subtitle files, bitmap subtitles and ASS styling are outside the current reader.
+
+![From an activity peak in Highlights to a frame saved from the filmstrip](docs/images/guide.svg)
+
+[Roadmap](ROADMAP.md)
+
+## Find and save a frame
+
+1. Press `⌘O` to open a video. If it’s playing, press `Space` to pause.
+2. Press `⌘G`, enter a time such as `0:10` or a frame number such as `f240`, and press Return. Use `,` and `.` to step backward or forward one frame.
+3. Press `⇧⌫` to return to where the jump began. Press it again to return to the frame you just left.
+4. Press `s` to save the current frame. Click the save confirmation to reveal it in Finder.
+
+These are the default Classic shortcuts. Press `?` and search **Keys and Gestures** for your active bindings.
 
 ## Why FrameScrub
 
@@ -44,6 +63,7 @@ FrameScrub is built for folders of hundreds of videos on a NAS.
 - **Shares are first-class.** One read cache per file for every decoder keeps seeks fast over SMB; a share that is asleep or gone gets a clear message, and Return tries again.
 - **Black bars are found and cropped** across the whole file; the window keeps its size, so switching videos never resizes it.
 - **Your Stash library** in Home's sidebar, with progress reported back (see [Stash](#stash)).
+- **Everything search** in Home’s sidebar after you save a connection in Network Everything. Open videos from results or browse matching folders in File View. [Everything setup](docs/reference.md#everything-search)
 
 ## Numbers
 
@@ -87,7 +107,8 @@ MacBook Pro, M4 Max, macOS 27. Reproduce with `scripts/measure-startup.sh` and `
 - Frame stepping both ways, horizontal-scroll scrubbing, Precision Scroll on Logitech mice, scrub audio that plays backward like tape (`⌥M`).
 - Shuttle at 1/2/4/8× forward and backward; reverse playback is silent and loops A-B backward too.
 - **Keyframe lens** on the seek bar: hover for the keyframes ±20 s around that point and how far the nearest ones are; scroll over the bar to walk the preview from keyframe to keyframe, click to go there.
-- **Viewing timeline:** a full-width filmstrip with a time lens (seconds near the playhead, larger intervals towards the ends) and a linear overview for direct seeking. A compact playback capsule appears on hover. The mini filmstrip shows nearby thumbnails and playback position during navigation. Use `⌥⌘L` to show it and `⌥⇧⌘L` to remember it across launches. The playlist slot and `<` / `>` switch files.
+- **Viewing timeline:** press `⌘L` to show or fold the filmstrip. Full Duration maps the whole file across one row. Playhead Focus enlarges the area near playback. While paused, hover to preview a frame without moving the playhead. Filmstrip settings offer **In Window** (default) or **Above Filmstrip** with a separate preview height. An ≈ indicates an approximate picture. In Full Duration and Playhead Focus, scroll over the paused film to refine the frame, hold Shift while dragging for finer control, then release to seek. Escape cancels. Drag the handle to resize the strip or double-click to reset its height. **Crop & Fit** trims the sides of narrow thumbnails. The mini filmstrip shows nearby thumbnails and playback position during navigation. Use `⌥⌘L` to toggle automatic reveals and `⌥⇧⌘L` to pin it across launches. The playlist slot and `<` / `>` switch files.
+- **Highlights:** use the moving contact sheet to browse several times at once, or play short excerpts with Pulse. Heatmap marks measured changes and Flow uses them to propose excerpts. Conveyor keeps the previous and next excerpt beside the playing video. Smart Director is an opt-in experiment for synchronous camera pairs. [Highlights controls](docs/reference.md#highlights)
 - Scene detection: jump to the next scene or back to the start of this one.
 - `⌘G` goes to a time or frame number; `Shift+Backspace` goes back to before the last seek; a frame step shows the frame type (`K`, `I`, `P`, `B`); hold `/` for 2×.
 - A-B loop, cut marks with drag-to-adjust edges and `⌘Z` undo, play only the marked parts.
@@ -98,7 +119,7 @@ MacBook Pro, M4 Max, macOS 27. Reproduce with `scripts/measure-startup.sh` and `
 **Picture**
 - MetalFX upscaling and HDR tone mapping; optional Apple low-latency super resolution and frame interpolation for supported SDR sources.
 - **Temporal Noise Filter** in Display reduces noise at native resolution on supported sources, including 4K and 10-bit HDR. By default it runs once the frame settles after a pause or scrub. If a result is unavailable, the original frame stays visible. While enabled, this filter takes precedence over frame interpolation.
-- **Display cleanup and grain:** debanding, luma-guided chroma cleanup, edge cleanup, and optional SDR grain. Debanding and chroma cleanup run before scaling, and grain runs after scaling and sharpening. Each effect starts off. Press `N` to bypass or restore the filter chain and `⌥N` to open its controls. Split and changed-pixel views show what the filters affect.
+- **Display cleanup and grain:** debanding, luma-guided chroma cleanup, edge cleanup, and optional SDR grain. Debanding and chroma cleanup run before scaling, and grain runs after scaling and sharpening. Each effect starts off. Press `n` to bypass or restore the filter chain and `⌥n` to open its controls. Split and changed-pixel views show what the filters affect.
 - **Subject Focus** uses person detection to soften, darken or desaturate the background. Press `h` to toggle, `H` to cycle the looks and `⌥H` to open the panel and tune a custom look.
 - Per-scene auto colour and vibrance, remembered per file and per folder.
 - Aspect overrides (16:9, 4:3, 2.35:1, square pixels, …).
@@ -289,7 +310,7 @@ Native Swift and AppKit, with SwiftUI for settings and panels.
 | **Decoding** | Its own VideoToolbox pipeline: `VTDecompressionSession` with several frames in flight for H.264 and HEVC (8- and 10-bit); FFmpeg's libavcodec for everything else, AV1 included (VideoToolbox hardware decoding on M3 and later, libdav1d otherwise). |
 | **Frame cache** | Decoded frames live in IOSurface-backed pixel buffers in a cache around the playhead, which a forward and a backward worker keep filled, so stepping either way is a lookup, not a decode. |
 | **Display** | A `CAMetalLayer` with EDR for HDR (HLG and PQ, tone-mapped where the screen can't show it), Core Image for colour, MetalFX upscaling, and VideoToolbox's optional low-latency super resolution and frame interpolation for supported SDR input. |
-| **Audio** | `AVAudioEngine` with a time-pitch unit for playback at any speed and for tape-style scrub audio (FFmpeg's libswresample converts the samples). |
+| **Audio** | `AVAudioEngine` with a time-pitch unit for playback at any speed and for tape-style scrub audio. FFmpeg converts the samples and optionally normalizes playback volume with `dynaudnorm`. |
 | **I/O** | One shared read cache per file for every decoder (playback, backward, thumbnails, audio, export), which keeps seeks over SMB fast. |
 | **Input** | mpv-style `input.conf`, trackpad and wheel gestures, Logitech mice over IOKit HID with [LogiHIDPP](https://github.com/ampire5/LogiHIDPP). |
 | **Structure** | A SwiftPM package with no Xcode project: `FrameScrubCore` (demuxing, decoding, caches, playback, export, with no window code) and the app, on top of the shared packages HomeScreenKit, InfoPanelKit and StashKit. About 20 000 lines of Swift. |
@@ -353,7 +374,8 @@ macOS 26 or later and the Command Line Tools (`xcode-select --install`). FrameSc
 (static, for the Mac's own architecture): the first build downloads the prebuilt ones into `.deps/<arch>`
 (`scripts/deps.sh`), or builds them from source (`scripts/build-deps.sh`, with the tools below) when the recipe has no
 prebuilt archive yet. `DEPS_ARCH=x86_64` before the scripts builds for Intel Macs on Apple Silicon (with `nasm` too; the
-tests then run under Rosetta).
+tests then run under Rosetta). Building FFmpeg from source also requires Xcode with the Metal Toolchain
+(`xcodebuild -downloadComponent MetalToolchain`) for the [Metal deinterlacing filters](third_party/ffmpeg/README.md).
 
 One branch, two toolchains: CI builds arm64 with the newest Xcode and x86_64 (Intel Macs, which stop at macOS 26) with
 Xcode 26. Code for a newer macOS goes under `if #available(macOS 27, *)`, and an API that only the newer SDK has also
@@ -431,7 +453,7 @@ Pull requests are welcome; a full contributing guide is on the roadmap.
 
 ## Roadmap
 
-Next up: subtitles and audio tracks, and more media-server integrations (Plex, Jellyfin, DLNA, HLS). See **[ROADMAP.md](ROADMAP.md)**.
+The [roadmap](ROADMAP.md) separates embedded track support from work on external subtitles and saved selections.
 
 ## Credits
 

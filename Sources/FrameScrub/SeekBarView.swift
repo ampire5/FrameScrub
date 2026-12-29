@@ -59,6 +59,18 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     }
 
     private let timelineSlider = TimelineSlider()
+#if DEBUG
+    var benchVisibleFilm = false
+    var benchFilmCoverage: (cells: Int, ready: Int, unique: Int) {
+        let times = filmLayout.cells.compactMap(\.seconds)
+        let ready = times.compactMap { skimFallback(at: $0)?.image }
+        return (times.count, ready.count, Set(ready.map(ObjectIdentifier.init)).count)
+    }
+    var timelineWorkBench: TimelineWorkBench?
+    var benchMarkGeometry: (marks: [ClosedRange<Int>], leadIns: [ClosedRange<Int>], open: Int?) {
+        (marks, leadIns, openMark)
+    }
+#endif
     private let filmGlass = TimelineGlass(radius: 8)
     private let filmPictures = TimelineInk()
     private let ink = TimelineInk()
@@ -112,7 +124,21 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     var onScrubEnded: (() -> Void)?
     let transport = TransportControls()
     let modeControl = TimelineModeControl()
-    private(set) var filmMode = TimelineFilmMode(rawValue: UserDefaults.standard.integer(forKey: "timeline-film-mode")) ?? .lens
+    private(set) var filmMode = (UserDefaults.standard.object(forKey: "timeline-film-mode") as? Int)
+        .flatMap(TimelineFilmMode.init(rawValue:)) ?? .overview
+    private let grip = FilmstripGrip()
+    private var resizeStart: CGFloat?
+    private var skimDrag: (layout: TimelineFilmLayout, x: CGFloat, moved: Bool)?
+    private var skimSteps = LensScroll()
+    private var skimWheelTime = -Double.infinity
+    var refinementOffset: Int? { wheelTarget?.offset }
+    private var wheelTarget: (x: CGFloat, seconds: Double, offset: Int)?
+    private(set) var skimSeconds: Double?
+    private(set) var previewAboveFilm = UserDefaults.standard.bool(forKey: "timeline-skim-above")
+    private(set) var previewHeight = (UserDefaults.standard.object(forKey: "timeline-skim-height") as? Double)
+        .map { min(360, max(60, $0)) } ?? 176
+    private var canSkim: Bool { cutTimeline == nil && effectiveFilmMode != .segment }
+    private var gripHeight: CGFloat { showsFilmstrip && canSkim ? 18 : 0 }
     private(set) var filmPointer: NSPoint?
     private var pictureAspect: CGFloat = 16.0 / 9
     private var pictureGeometry = DisplayGeometry.identity
@@ -138,12 +164,12 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         : UserDefaults.standard.double(forKey: "timeline-lens-seconds")
     private var lensFocus = UserDefaults.standard.object(forKey: "timeline-lens-focus") == nil ? 0.3
         : UserDefaults.standard.double(forKey: "timeline-lens-focus")
-    private(set) var lensCrop = UserDefaults.standard.object(forKey: "timeline-lens-crop") == nil ? 0.7
+    private(set) var lensCrop = UserDefaults.standard.object(forKey: "timeline-lens-crop") == nil ? 1
         : UserDefaults.standard.double(forKey: "timeline-lens-crop")
     private(set) var thumbnailStretch = UserDefaults.standard.double(forKey: "timeline-thumbnail-stretch")
     private var lensMagnification = UserDefaults.standard.object(forKey: "timeline-lens-magnification") == nil ? 2.75
         : UserDefaults.standard.double(forKey: "timeline-lens-magnification")
-    private var lensDensity = UserDefaults.standard.object(forKey: "timeline-lens-density") == nil ? 2.75
+    private var lensDensity = UserDefaults.standard.object(forKey: "timeline-lens-density") == nil ? 1.37
         : UserDefaults.standard.double(forKey: "timeline-lens-density")
     private var layoutKey: [Double] = []
     private var cachedFilmLayout: TimelineFilmLayout?
@@ -161,6 +187,8 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     private var duration = 0.0
     private var paused = true
     private var frameCount = 0
+    private var frameDescription = ""
+    private(set) var pendingPicture: Int?
     private var position = 0
     private var cached: [ClosedRange<Int>] = []
     private var loopA: Int?
@@ -209,37 +237,55 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         if overviewDrag { return overviewMoved }
         return scrolling
     }
-    private var stripHeight: CGFloat = UserDefaults.standard.object(forKey: "timeline-film-height") == nil ? 48
-        : min(96, max(0, CGFloat(UserDefaults.standard.double(forKey: "timeline-film-height"))))
+    static let defaultFilmHeight: CGFloat = 88
+    private var stripHeight: CGFloat = UserDefaults.standard.object(forKey: "timeline-film-height") == nil ? SeekBarView.defaultFilmHeight
+        : min(200, max(0, CGFloat(UserDefaults.standard.double(forKey: "timeline-film-height"))))
     var keepsControlsForVoiceOver = NSWorkspace.shared.isVoiceOverEnabled
     var keepsControlsWhenPaused = false
     private static let alwaysControlsKey = "timeline-controls-always"
     private(set) var alwaysControls = UserDefaults.standard.bool(forKey: SeekBarView.alwaysControlsKey)
     var hasKeyboardFocus: Bool { containsKeyboardFocus(window?.firstResponder) }
     var retainsPlaybackControls: Bool {
-        alwaysControls || keepsControlsForVoiceOver || keepsControlsWhenPaused || hasKeyboardFocus
+        alwaysControls || keepsControlsForVoiceOver || keepsControlsWhenPaused || hasKeyboardFocus || activityRail != nil
     }
     var filmstripEnabled: Bool { stripHeight > 0 }
     var showsFilmstrip: Bool { filmstripEnabled && (filmRevealed || filmPinned) }
     private var wantsFilm: Bool { showsFilmstrip }
-    var visibleFilmHeight: CGFloat { showsFilmstrip ? stripHeight + Self.extraRailHeight : 0 }
+    private var baseFilmHeight: CGFloat { showsFilmstrip ? stripHeight + Self.extraRailHeight : 0 }
+    var visibleFilmHeight: CGFloat { baseFilmHeight + gripHeight }
     var isThumbnailInteraction: Bool {
-        blocksFilmstripRequests || isAnimatingFilmClick || drag != nil || overviewDrag || scrolling
+        skimDrag != nil || blocksFilmstripRequests || isAnimatingFilmClick || drag != nil || overviewDrag || scrolling
     }
     private var blocksFilmstripRequests: Bool {
-        cutEdgeGesture != nil || drag?.hasMoved == false || markDrag != nil || (scrolling && !scrollHasSought) ||
+        resizeStart != nil || cutEdgeGesture != nil || drag?.hasMoved == false || markDrag != nil || (scrolling && !scrollHasSought) ||
             contextMenuOpen || transport.holding || modeControl.holding
     }
+    private var filmWindowVisible: Bool {
+#if DEBUG
+        if benchVisibleFilm { return true }
+#endif
+        return window?.occlusionState.contains(.visible) == true
+    }
     var allowsReadyFilmstripRequests: Bool {
-        wantsFilm && !isHidden && !blocksFilmstripRequests && alphaValue > 0.01 &&
-            window?.occlusionState.contains(.visible) == true
+        wantsFilm && !isHidden && !blocksFilmstripRequests && alphaValue > 0.01 && filmWindowVisible
     }
     var allowsVisibleFilmstripRequests: Bool { allowsReadyFilmstripRequests && !isAnimatingFilmClick }
     var isInteracting: Bool { isThumbnailInteraction || lensPopover.isShown }
     var isAnimatingFilm: Bool { filmTransition != nil }
     private var isAnimatingFilmClick: Bool { isAnimatingFilm && transitionFrame == nil }
     var previewFrame: Int? { didSet { if oldValue != previewFrame { needsDisplay = true } } }
-    private var timelineBottom: CGFloat { visibleFilmHeight }
+    private var activityRail: ActivityRailView?
+    private var timelineBottom: CGFloat { visibleFilmHeight + (activityRail == nil ? 0 : 15) }
+
+    func setActivityRail(_ rail: ActivityRailView?) {
+        guard activityRail !== rail else { return }
+        activityRail?.removeFromSuperview()
+        activityRail = rail
+        if let rail { addSubview(rail) }
+        onHeightChange?(preferredHeight)
+        needsLayout = true
+        needsDisplay = true
+    }
     private var timeline: NSRect { NSRect(x: 0, y: timelineBottom, width: bounds.width, height: 28) }
     private var showsExpandedModeControl: Bool {
         bounds.width >= transport.preferredWidth + (TimelineModeControl.expandedWidth + 20) * 2
@@ -249,7 +295,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     var preferredHeight: CGFloat { transportBottom + transportHeight + 7 }
     private static let extraRailHeight: CGFloat = 8
     private static let filmFoot: CGFloat = 6 + extraRailHeight
-    private var film: NSRect { filmRect(height: visibleFilmHeight) }
+    private var film: NSRect { filmRect(height: baseFilmHeight) }
 
     private func filmRect(height: CGFloat) -> NSRect {
         NSRect(x: 12, y: height > 0 ? Self.filmFoot : 0, width: max(0, bounds.width - 24),
@@ -278,11 +324,12 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     private var analysisDrawing: AnalysisDrawing?
     private var timelineStatus: String?
     private var cutFilmMode: TimelineFilmMode = .overview
-    private var effectiveFilmMode: TimelineFilmMode { cutTimeline == nil ? filmMode : cutFilmMode }
+    var effectiveFilmMode: TimelineFilmMode { cutTimeline == nil ? filmMode : cutFilmMode }
     private var currentSeconds: Double { virtualTime ?? index?.seconds(forFrame: position) ?? 0 }
 
     func setCutTimeline(_ timeline: VirtualCutTimeline?) {
         cutTimeline = timeline
+        needsLayout = true
         virtualTime = nil
         timelineStatus = nil
         cutFilmMode = .overview
@@ -353,6 +400,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         presentedFilmTime ?? (horizontalFilmScroll ? scrollTime : nil) ?? currentSeconds
     }
     private var filmLayout: TimelineFilmLayout {
+        if let skimDrag { return skimDrag.layout }
         if let markDrag { return markDrag.layout }
         let displayedTime = filmClickProjectionCenter ?? filmDisplayTime
         let key = [Double(film.width), Double(stripHeight), Double(pictureAspect), duration, displayedTime,
@@ -431,6 +479,20 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         modeControl.onSelect = { [weak self] in self?.setFilmMode($0) }
         modeControl.onSettings = { [weak self] in self?.showLensControls() }
         addSubview(modeControl, positioned: .above, relativeTo: transport)
+        grip.onToggle = { [weak self] in self?.configureFilmHeight(Self.defaultFilmHeight) }
+        grip.onResize = { [weak self] delta, end in
+            guard let self else { return }
+            if resizeStart == nil { resizeStart = stripHeight }
+            let value = (resizeStart ?? stripHeight) + delta
+            if end { resizeStart = nil }
+            configureFilmHeight(value, save: false)
+            if end {
+                UserDefaults.standard.set(Double(stripHeight), forKey: "timeline-film-height")
+                updateDesiredImages()
+                updateFilmPointer(window?.mouseLocationOutsideOfEventStream)
+            }
+        }
+        addSubview(grip)
         let holdChanged: () -> Void = { [weak self] in
             self?.showControls(); self?.scheduleControlHide(); self?.updateDesiredImages(); self?.onEnterExit?()
         }
@@ -455,12 +517,15 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             : timeline
         timelineSlider.setAccessibilityHidden(!playbackVisible && !showsFilmstrip)
         filmGlass.frame = NSRect(x: 8, y: 0, width: max(0, bounds.width - 16), height: visibleFilmHeight)
-        filmGlass.isHidden = !showsFilmstrip
+        filmGlass.isHidden = !showsFilmstrip || canSkim
+        grip.isHidden = gripHeight == 0
+        grip.frame = NSRect(x: bounds.midX - 42, y: film.maxY, width: 84, height: gripHeight)
         if collapsingFilm == nil {
             filmPictures.frame = NSRect(x: 0, y: 0, width: bounds.width, height: visibleFilmHeight)
             filmPictures.isHidden = !showsFilmstrip
         }
         let width = transport.fittingWidth(max(0, bounds.width - 24))
+        activityRail?.frame = NSRect(x: track.minX, y: visibleFilmHeight, width: track.width, height: 15)
         transport.frame = NSRect(x: ((bounds.width - width) / 2).rounded(), y: transportBottom,
                                  width: width, height: transportHeight)
         if !showsFilmstrip, let focus = window?.firstResponder as? NSView, focus.isDescendant(of: modeControl) {
@@ -497,7 +562,8 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     }
 
     private func isOverControls(_ point: NSPoint) -> Bool {
-        (!modeControl.isHidden && modeControl.alphaValue > 0.01 && modeControl.frame.contains(point)) ||
+        (!grip.isHidden && grip.frame.contains(point)) ||
+            (!modeControl.isHidden && modeControl.alphaValue > 0.01 && modeControl.frame.contains(point)) ||
             (transport.alphaValue > 0.01 && transport.occupiedRects.contains { $0.contains(point) })
     }
 
@@ -544,6 +610,9 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         filmRevealed = shown
         onFilmVisibilityChange?(showsFilmstrip)
         if !showsFilmstrip {
+            skimDrag = nil
+            resizeStart = nil
+            grip.cancel()
             filmClickProjectionCenter = nil
             cancelCutEdgeGesture()
             cancelMarkDrag()
@@ -665,7 +734,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         filmGlass.layer?.removeAnimation(forKey: FilmstripHandoff.opacityKey)
     }
     func toggleFilmVisibility() {
-        if !filmstripEnabled { stripHeight = 48; UserDefaults.standard.set(48, forKey: "timeline-film-height") }
+        if !filmstripEnabled { stripHeight = Self.defaultFilmHeight; UserDefaults.standard.set(Double(stripHeight), forKey: "timeline-film-height") }
         if showsFilmstrip {
             filmPinned = false; UserDefaults.standard.set(false, forKey: "timeline-film-pinned")
             filmAutoRevealSuppressed = true; setFilmRevealed(false, force: true, previouslyVisible: true)
@@ -678,7 +747,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     }
     func toggleFilmPin() {
         let wasVisible = showsFilmstrip
-        if !filmstripEnabled { stripHeight = 48; UserDefaults.standard.set(48, forKey: "timeline-film-height") }
+        if !filmstripEnabled { stripHeight = Self.defaultFilmHeight; UserDefaults.standard.set(Double(stripHeight), forKey: "timeline-film-height") }
         filmPinned.toggle(); UserDefaults.standard.set(filmPinned, forKey: "timeline-film-pinned")
         filmAutoRevealSuppressed = false
         setFilmRevealed(filmPinned, force: true, previouslyVisible: wasVisible)
@@ -700,13 +769,15 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         cancelMarkDrag()
         stopFilmTransition()
         cancelCutEdgeGesture()
-        drag = nil; cancelFilmScroll()
+        skimDrag = nil; drag = nil; cancelFilmScroll()
         clearHover()
         if cutTimeline == nil {
             filmMode = mode
             if save { UserDefaults.standard.set(mode.rawValue, forKey: "timeline-film-mode") }
         } else { cutFilmMode = mode }
         modeControl.setMode(mode)
+        needsLayout = true
+        onHeightChange?(preferredHeight)
         requestedTimes = []; updateDesiredImages(); needsDisplay = true
         onEnterExit?()
     }
@@ -752,9 +823,18 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             }
         }
     }
+    func configureSkim(above: Bool, height: Double, save: Bool = true) {
+        previewAboveFilm = above
+        previewHeight = height.isFinite ? min(360, max(60, height.rounded())) : 176
+        if save {
+            UserDefaults.standard.set(above, forKey: "timeline-skim-above")
+            UserDefaults.standard.set(previewHeight, forKey: "timeline-skim-height")
+        }
+    }
+
     func configureFilmHeight(_ height: Double, save: Bool = true) {
         guard height.isFinite else { return }
-        let value = CGFloat(min(96, max(36, height))).rounded()
+        let value = CGFloat(min(200, max(36, height))).rounded()
         guard value != stripHeight else { return }
         applyFilmHeight(value, save: save)
     }
@@ -783,6 +863,8 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     func nextKeyboardControl(after responder: NSResponder?, reverse: Bool) -> NSView? {
         var controls: [NSView] = transport.keyboardButtons
         if timelineSlider.acceptsFirstResponder { controls.insert(timelineSlider, at: 1) }
+        if let activityRail, activityRail.acceptsFirstResponder { controls.append(activityRail) }
+        if gripHeight > 0 { controls.append(grip) }
         if showsFilmstrip { controls.append(contentsOf: modeControl.keyboardControls) }
         if let index = controls.firstIndex(where: { $0 === responder }) {
             let next = index + (reverse ? -1 : 1)
@@ -792,6 +874,10 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     }
 
     func handleKeyboardControl(_ event: NSEvent, responder: NSView) -> Bool {
+        if let activityRail, responder === activityRail {
+            if event.keyCode == 123 { _ = activityRail.accessibilityPerformDecrement(); return true }
+            if event.keyCode == 124 { _ = activityRail.accessibilityPerformIncrement(); return true }
+        }
         if responder === timelineSlider {
             if event.keyCode == 123 { _ = timelineSlider.accessibilityPerformDecrement(); return true }
             if event.keyCode == 124 { _ = timelineSlider.accessibilityPerformIncrement(); return true }
@@ -816,19 +902,39 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             pictureAspect = aspect.isFinite && aspect > 0 ? aspect : 16.0 / 9
         }
         self.duration = duration.isFinite ? max(0, duration) : 0
+        let resumed = !paused && self.paused
         let newlyPaused = paused && !self.paused
         self.paused = paused
         if newlyPaused { requestedTimes = [] }
+        if resumed, skimDrag == nil, skimSeconds != nil || wheelTarget != nil { clearHover() }
     }
     func update(frameCount: Int, position: Int, cached: [ClosedRange<Int>], loopA: Int?, loopB: Int?,
                 marks: [ClosedRange<Int>] = [], leadIns: [ClosedRange<Int>] = [], openMark: Int? = nil, text: String) {
-        if position != self.position { filmClickProjectionCenter = nil }
+        if position != self.position {
+            filmClickProjectionCenter = nil
+            if skimSeconds == nil, let wheelTarget, index?.frameNumber(forSeconds: wheelTarget.seconds) != position {
+                self.wheelTarget = nil
+            }
+        }
         self.frameCount = frameCount; self.position = position; self.cached = cached
         if let transitionFrame, position != transitionFrame { stopFilmTransition() }
         self.loopA = loopA; self.loopB = loopB; self.marks = marks; self.leadIns = leadIns; self.openMark = openMark
-        timelineSlider.setAccessibilityValueDescription(text)
+        frameDescription = text
+        updateTimelineAccessibilityDescription()
         updateDesiredImages()
         if playbackVisible || wantsFilm { needsDisplay = true }
+    }
+
+    func setPendingPicture(_ frame: Int?) {
+        guard pendingPicture != frame else { return }
+        pendingPicture = frame
+        updateTimelineAccessibilityDescription()
+        if playbackVisible || wantsFilm { needsDisplay = true }
+    }
+
+    private func updateTimelineAccessibilityDescription() {
+        let description = pendingPicture == nil ? frameDescription : "\(frameDescription) · Waiting for picture"
+        timelineSlider.setAccessibilityValueDescription(description)
     }
     private func seekFromAccessibility(to seconds: Double) -> Bool {
         guard seconds.isFinite, let onFilmSeek else { return false }
@@ -839,6 +945,19 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         onFilmSeek(target)
         NSAccessibility.post(element: timelineSlider, notification: .valueChanged)
         return true
+    }
+
+    private func cellTime(at seconds: Double) -> Double {
+        if canSkim, !samplesFilmstripByTime, let index, index.isExact {
+            let time = index.seconds(forFrame: index.frameNumber(forSeconds: seconds))
+            if images[time] != nil { return time }
+        }
+        return imageTime(seconds)
+    }
+
+    func skimFallback(at seconds: Double) -> (image: CGImage, seconds: Double)? {
+        let time = cellTime(at: seconds)
+        return images[time].map { ($0.source, time) }
     }
 
     /// Bucket storyboard samples by time and ordinary video samples by their reusable keyframe.
@@ -865,6 +984,16 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             guard let seconds = cell.seconds else { continue }
             let key = imageTime(seconds)
             if !times.contains(key) { times.append(key) }
+        }
+        // First cover the row cheaply. Only repeated keyframes need a distinct indexed
+        // picture. Keep one representative per group and at most one request per cell.
+        if paused, canSkim, !samplesFilmstripByTime, let index, index.isExact, times.count < layout.cells.count {
+            var groups = Set<Double>()
+            for cell in layout.cells {
+                guard let seconds = cell.seconds, !groups.insert(imageTime(seconds)).inserted else { continue }
+                let detail = index.seconds(forFrame: index.frameNumber(forSeconds: seconds))
+                if !times.contains(detail) { times.append(detail) }
+            }
         }
         let missing = times.filter { images[$0] == nil }
         if missing != requestedTimes, cutTimeline == nil, (isAnimatingFilmClick || filmSettle > 0),
@@ -1018,7 +1147,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         thumbnailDwell?.cancel(); thumbnailDwell = nil
         images.removeAll(); imageOrder.removeAll(); requestedTimes = []; requestedReadyTimes = []
         cutPosters.removeAll(); cutPosterOrder.removeAll()
-        drag = nil; overviewDrag = false
+        skimDrag = nil; drag = nil; overviewDrag = false
         clearHover()
         cancelFilmScroll()
         needsDisplay = true
@@ -1060,11 +1189,13 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         updateDesiredImages()
     }
     func cancelInteraction() {
+        resizeStart = nil
+        grip.cancel()
         filmClickProjectionCenter = nil
         cancelCutEdgeGesture()
         cancelMarkDrag()
         stopFilmTransition()
-        drag = nil; overviewDrag = false
+        skimDrag = nil; drag = nil; overviewDrag = false
         clearHover()
         cancelFilmScroll()
         updateFilmPointer(nil)
@@ -1073,8 +1204,10 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         needsDisplay = true
     }
     func refreshVisibility() {
-        if window?.occlusionState.contains(.visible) != true || alphaValue <= 0.01 {
+        if !filmWindowVisible || alphaValue <= 0.01 {
             finishFold()
+            skimDrag = nil
+            clearHover()
             cancelCutEdgeGesture()
             cancelMarkDrag()
             stopFilmTransition()
@@ -1089,6 +1222,11 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     }
     private func drawSurface() {
         guard wantsFilm || playbackVisible else { return }
+#if DEBUG
+        let measured = timelineWorkBench
+        let started = measured.map { _ in StartupTrace.threadCPU() } ?? 0
+        defer { measured?.surfacePaint.append(StartupTrace.threadCPU() - started) }
+#endif
         if !wantsFilm {
             NSColor(white: 0, alpha: 0.58).setFill()
             let plate = NSRect(x: 0, y: 0, width: bounds.width, height: timeline.maxY)
@@ -1104,7 +1242,9 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         }
         guard playbackVisible else { return }
         drawPositionRanges(in: track)
-        let text = if cutTimeline != nil, let timelineStatus {
+        let text = if let pendingPicture {
+            "→ \(pendingPicture.formatted())"
+        } else if cutTimeline != nil, let timelineStatus {
             "\(timelineStatus) · \(TimelinePositionText.position(currentSeconds, duration: duration))"
         } else { timelineStatus ?? compactTime(currentSeconds) }
         let time = text as NSString
@@ -1170,6 +1310,11 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     }
     private func drawFilmPictures() {
         guard duration > 0, wantsFilm || collapsingFilm != nil else { return }
+#if DEBUG
+        let measured = timelineWorkBench
+        let started = measured.map { _ in StartupTrace.threadCPU() } ?? 0
+        defer { measured?.picturePaint.append(StartupTrace.threadCPU() - started) }
+#endif
         let layout = collapsingFilm?.layout ?? cutEdgeGesture?.layout ?? filmLayout
         let rect = collapsingFilm?.rect ?? film
         NSGraphicsContext.saveGraphicsState()
@@ -1196,20 +1341,25 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         NavigationJourney.drawProgress(in: progress, time: currentSeconds, duration: duration,
                                        origin: navigationJourney?.origin, hover: overviewHoverFraction, prominent: true)
         let head = filmHead(in: layout)
-        if cutEdges == nil, !isDraggingMark {
+        if !canSkim, cutEdges == nil, !isDraggingMark {
             FilmstripRuler.draw(in: film, projection: layout.lens, around: filmDisplayTime, avoiding: markers.map(\.rect))
         }
-        if let cursorX = filmCursorX, abs(cursorX - head) > 3 {
+        if let skimSeconds, duration > 0 {
+            NSColor.systemYellow.setFill()
+            NSRect(x: progress.minX + progress.width * skimSeconds / duration - 1, y: 1, width: 2, height: 11).fill()
+        }
+        if let cursorX = filmCursorX, skimSeconds != nil || abs(cursorX - head) > 3 {
             drawFilmCursor(at: cursorX)
         }
         FilmstripPlayhead.draw(x: head, bottom: film.minY, top: film.maxY)
-        drawFilmReadouts(in: layout, head: head)
+        if !canSkim { drawFilmReadouts(in: layout, head: head) }
     }
 
     private func drawFilmReadouts(in layout: TimelineFilmLayout, head: CGFloat) {
         let y = cutEdges == nil ? film.minY + 3 : film.minY + 13
         let row = NSRect(x: film.minX, y: y, width: film.width, height: film.maxY - y)
-        guard let readout = FilmstripReadout(time: currentSeconds, duration: duration, anchor: head, in: row),
+        guard let readout = FilmstripReadout(time: currentSeconds, duration: duration, anchor: head, in: row,
+                                           pendingFrame: pendingPicture),
               readout.timeRect.height + 1 <= row.height else { return }
         let target: (text: String, x: CGFloat)?
         if let fraction = overviewHoverFraction {
@@ -1241,7 +1391,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             }
         }
         var frames: [String] = []
-        if cutTimeline == nil, frameCount > 0 {
+        if pendingPicture == nil, cutTimeline == nil, frameCount > 0 {
             let current = position.formatted()
             let last = (frameCount - 1).formatted()
             frames = ["Frame \(current) / \(index?.isExact == true ? "" : "≈")\(last)", "Fr \(current)"]
@@ -1266,11 +1416,12 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             guard let seconds = cell.seconds else { continue }
             let rect = NSRect(x: film.midX + CGFloat(cell.offset - cell.width / 2 + filmStretch), y: film.minY,
                               width: max(0, CGFloat(cell.width) - 2), height: film.height)
-            FilmstripThumbnail.drawBackground(in: rect)
             let span = cutTimeline?.location(at: seconds)?.spanIndex
-            if let image = images[imageTime(seconds)]?.picture ?? span.flatMap({ cutPosters[$0] }) {
+            if let image = images[cellTime(at: seconds)]?.picture ?? span.flatMap({ cutPosters[$0] }) {
                 FilmstripThumbnail.draw(image, geometry: pictureGeometry, in: rect, opacity: 1,
-                                        cropSides: cell.cropped, cropAmount: cell.cropAmount, stretch: thumbnailStretch)
+                                        cropSides: cell.cropped, cropAmount: cell.cropAmount, stretch: thumbnailStretch, alignBottom: canSkim)
+            } else {
+                FilmstripThumbnail.drawBackground(in: rect)
             }
         }
         let filmX: (Double) -> CGFloat = { self.film.midX + CGFloat(layout.lens.offset(for: $0)) }
@@ -1465,8 +1616,8 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         let line = NSRect(x: x - 0.5, y: film.minY + 1, width: 1, height: max(0, film.height - 2))
         NSColor(white: 0, alpha: 0.8).setFill()
         line.insetBy(dx: -0.5, dy: 0).fill()
-        NSColor(white: 1, alpha: 0.78).setFill()
-        line.fill()
+        NSColor.systemYellow.setFill()
+        line.insetBy(dx: -0.5, dy: 0).fill()
     }
     private func compactTime(_ seconds: Double) -> String {
         let value = Int(max(0, seconds.isFinite ? seconds : 0))
@@ -1560,6 +1711,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         if !modeControl.isHidden, modeControl.alphaValue > 0.01, modeControl.frame.contains(local) {
             return modeControl.hitTest(local)
         }
+        if !grip.isHidden, grip.frame.contains(local) { return grip }
         if let control = transport.hitTest(local) { return control }
         guard let hit = super.hitTest(point) else { return nil }
         guard hit === self else { return hit }
@@ -1568,7 +1720,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
     }
     override func mouseEntered(with event: NSEvent) {
         pointerInside = true
@@ -1576,19 +1728,40 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
     }
     override func mouseExited(with event: NSEvent) {
         pointerInside = false
-        clearHover()
+        if skimDrag == nil { clearHover() }
         updateFilmPointer(event.locationInWindow)
         scheduleControlHide(); onEnterExit?(); needsDisplay = true
     }
-    private func clearHover() {
+    private func clearHover(keepingWheelTarget: Bool = false) {
         let hadTarget = hovering || filmPointer != nil || overviewHoverFraction != nil
         hovering = false; filmPointer = nil; overviewHoverFraction = nil
+        skimSeconds = nil
+        if !keepingWheelTarget { wheelTarget = nil }
+        skimSteps = LensScroll()
         if hadTarget { onHover?(nil); needsDisplay = true }
     }
     private func filmTarget(at x: CGFloat, in layout: TimelineFilmLayout) -> Double {
         layout.lens.time(at: Double(x - film.midX))
     }
+    @discardableResult func cancelSkim() -> Bool {
+        guard skimDrag != nil || skimSeconds != nil || wheelTarget != nil else { return false }
+        skimDrag = nil
+        clearHover()
+        updateDesiredImages()
+        scheduleControlHide()
+        return true
+    }
+
+    private func showSkim(_ seconds: Double, at point: NSPoint) {
+        let target = min(duration, max(0, seconds))
+        skimSeconds = target
+        filmPointer = NSPoint(x: film.midX + filmLayout.lens.offset(for: target), y: point.y)
+        onHover?(target / duration)
+        needsDisplay = true
+    }
+
     private func updateHover(at point: NSPoint) {
+        if skimDrag != nil { return }
         guard duration > 0, !isInteracting, !isOverControls(point), seekArea.contains(point) else {
             clearHover(); return
         }
@@ -1599,10 +1772,18 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         hovering = !wantsFilm || point.y < film.minY
         overviewHoverFraction = nil
         if wantsFilm, point.y >= film.minY {
+            if cutTimeline == nil {
+                guard paused || canSkim else { clearHover(); return }
+                if let wheelTarget, abs(wheelTarget.x - point.x) < 2 { return }
+                wheelTarget = nil
+                showSkim(filmTarget(at: point.x, in: filmLayout), at: point)
+                return
+            }
             let seconds = filmTarget(at: point.x, in: filmLayout)
             filmPointer = point
             onHover?(seconds / duration)
         } else {
+            skimSeconds = nil; wheelTarget = nil
             filmPointer = nil
             let fraction = fraction(point.x)
             if wantsFilm { overviewHoverFraction = fraction }
@@ -1648,7 +1829,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             cancelFilmstripRequests()
             return
         }
-        if wantsFilm, point.y >= film.maxY - 18,
+        if onEditFragment != nil, wantsFilm, point.y >= film.maxY - 18,
            let marker = cutMarkers(in: filmLayout).first(where: { $0.rect.contains(point) }) {
             clearHover()
             onEditFragment?(marker.span)
@@ -1670,6 +1851,16 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
                 let offset = clickedLayout.lens.offset(for: index.seconds(forFrame: target.handle.frame))
                 markDrag = (target.handle, clickedLayout, point.x, offset - Double(point.x - film.midX), false)
                 clearHover()
+                return
+            }
+            if canSkim, !event.modifierFlags.contains(.option) {
+                stopFilmTransition()
+                if !paused { onFilmScrubBegan?() }
+                skimDrag = (clickedLayout, point.x, false)
+                let hovered = filmPointer.flatMap { abs($0.x - point.x) < 0.001 ? skimSeconds : nil }
+                let target = wheelTarget.flatMap { abs($0.x - point.x) < 2 ? $0.seconds : nil }
+                    ?? hovered ?? filmTarget(at: point.x, in: clickedLayout)
+                showSkim(target, at: point)
                 return
             }
             pressedFilmTarget = (filmTarget(at: point.x, in: clickedLayout), clickedLayout.lens.center)
@@ -1716,6 +1907,16 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             needsDisplay = true
             return
         }
+        if let skimDrag, let skimSeconds {
+            guard skimDrag.moved || abs(point.x - skimDrag.x) >= 3 else { return }
+            wheelTarget = nil
+            let fine = event.modifierFlags.contains(.shift)
+            let seconds = fine ? skimSeconds + Double(point.x - skimDrag.x) * duration / max(1, film.width) / 10
+                : filmTarget(at: point.x, in: skimDrag.layout)
+            self.skimDrag = (skimDrag.layout, point.x, true)
+            showSkim(seconds, at: point)
+            return
+        }
         if var drag {
             let wasMoving = drag.hasMoved
             drag.move(to: point.x, at: event.timestamp,
@@ -1737,6 +1938,22 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         }
     }
     override func mouseUp(with event: NSEvent) {
+        if skimDrag != nil, let target = skimSeconds {
+            skimDrag = nil
+            // Close the overlay but keep the refined time through stationary tracking events
+            // and repeated clicks, even if seeking recenters the projection.
+            let point = convert(event.locationInWindow, from: nil)
+            clearHover(keepingWheelTarget: wheelTarget?.seconds == target && film.contains(point))
+            if previewsSeekFrames, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let onFilmClickPreview {
+                onFilmClickPreview(target)
+            } else {
+                onFilmSeek?(target)
+            }
+            updateDesiredImages()
+            updateFilmPointer(event.locationInWindow)
+            scheduleControlHide()
+            return
+        }
         let completedDrag = drag?.hasMoved == true || (overviewDrag && overviewMoved)
         if let gesture = cutEdgeGesture {
             cutEdgeGesture = nil
@@ -1769,7 +1986,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         } else if let drag, allowsFilmDragMotion {
             finishFilmDrag(drag, timestamp: event.timestamp)
         }
-        drag = nil; overviewDrag = false; requestedTimes = []
+        skimDrag = nil; drag = nil; overviewDrag = false; requestedTimes = []
         if completedDrag { onScrubEnded?() }
         updateDesiredImages(); needsDisplay = true; scheduleControlHide()
         updateFilmPointer(event.locationInWindow)
@@ -1867,6 +2084,26 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         if transport.handleVolumeScroll(event) { return }
         let point = convert(event.locationInWindow, from: nil)
         let continuingMomentum = horizontalFilmScroll && !event.momentumPhase.isEmpty
+        let horizontalPan = event.hasPreciseScrollingDeltas && abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+        if wantsFilm, canSkim, paused || (!horizontalPan && !horizontalFilmScroll),
+           film.contains(point), !isOverControls(point), duration > 0,
+           !event.modifierFlags.contains(.option), !continuingMomentum, let index, frameCount > 0 {
+            guard skimDrag == nil, event.momentumPhase.isEmpty, !event.phase.contains(.cancelled) else { return }
+            let dy = Double(event.scrollingDeltaY)
+            let sample = ScrollSample(deltaX: Double(event.scrollingDeltaX), deltaY: event.hasPreciseScrollingDeltas ? dy : -dy,
+                precise: event.hasPreciseScrollingDeltas, momentum: false,
+                began: event.phase.contains(.began) || event.timestamp - skimWheelTime > 0.2, time: event.timestamp, modifiers: [])
+            skimWheelTime = event.timestamp
+            let steps = skimSteps.steps(for: sample)
+            guard steps != 0 else { return }
+            let previous = wheelTarget.flatMap { abs($0.x - point.x) < 2 ? $0 : nil }
+            let from = index.frameNumber(forSeconds: previous?.seconds ?? filmTarget(at: point.x, in: filmLayout))
+            let frame = min(frameCount - 1, max(0, from + steps))
+            let seconds = index.seconds(forFrame: frame)
+            wheelTarget = (point.x, seconds, (previous?.offset ?? 0) + frame - from)
+            showSkim(seconds, at: point)
+            return
+        }
         if wantsFilm, duration > 0, continuingMomentum || (seekArea.contains(point) && !isOverControls(point)) {
             let dx = Double(event.scrollingDeltaX), dy = Double(event.scrollingDeltaY)
             if !event.momentumPhase.isEmpty {
@@ -2029,7 +2266,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
         menu.delegate = self
         let point = convert(event.locationInWindow, from: nil)
         let seconds = wantsFilm ? filmTarget(at: point.x, in: filmLayout) : fraction(point.x) * duration
-        if let span = cutTimeline?.location(at: seconds)?.spanIndex {
+        if onEditFragment != nil, let span = cutTimeline?.location(at: seconds)?.spanIndex {
             let item = NSMenuItem(title: "Edit This Fragment", action: #selector(editFragment(_:)), keyEquivalent: "")
             item.target = self; item.tag = span; menu.addItem(item)
             menu.addItem(.separator())
@@ -2094,6 +2331,9 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             panel.onChange = { [weak self] seconds, focus, crop, magnification, density in
                 self?.configureLens(seconds: seconds, focus: focus, crop: crop, magnification: magnification, density: density)
             }
+            panel.onSkimChange = { [weak self] above, height in
+                self?.configureSkim(above: above, height: height)
+            }
             panel.onHeightChange = { [weak self] in self?.configureFilmHeight($0) }
             panel.onStretchChange = { [weak self] in self?.configureThumbnailStretch($0) }
             panel.onMiniSizeChange = { [weak self] width, height in self?.onMiniFilmSizeChange?(width, height) }
@@ -2120,6 +2360,7 @@ final class SeekBarView: NSView, NSMenuDelegate, NSPopoverDelegate {
             lensPopover.contentViewController = panel
             lensPopover.behavior = .transient; lensPopover.delegate = self
         }
+        panel.setSkim(above: previewAboveFilm, height: previewHeight)
         panel.setValues(seconds: lensSeconds, focus: lensFocus, crop: lensCrop,
                         magnification: lensMagnification, density: lensDensity, mode: effectiveFilmMode,
                         height: Double(stripHeight), stretch: thumbnailStretch)

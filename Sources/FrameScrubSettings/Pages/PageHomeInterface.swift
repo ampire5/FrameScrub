@@ -10,7 +10,7 @@ extension SettingsPanel {
                         symbol: "rectangle.stack.badge.play",
                         description: "When launched without a video, open Home or restore the saved File View tabs. Default Home."),
                 .number("home-card-size", "Card size (⌘= / ⌘−)", unit: "pt", step: 20, symbol: "square.grid.2x2",
-                        description: "60–480, default 220."),
+                        description: "60–960, default 220."),
                 .toggle("home-sidebar", "Sidebar (⌃⌘S)", symbol: "sidebar.left", description: "Default on."),
                 .choice("icon-set", "Icons", IconSet.allCases.map { ($0.rawValue, $0.title) }, symbol: "star",
                         description: "The set the line icons are drawn from. Takes effect at the next launch. "

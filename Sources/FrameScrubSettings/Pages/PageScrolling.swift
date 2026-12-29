@@ -1,3 +1,4 @@
+import MouseContract
 import FrameScrubCore
 import SettingsKit
 
@@ -12,8 +13,27 @@ extension SettingsPanel {
             SettingsSection("Mouse movement", rows: [
                 .toggle("mouse-scrub-auto", "Enable mouse scrub when opening a video", symbol: "cursorarrow.motionlines",
                         description: "Default off."),
-                .number("mouse-scrub-sensitivity", "Mouse scrub sensitivity", unit: "×", step: 0.01, symbol: "ruler",
-                        description: "0.05–10, default 0.25. Use ↑/↓ to adjust by 0.01×.")
+                .number(LegacyPointingPreferences.motionSeconds, "Fallback · Seconds per stroke", unit: "s", step: 0.1, symbol: "timer",
+                        description: "Default 1 s. MouseService profiles take precedence. Set to 0 to use general sensitivity when no profile is available."),
+                .number(LegacyPointingPreferences.motionUnits, "Fallback · Calibrated stroke", unit: "units", step: 1, symbol: "ruler",
+                        description: "Measured horizontal input travel at your current DPI (240–24000). The default of 0 uses general mouse sensitivity."),
+                .toggle(LegacyPointingPreferences.motionAcceleration, "Fallback · Accelerate fast movement", symbol: "speedometer",
+                        description: "Off by default for linear travel. Enable after calibrating your stroke."),
+                .number(LegacyPointingPreferences.motionThreshold, "Fallback · Acceleration threshold", unit: "units/s", step: 500, symbol: "gauge.with.dots.needle.33percent",
+                        description: "Horizontal input speed. Raise to keep more movement linear. Range 100–200000, default 12000 units/s."),
+                .number(LegacyPointingPreferences.motionGain, "Fallback · Maximum gain", unit: "×", step: 0.1, symbol: "speedometer",
+                        description: "1–2.5×, default 2.5×. Gain rises gradually up to three times the threshold speed."),
+                .toggle(LegacyPointingPreferences.timedWheelAcceleration, "Fallback · Accelerate timed wheel steps", symbol: "dial.medium",
+                        description: "On by default. One frame per slow step. MouseService profile preferences take precedence."),
+                .number("mouse-scrub-sensitivity", "Mouse scrub sensitivity", unit: "×", step: 0.001, symbol: "ruler",
+                        description: "0.001–10, default 0.25. Try 0.02× for fine control. Use ↑/↓ for 0.001× steps. Independent of cursor and trackpad speed.")
+            ]),
+            SettingsSection("Ring shuttle", rows: [
+                .choice("ring-shuttle-step", "Speed step below 1×",
+                        RingShuttle.Step.allCases.map { (word: $0.rawValue, title: $0.rawValue + "×") },
+                        symbol: "dial.medium", description: "Each click changes speed in either direction. Default 0.05×. With 0.02× steps, playback starts at 0.04× to support audio."),
+                .toggle("ring-shuttle-keep-playing", "Keep playing on release", symbol: "play.circle",
+                        description: "Default off. While holding the shuttle button, click the right mouse button to change this choice for one release. The centre always pauses.")
             ]),
             SettingsSection("Trackpad and wheel", rows: [
                 .number("scrub-px-per-frame", "Points per frame", unit: "pt", step: 0.5, symbol: "ruler",
@@ -26,6 +46,8 @@ extension SettingsPanel {
                             .number("scrub-accel-max", "Fastest accelerated scrub", unit: "fps", step: 10,
                                     description: "30–2000, default 240."),
                         ]),
+                .toggle("scrub-sequential", "Prefer frame-by-frame scrubbing", symbol: "film",
+                        description: "Show ready frames in order and skip ahead when the cache or display falls behind. Default off."),
                 .number("scrub-fast-multiplier", "Fast scrub", unit: "×", step: 1, symbol: "forward",
                         description: "How many times faster the fast scrub binding goes. 1–100, default 10."),
                 .toggle("scrub-invert", "Invert scrub direction", symbol: "arrow.left.arrow.right",

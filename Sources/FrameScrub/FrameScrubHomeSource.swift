@@ -38,7 +38,26 @@ import HomeScreenModel
     }
 
     weak var view: HomeBrowserView?
+    private lazy var startPage: HomeStartPage = {
+        let page = HomeStartPage(frame: .zero)
+        page.navigate = { [weak self] in self?.view?.show($0, selecting: nil) }
+        page.play = { [weak self] url in
+            guard let self else { return }
+            let recent = BrowserLocation.source(HomeRecent.source)
+            onOpen?(url, recent, sort(for: recent))
+        }
+        return page
+    }()
+
+    func configureStartPage(in home: HomeView) {
+        home.configureTabSources([HomeStartPage.id: ("New Tab", "house"),
+                                  HomeRecent.source: ("Recent", "clock"),
+                                  HomeFavorites.sourceID: ("Favorites", "star")], start: HomeStartPage.id)
+        home.onHome = { [weak self] in self?.view?.show(HomeStartPage.location, selecting: nil) }
+    }
+
     var catalogs: [String: PluginCatalogSource] = [:]
+    var canEditCuts = false
     var onCut: ((PluginCatalogSource, String, Bool) -> Void)?
     var onCatalogNavigation: (() -> Void)?
     var onSidebarChange: (() -> Void)?
@@ -54,6 +73,7 @@ import HomeScreenModel
     /// A video card opened (any click: one window), from Recent or from a folder, with the sort it was shown in.
     var onOpen: ((URL, BrowserLocation, BrowserSort) -> Void)?
     /// A card's menu item: `finder`, `copy`, and Recent's `remove`.
+    var onContactSheet: ((URL, BrowserLocation) -> Void)?
     var onMenu: ((URL, String) -> Void)?
 
     private let recentURLs: () -> [URL]
@@ -64,16 +84,37 @@ import HomeScreenModel
     private let folderMonitor = FolderChangeMonitor()
     private let favorites = FolderFavorites()
     private var watchingVisible = true
-    private var thumbnailsPaused = false
+    var onPausePreviews: ((Bool) -> Void)?
+    // Two 28-video folders at 480×270 RGBA take 27.7 MiB in --verify-cover.
+    // Seed the aspect fit before the first layout. PictureQueue still validates the file.
+    private final class Poster {
+        let date: Date
+        let size: Int64
+        let image: CGImage
+        init(_ date: Date, _ size: Int64, _ image: CGImage) {
+            self.date = date
+            self.size = size
+            self.image = image
+        }
+    }
+    private let warmPosters: NSCache<NSString, Poster> = {
+        let cache = NSCache<NSString, Poster>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+
+    private var thumbnailsPaused = false {
+        didSet { if thumbnailsPaused != oldValue { onPausePreviews?(thumbnailsPaused) } }
+    }
     /// Recent's pictures: the last frame seen in each file (`ThumbnailStore`), a keyframe where it was left for those
     /// without one. A folder's: a keyframe near a tenth of each video, kept apart (`posters`, more of them, smaller).
     private let recentPictures: PictureQueue
+    func posterStore(recent: Bool) -> ThumbnailStore { recent ? recentPictures.store : folderPictures.store }
     private let folderPictures: PictureQueue
     /// Facts (size, codec, rate, length) found while making pictures, by path; kept across runs (`FileFactsStore`).
     private var facts: [String: FileFacts] = [:]
     private var positions: [String: ResumeEntry] = [:]
     private let factsStore = FileFactsStore.shared
-    private var metadataInspector: MediaMetadataInspector?
     /// The sorts of Recent and the app's lists, for this run; a folder's are kept (`folderSorts`).
     private var sorts: [BrowserLocation: BrowserSort] = [:]
     private let folderSorts: FolderSorts
@@ -136,6 +177,10 @@ import HomeScreenModel
         for queue in [recentPictures, folderPictures] {
             queue.onPicture = { [weak self] id, image in
                 guard let self, let view, !view.isHiddenOrHasHiddenAncestor else { return }
+                if id.hasPrefix("/"), let entry = view.pilotEntry(id), let date = entry.date, let size = entry.size {
+                    warmPosters.setObject(Poster(date, size, image), forKey: id as NSString,
+                                          cost: image.bytesPerRow * image.height)
+                }
                 view.setImage(image, for: id)
 #if DEBUG
                 if let benchRecentPicture, id.hasPrefix("recent:"), view.visibleIDs.contains(id) {
@@ -426,6 +471,11 @@ import HomeScreenModel
             }
             folderVideos = videos
             inViewVideos = inView
+            for id in ids {
+                guard let poster = warmPosters.object(forKey: id as NSString), let entry = view.pilotEntry(id),
+                      entry.date == poster.date, entry.size == poster.size else { continue }
+                view.setImage(poster.image, for: id)
+            }
             folderPictures.want(ids.filter { $0.hasPrefix("/") }, rest: thumbnailsPaused ? [] : videos,
                                 allowGeneration: !thumbnailsPaused)
             wantFolderCards(ids, in: folder)
@@ -651,21 +701,32 @@ import HomeScreenModel
     // MARK: Cards
 
     func menu(for entry: BrowserEntry, in location: BrowserLocation) -> [HomeMenuItem] {
-        if catalog(location) != nil { return [HomeMenuItem(id: "edit-virtual-cut", title: "Edit Cut…")] }
+        if catalog(location) != nil { return canEditCuts ? [HomeMenuItem(id: "edit-virtual-cut", title: "Edit Cut…")] : [] }
         let selection = menuSelection(for: entry)
         let fileItems = FileViewClipboard.folder(in: location) == nil ? [] : fileMenu(for: selection)
         if fileItems.count > 0, selection.count > 1 { return fileItems }
         var items = [HomeMenuItem(id: "information", title: "File Information…"),
                      HomeMenuItem(id: "finder", title: "Show in Finder"), HomeMenuItem(id: "copy", title: "Copy Path")]
+        if canShowContactSheet(entry, in: location) {
+            items.append(HomeMenuItem(id: "poster-slot", title: "Choose Poster…"))
+            items.append(HomeMenuItem(id: "similar", title: "Find Similar Videos…"))
+            items.insert(HomeMenuItem(id: "play-video", title: "Play Video  ↩"), at: 0)
+            items.insert(HomeMenuItem(id: "contact-sheet", title: "Open Contact Sheet"), at: 0)
+        }
         if !entry.isFile { items.removeAll { $0.id == "information" } }
         if entry.kind == .folder || entry.kind == .place { items.append(favoriteMenu(for: entry.url)) }
         if location == .source(HomeRecent.source) { items.append(HomeMenuItem(id: "remove", title: "Remove from Recent")) }
         return items + fileItems
     }
 
+    func canShowContactSheet(_ entry: BrowserEntry, in location: BrowserLocation) -> Bool {
+        entry.isFile && entry.url.isFileURL && !entry.isDimmed &&
+            (location == .source(HomeRecent.source) || FileViewClipboard.folder(in: location) != nil)
+    }
+
     func perform(_ item: String, on entry: BrowserEntry, in location: BrowserLocation) {
         if let catalog = catalog(location) {
-            if item == "edit-virtual-cut" { onCut?(catalog, entry.id, true) }
+            if canEditCuts, item == "edit-virtual-cut" { onCut?(catalog, entry.id, true) }
             return
         }
         if entry.kind == .folder || entry.kind == .place, performFavoriteMenu(item, for: entry.url) { return }
@@ -677,9 +738,12 @@ import HomeScreenModel
             default: break
             }
         }
-        if item == "information", entry.isFile {
-            if metadataInspector == nil { metadataInspector = MediaMetadataInspector() }
-            metadataInspector?.show(entry)
+        if item == "play-video", canShowContactSheet(entry, in: location) {
+            onOpen?(entry.url, location, view?.pilotSort ?? sort(for: location))
+        } else if item == "contact-sheet", canShowContactSheet(entry, in: location) {
+            onContactSheet?(entry.url, location)
+        } else if item == "information", entry.isFile {
+            MediaMetadataInspector.shared.show(entry)
         } else { onMenu?(entry.url, item) }
     }
 
@@ -813,6 +877,10 @@ import HomeScreenModel
     }
 
     func info(for source: String) -> HomeSourceInfo {
+        if source == HomeStartPage.id {
+            startPage.present(recentURLs(), recent: recentPictures.store, posters: folderPictures.store, positions: resumeStore)
+            return HomeSourceInfo(title: "New Tab", page: startPage)
+        }
         if source == Self.everythingID { return HomeSourceInfo(title: "Everything", page: everythingPage) }
         if source == HomeFavorites.sourceID {
             return HomeSourceInfo(title: "Favorites", noun: "folder",

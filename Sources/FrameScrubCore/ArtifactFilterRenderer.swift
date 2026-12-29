@@ -98,7 +98,7 @@ public final class ArtifactFilterRenderer {
         }
         if settings.deband != .off, settings.debandStrength > 0 {
             p = .init(); p.strength = Float(settings.strength * settings.debandStrength)
-            if [.adaptive,.window,.reference].contains(settings.deband) {
+            if settings.deband.usesThresholdAndRadius {
                 p.threshold = Float(settings.debandThreshold / 255); p.radius = Float(settings.debandRadius)
                 p.protection = Float(settings.textureProtection); p.mode = UInt32(settings.debandIterations)
             } else {

@@ -12,12 +12,19 @@ Open **Help → Keys and Gestures** or press the current `show-keys` binding (by
 your active bindings, menu shortcuts and built-in gestures. Type to search by key or action, use Page Up or
 Page Down to scroll and press Esc to close.
 
+![Keys and Gestures with the search field filtering for seek commands](images/cheatsheet.webp)
+
+To open a video, find a frame, return after a seek and save a still, follow [Find and save a frame](../README.md#find-and-save-a-frame).
+
 ### Mouse and trackpad
 
 | Input | Action |
 |---|---|
 | Two-finger horizontal swipe (trackpad) | Pause and step frames (faster swipe = bigger steps) |
-| ⌃⌥S | Toggle Mouse Scrub for the current video. Horizontal mouse movement steps frames with the pointer hidden. Esc leaves the mode. |
+| ⌃⌥S | Toggle Mouse Scrub. Capture follows video and camera changes and hides the playlist. Horizontal mouse movement steps frames with the pointer hidden. Esc leaves the mode. |
+| Y | Switch between paired cameras. |
+| Mouse Scrub | Hold left for ¼-speed linear scrubbing. Double-click without scrubbing to show the video in its folder. Right click toggles playback by default. The TB900 remote profile assigns upper left to hold-speed and left + ring to auto color strength. MouseService sets the percentage per step for correction and volume. |
+| TB900 with the remote profile | Top row 2 switches cameras. Hold the shuttle button (lower left in the TB900 ring profile) and turn the ring in either direction. Upper right remains the modifier. Each click changes speed by 0.05× up to 1× by default, then 1.25, 1.5, 2, 3, 4, 6, 8×. Release to pause by default. Right-click while moving to switch between pausing and continuing for this release only. The centre always pauses. See Settings → Scrolling → Ring shuttle. |
 | ⌃⌥⇧S | Toggle Mouse Scrub on file open. Settings → Scrolling has the sensitivity and auto-activation switch. |
 | Playback → Mouse Scrub Sensitivity | Pick a multiplier or use Custom to enter an exact value in Settings → Scrolling. |
 | … with Shift (trackpad) | Fast frame scrubbing (×`scrub-fast-multiplier`) |
@@ -390,10 +397,12 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   capsule dismisses the hover and keeps the film revealed, without leaving and re-entering the timeline.
   Narrow cells omit timestamps when they would overlap; hover retains the full timestamp.
 - Moving the pointer shows the progress bar and a compact playback capsule with Play/Pause, ±10 seconds, mute,
-  volume, explicit playback rates and full screen. Controls stay visible while paused in a window. During playback
-  and in full screen they follow the pointer and hide away from their active controls. Tab focuses the controls and
-  keeps them visible until focus returns to the video. An enabled filmstrip opens on entering its lower reveal zone, folds 0.15 s after leaving
-  (including releasing a drag outside), and stays when pinned. Its empty space collapses with it.
+  volume, explicit playback rates and full screen. When space is tight, Play/Pause and the ±10-second buttons
+  stay full size. The **More Playback Controls** menu holds the other actions. Controls stay visible while paused
+  in a window. During playback and in full screen they follow the pointer and hide away from their active controls.
+  Tab focuses the controls and keeps them visible until focus returns to the video. An enabled filmstrip opens
+  on entering its lower reveal zone, folds 0.15 s after leaving (including releasing a drag outside), and stays
+  when pinned. Its empty space collapses with it.
   View › Show/Fold Filmstrip (⌘L) opens or folds it. When opened with the pointer outside, it stays open until
   the pointer enters and leaves the reveal zone or you fold it by command. View › Pin Filmstrip (⇧⌘L) remembers the full strip.
   View › Auto-Show Mini Filmstrip (⌥⌘L) toggles the saved setting for brief navigation reveals.
@@ -402,7 +411,9 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   The same actions are in its context menu. Folding by command suppresses immediate re-opening until the pointer
   leaves the zone. Pinning the film does not force the playback chrome to remain visible.
 - **Settings → Speed & Seeking → Auto-Show Mini Filmstrip** is on by default. It shows the first
-  origin and latest landing of a series of jumps or scrubs on a whole-file scale, with nearby cached pictures when
+  origin and latest landing of a series of jumps or scrubs on a whole-file scale. Enable **Time Jumps Only**
+  to show it for time seeks (←/→, Go To time or revert seek) and dismiss it on scrub or frame step.
+  The master shortcut ⌥⌘L preserves this choice. The strip uses nearby cached pictures when
   available. The center tile marks the landing. Width and height can be set independently in the same settings section.
   The pin button opens and pins the full filmstrip. An open filmstrip shows the two marks on its own track.
   Mouse-wheel scrolling selects adjacent loaded thumbnails already displayed in the film (vertical mouse direction
@@ -450,6 +461,16 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   `Sources/FrameScrub/PluginPanel.swift`), and may hand it a playlist. ⌥⌘P shows the first slot holding a page; **Focus
   Plugin Panel** (⌃⌥⌘P) gives the page the keyboard, and the page's `focusPlayer()` returns it. A page may open local
   videos only after you allow its origin once (`plugin-open-allowed`).
+  In Settings → Advanced, choose **On demand** to defer hidden plugin pages until first use.
+  Their catalogs and actions become available after the page loads. Visited pages stay alive
+  when hidden. **Disabled** closes web plugins, including catalog providers. To keep browsing
+  saved cuts, leave the provider and **Virtual cut catalogs** enabled and turn off
+  **Enable the virtual cut editor**. Disabling catalogs leaves a playing cut available.
+  Under **Built-in tools**, disabling export cancels a frame range and lets queued clip writes
+  finish. You can still save or copy individual frames. With clip mark editing off, existing
+  marks remain playable and exporting clips preserves their marks. Turning off the Stash browser
+  hides its library and keeps direct scene links available. Subject Focus releases its panel
+  and stops processing when disabled. The standard build includes all these tools.
   What the page knows about an item it opens or lists (`info: {title, studio, performers, date, code, url}`) titles the
   window and the OSD as a Stash scene's details do, and names a stream's exported frames and clips:
   `%{video-name}` becomes `<date> [<code>] <title> (<performers>)` (a local file keeps its own name). `frames:
@@ -469,21 +490,69 @@ Scroll vertically over the speaker or its chevron to adjust volume. The chevron 
   in it, a bar for how far it was watched and "12:34 / 45:10". A file that cannot be reached now (a share not
   mounted) shows faint. The arrows move the selection, typing a name selects it, Return opens it; a right click
   offers Show in Finder, Copy Path and Remove from Recent (the file comes back when opened again; Open Recent →
-  Clear Menu clears both). The cards' size: ⌘= / ⌘− (also ⌘ + wheel, a pinch, or the MX side wheel) one column
+  Clear Menu clears both). The cards' size: ⌘= / ⌘− (also ⌘ + wheel, ⌘ + pinch, or the MX side wheel) one column
   more or fewer, ⌘0 the default, saved as `home-card-size` (File → Larger Cards / Smaller Cards / Default Card
   Size). The mouse's back and forward go through Home's history. File → Copy Path (⌥⌘C) copies the open video's
   path. The pictures are JPEGs of up to 1280 pixels in the SQLite media cache
   (`~/Library/Caches/FrameScrub/media.sqlite`, the newest 200 last frames), saved when you leave a file; a file without one gets the keyframe at the place it was left, read in
   the background while Recent is up.
+
+  ![The Home sidebar with Recent selected, Favorites and collapsed Places beside four synthetic clips](images/home.webp)
+
 - **Favorites** keeps folders above Places. Use a folder card or sidebar row's context menu to add or remove it.
   Drag favorites to reorder them or use **Move Up** and **Move Down** in the context menu. Unavailable folders
   stay in the list and can be removed or reordered.
-- **File View tabs** keep each folder's navigation history, selection and scroll position. Use **+** for another
-  tab at the current folder, or **Open in New Tab** from a folder's context menu. The tabs stay available above
+- **File View tabs** keep each folder's navigation history, selection and scroll position. Use **+** or **⌘T** for a new
+  tab with Continue Viewing, Files, Recent and Favorites, or **Open in New Tab** from a folder's context menu. The tabs stay available above
   Recent and Stash. Closing a video opened from a folder returns to its tab. In **Settings → Home & Interface**,
   set **At launch** to **Last Session** to reopen the saved tabs when starting without a video. **File → Last
   Session** replaces the current tabs from Home. The saved session includes the active tab, selections and scroll
-  positions.
+  positions. Use the pin on a tab or **Pin Tab** in its menu to keep it on the left across launches,
+  even with **Last Session** off. Unpin before closing. Drag within the pinned or ordinary group to reorder,
+  scroll along the strip with the wheel and drag its lower edge to resize the previews.
+  If two tabs have the same folder name, the smallest distinguishing parent path appears
+  alongside the name. Hover for the full path. Long titles keep both ends visible.
+- **Video Cards** in the toolbar and **View → Video Cards** remember the same presentation.
+  Posters shows the original picture. Cover keeps it on the left with three moments on the right.
+  Sheets shows a 3×3 overview. Strips adapts to show 3, 5, 7 or 9 moments.
+  Scenes shows up to four visually different samples in chronological order. Brief cuts between
+  samples can be missed. Cinema fits original proportions into rows with shared caption baselines. Hold Option with
+  the grid focused for temporary sheets. Release it to restore the previous presentation.
+  Move horizontally over a poster, cover or sheet to skim nine sample positions. A stationary
+  pointer does not start playback. Samples can repeat on clips with widely spaced keyframes.
+  A very narrow browser uses a single toolbar menu button for the six modes.
+  Each folder tab remembers its size, spacing, presentation, sort, selection and scroll position.
+  The card slider and keyboard shortcuts reach 960 points. Blue with a check indicates selection.
+  Amber identifies the last opened item. Both can appear together.
+- **Card Details** beside the video modes remembers the name position (Automatic,
+  Below Picture, On Picture or Hide Names), metadata visibility (always, on hover or hidden)
+  and whether to show duration and progress. A check by the time indicates at least 95% progress.
+  Choose spacing, hover-only Minimal mode, Visible Fields and Move Badge to Front here.
+  Smart Posters ranks detail and exposure across the nine samples. Choose Poster in the context
+  menu sets a particular sample for Posters and Cover. Automatic Poster clears the override.
+  Find Similar Videos ranks up to ten cached posters from the current list by colour and layout.
+  Choose a result to select it in the grid.
+  Automatic places the name and duration beneath most pictures and keeps technical details
+  on a separate line. On Picture uses a compact translucent band for the codec, overall file
+  bitrate, resolution, HDR and frame rate as space permits. Wider captions can also show
+  exact dimensions and file size. Hover-only details never move neighbouring cards.
+  As posters shrink, skimming and technical badges disappear below 192 points. Below 152
+  points the grid shows plain posters without names. Below 104 points it hides duration and
+  progress too. Enlarging restores the selected mode. Short strips use their height to
+  limit overlays and keep captions outside the frame in Automatic.
+  Strips and sheets reuse the same sample positions and refine resolution as needed.
+  The previews share the media catalog's thumbnail disk budget. Pausing thumbnails pauses
+  preview preparation too. Changes to a video's identity invalidate the saved pictures.
+- **Open Contact Sheet** in Recent and File View opens the video paused. Middle-click a video,
+  Option-click, spread on its poster, or use the trackpad smart zoom gesture
+  (double-tap with two fingers). Hold Command while pinching to resize cards over a video.
+  Double-click, Return or **Play Video** opens the player directly. With the grid focused, tap Space or press ⌘K
+  (or your contact sheet shortcut). Hold Space for 320 ms to enlarge the selected poster in place.
+  Release to dismiss it without opening the player.
+  The sheet needs the exact frame index and first picture. Escape cancels preparation or returns
+  to the opening grid. Choose a tile to visit its exact frame. Option-Left and Option-Right step
+  through videos in grid order. At the outermost zoom level a horizontal two-finger swipe steps
+  through videos and a pinch inward returns to the grid. At deeper levels pinch inward to zoom out.
 - **Places** in Home's sidebar are the home folder and the mounted volumes; each opens as a tree, and a folder shows
   its subfolders and its videos (the other files are left out) as cards with a keyframe from a tenth of the way in,
   the length and how far it was watched. The keyframes are made in the background, one file at a time, and kept in
@@ -588,6 +657,80 @@ Tour, C1 and C2 act on a press** and are never held for a combination.
 | Top + Tall | Apple LL super resolution on / off | |
 | Top + Short | Stats | |
 
+## Highlights
+
+Open **Playback → Highlights…** or click the grid icon on the playback controls. In a narrow window it is in
+**More Playback Controls**. Highlights works with indexed 2D files on local disks and mounted shares. Finish an
+export or clear the active playback restriction to use the review.
+
+- **Living Contact Sheet** opens and closes with `⌘K` or `⌃⇧G`. The first visit starts in **All**.
+  Press Space or click the mode button to cycle through **Stills** (1), **Hover** (2) and **All** (3).
+  Hover plays only the tile under the pointer and stops it on exit. All starts each preview as it becomes
+  ready and loops the decoded pictures while the sheet is visible. **R** restarts All.
+  **D** switches to dense stills and back to the previous regular mode. Dense view supports Stills and Hover.
+  Choosing All restores the regular grid. The other layout stays in memory for quick switches on the same page.
+  Select with the arrow keys. Option-scroll, pinch or press **+** to zoom in 1.5× steps around the pointed or selected time.
+  Scroll through a zoomed range or the pages of a review plan. The wheel slides one row or page
+  per step. On a trackpad, drag and release to settle on the nearest row or page. Reduce Motion
+  switches to immediate steps. Use **−** to return to the previous level.
+  The ruler shows the visible range across the whole file. The white mark is the original position and the
+  blue dot is the selection. Click or drag on the ruler to jump without changing the zoom in a source grid.
+  Click or press Return to open the exact pictured frame with the original play or pause state.
+  Right-click a tile to cycle preview modes. With the TB900 remote profile, the ring moves the selection
+  in the overview, scrolls rows when zoomed and turns review pages. Three clicks of the left seek roller
+  zoom one step around the pointer. Reversing direction or waiting one second clears a partial step.
+  The upper-left speed-hold button switches between dense stills and the regular grid. To open or close the sheet, assign ⌘K to an available button or hold
+  action in the FrameScrub profile in MouseService.
+- **Pulse** offers a time budget in minutes or an interval in seconds between excerpts. The estimate uses the
+  indexed frame boundaries. Open Highlights from a zoomed source grid to use its visible range.
+- **Heatmap** is the activity track below the timeline. Toggle it with `Ctrl+Shift+H`, **Playback → Show
+  Activity Map** or **Activity on Timeline** in Highlights. A peak shows a strong change between sampled
+  images, such as a cut, movement or changing light. Quiet measured areas and unmeasured gaps look different.
+  Point at a peak for its time and explanation, or click it to seek. **Analyze More** measures more of the file
+  while the player is paused and visible. **Analyze while paused** continues through gaps one window at a
+  time for this visit, even with the track hidden. Reopening Highlights restores measured timings and scores
+  from the local media cache. Preview pictures stay in memory only. Use Clear Media Cache to erase the data.
+  Playback also has previous and next peak commands.
+- **Flow** uses the measured image changes and the Pulse time budget. Unknown areas keep a regular sample.
+  Apply a new draft to use more recent measurements and continue the review. The visible coverage shows how
+  much of the selected range has been measured.
+- **Conveyor** keeps the current excerpt on the video surface, with one poster on each available side.
+  Click a poster, use the arrows or scroll horizontally to move between excerpts. Change the presentation
+  to Video, Grid or Conveyor in Highlights.
+- **Scene Atlas** opens with `Ctrl+Shift+A` or **Playback → Scene Atlas**. It groups visually similar
+  samples from the current file. The first pass takes up to twelve pictures across the recording.
+  **Sample More** fills gaps in batches up to sixty pictures. Brief events can fall between samples.
+  Click a group or press Return for its frames in time order. Choose a picture to open its actual
+  frame. Arrows select, Page Up and Page Down change pages and Esc goes back one level.
+- **Instant Replay** opens with `Ctrl+Shift+R` or **Playback → Instant Replay** on a directly opened
+  synchronized pair. Watch the preceding five seconds from the other camera at normal speed.
+  Near the beginning it uses the available interval. The other camera must cover the whole interval.
+  At the end or on Esc, the player returns to the original picture and restores play or pause.
+  Space pauses and resumes the replay. If the original file changes during replay, the player
+  reports a failed return and lets you stay on the other camera.
+- **Camera Mosaic** opens with `Ctrl+Shift+M` or **Playback → Camera Mosaic** on a directly opened file.
+  It uses the same synchronized pair as Smart Director. Filenames such as `Scene first camera.mp4` and
+  `Scene second camera.mp4` also work. Each column represents one time relative to the start of both files.
+  The selected column plays two short silent loops. Missing footage stays blank. Move through time with
+  ← and → or horizontal scrolling. Select an angle with ↑ and ↓ or vertical scrolling. Use + and − to
+  change the interval, hold a tile or press Space to compare the two angles, and press R to replay.
+  Click or press Return to open the pictured frame. Esc returns to the original frame and playback state.
+- **Smart Director** pairs synchronously started files in one folder with matching titles and distinct
+  camera markers such as `CAM1` and `CAM 2`. Press `Y` or `Ctrl+Shift+C`, or choose **Playback → Switch Camera**.
+  The first press finds the pair and changes to the other angle at the current source time. Press again to
+  return at the new playhead time. The switch preserves play or pause and requires the destination MP4 or MOV
+  to provide an exact index and cover that time. In Highlights, **Find Pair…** exposes explicit camera selection
+  and the experimental **Automatic** mode, which can choose higher-scoring angles at review boundaries when
+  both files cover the rest of the review.
+
+Play / Pause works during the review. Return or **Watch from Here** plays the original with up to two
+seconds of context. Esc restores the entry frame and transport. When a review ends, Play / Pause starts
+it again. The active review pauses when the window is hidden and waits for input before playing again.
+
+Use `show-highlights`, `living-contact-sheet`, `camera-mosaic`, `scene-atlas`, `instant-replay`, `toggle-activity-map`, `previous-activity`,
+`next-activity` and `switch-camera` to assign these actions in `input.conf`. **Keys and Gestures** shows
+the bindings in use.
+
 ## Settings
 
 `~/.config/framescrub/framescrub.conf`:
@@ -603,10 +746,19 @@ scrub-accel-max=240             # 30…2000 frames/s: acceleration takes the scr
 scrub-invert=no                 # yes: swipe the other way to go forward
 scrub-fast-multiplier=10        # 1…100: fast scrubbing (Shift, or Shift+⌥+wheel) moves this many times faster
 scrub-accel=yes                 # no: no acceleration — one frame per wheel notch / scrub-px-per-frame, however fast
+scrub-sequential=no             # yes: show ready source frames in order and skip ahead when the cache or display falls behind
 scrub-trackpad-momentum=no     # yes: let a horizontal two-finger scrub over the video continue after release
 scrub-trackpad-momentum-distance=1  # 0.5…2: distance multiplier after release
+ring-shuttle-step=0.05          # 0.02 (starts at 0.04×), 0.05, 0.1 or 0.25 below normal speed, forward and reverse
+ring-shuttle-keep-playing=no    # yes continues at the selected speed and direction on release
 mouse-scrub-auto=no             # yes: enable Mouse Scrub when opening a video
-mouse-scrub-sensitivity=0.25    # 0.05…10: multiplier on raw horizontal mouse movement before scrub acceleration
+tb900-ball-stroke-units=0      # median absolute horizontal Game Controller travel, 240…24000 or 0 for general sensitivity
+tb900-ball-seconds=1           # linear seconds per calibrated stroke, 0.1…10 or 0 for general sensitivity
+tb900-ball-acceleration=no     # enable after calibrating linear mouse scrub sensitivity
+tb900-ball-threshold=12000     # 100…200000 horizontal input units/s, full boost at 3x threshold
+tb900-ball-max-gain=2.5        # 1…2.5 times linear travel
+tb900-ring-acceleration=yes    # timed ring frame commands from MouseService
+mouse-scrub-sensitivity=0.25    # 0.001…10: horizontal mouse travel, 240 input units per second of video at 1×, independent of trackpad settings
 wheel-precision=no              # yes: Logitech mice get free spin and Precision Scroll (or the ratchet, by SmartShift) in the player
 wheel-precision-mode=frames     # frames | fps — Precision Scroll scrubs wheel-precision-frames a notch, or wheel-precision-time of video
 wheel-precision-frames=6        # 0.5…6: frames a notch of Precision Scroll moves a plain scrub (6 = a frame per wheel event)
@@ -634,6 +786,7 @@ export-threads=4                # 1…64, frames the A-B export encodes at once
 volume=100                      # 0…100
 seek-mode=keyframe              # keyframe | exact (relative seeks and seek-bar clicks)
 navigation-filmstrip=yes        # yes | no — briefly show nearby frames and position during timeline navigation
+navigation-filmstrip-seeks-only=no # yes limits automatic reveals to time jumps and excludes scrubbing
 navigation-filmstrip-width=49%  # 10–100% of the available video width
 navigation-filmstrip-height=106 # 60–320 pt — height of the temporary filmstrip
 scene-threshold=45             # 0…255 — how different two keyframes must be to check for a scene cut between them (Shift+↑ / Shift+↓)
@@ -649,7 +802,7 @@ playlist-sort=name              # name | date | size — the folder's order (dat
 playlist-font-size=14           # 9…32 points, text size of the playlist panel (F8)
 playlist-view=list              # list | strip: the playlist as names, or as a vertical strip of pictures
 playlist-strip-return=3         # 0…30 seconds: the strip goes back to the playing video after browsing; 0 never
-home-card-size=220              # 60…480 points, width of Home's cards (⌘= / ⌘− / ⌘0 on Home)
+home-card-size=220              # 60…960 points, width of Home's cards (⌘= / ⌘− / ⌘0 on Home)
 recent-count=50                 # 1…200, recent videos Home's Recent shows
 home-sidebar=yes                # Home's sidebar (⌃⌘S)
 icon-set=sf                     # the line icons: lucide | sf (SF Symbols); read at launch
@@ -660,6 +813,13 @@ stash-url=                      # Stash server, e.g. http://localhost:9999; empt
 stash-api-key=                  # Stash API key when Stash has a login
 stash-path-map=                 # extra path rules stashPrefix=localPrefix;… tried before the mounted shares
 stash-stream=auto               # auto | never | always — play Stash's stream when the file is on no share this Mac can reach (always: the stream even then)
+plugin-startup=background       # background | on-demand | disabled
+export-tools=yes                # clip saving, joining and export of frame ranges
+mark-editing=yes                # clip mark changes, including dragging boundaries
+subject-focus=yes               # allow Subject Focus and its panel
+external-catalogs=yes           # allow web plugins to register virtual cut libraries
+stash-library=yes               # show the configured Stash browser in File View
+cut-editor=yes                  # no hides fragment editing and keeps saved cuts playable
 plugin-open-allowed=            # origins (http://host:port, comma-separated) whose plugin pages may open local videos
 slot-left=empty, overlay, glass, mouse-leaves, 400, hidden, at-once      # left slot: views as tabs, the shown one first, joined by " + " (empty, playlist, plugin:<name>; e.g. playlist + plugin:Notes), pinned|overlay, dark|glass|clear, mouse-leaves|after-choice|manual, size, shown|hidden, at-once|tongue (how it comes from its edge)
 slot-right=playlist, overlay, glass, mouse-leaves, 400, hidden, at-once  # right slot, as slot-left (the default keeps the playlist there)
@@ -698,6 +858,9 @@ ll-interpolation=1             # 1 (off) | 2 | 4 times source frame rate; forwar
 temporal-noise=no              # Apple temporal noise reduction at native resolution, including supported 4K/HDR
 temporal-noise-strength=0.5    # 0…1; higher can smooth fine texture
 temporal-noise-mode=paused    # paused | always; paused refines after stopping, always is experimental
+deinterlace-method=match        # match | bwdif | bwdecomb | yadif, one output picture per source timestamp
+deinterlace-temporal=yes        # Field Match only, use the previous frame if cached
+deinterlace=yes                 # automatically correct combing on screen for interlaced sources, including pause and scrub
 sharpen=0.3                     # 0…1, extra sharpness after upscaling on screen
 artifact-enabled=yes            # yes | no; A/B master switch, modes default off
 artifact-antiring=off           # off | luma | edge | directional; edge cleanup
@@ -736,6 +899,7 @@ hold-speed=2                    # 0.1…16, speed while the hold key (w, or / in
 speed-step=0.25                 # 0.01…4, what [ ] add to or take from the speed
 keep-speed=yes                  # yes: the speed set with [ ] stays for the next video in the window (shown when it opens; Backspace resets to 1×); no: every video starts at 1×. Reverse, the shuttle's speeds and the hold speed never carry over
 video-sync=audio                # audio (default) | display-resample (match a compatible display refresh rate at 1×)
+normalize-audio=no              # yes: normalize playback volume with FFmpeg Dynamic Audio Normalizer
 scrub-audio=yes                 # yes: sound in pause — a piece per step, tape while scrubbing (⌥m toggles it)
 scrub-audio-length=80           # 20…500 ms, length of the piece a single step plays
 scrub-audio-pitch=tape          # tape: the scrub pitch follows the speed; natural: the sound's own pitch (⇧⌥m toggles it)
@@ -765,8 +929,9 @@ the camera-relative view. **Auto** uses the selected track's projection and pano
 files whose 180° coverage is recorded as a crop. Without supported metadata,
 it also recognizes filenames with explicit coverage and packing, such as `clip_VR180_8K_SBS.mp4`
 and `clip_360_TB.mp4`. Choose **180°** or **360°** and set **Stereo Layout** for other equirectangular
-sources. **Ordinary View (2D)** shows the packed picture. The **VR** button in the playback controls
-opens the same menu. In VR, a wide transport also shows direct **180°** and **360°** buttons, Reset View and
+sources. **Ordinary View (2D)** shows the packed picture. The **VR** button in the playback controls opens the
+same menu. When the transport uses **More Playback Controls**, choose **VR Viewing Options** there.
+In VR, a wide transport also shows direct **180°** and **360°** buttons, Reset View and
 Switch Eye for stereo. In narrower windows the menu keeps those actions reachable.
 
 Drag the picture to look around. Hold ⇧ and drag up or down to raise or lower the viewer while keeping the same
@@ -898,7 +1063,9 @@ Seeking stays quick on high-bitrate files from network volumes (SMB/NFS/AFP):
   to 125 or 62.5 ms. Recent opens on the same mount share these measurements. A slow read or foreground demand
   can restore the longer interval. Forced gentle mode and HTTP use 250 ms. Before you hover, the folded
   filmstrip prepares one screenful of thumbnails for a mounted file, including during playback. It waits for
-  foreground frames and gives playback a 250 ms break after a thumbnail takes at least 250 ms. Black bars are looked for on 4 keyframes (not 10), 20 s after the file opened. While paused,
+  foreground frames and gives playback a 250 ms break after a thumbnail takes at least 250 ms. Auto aspect checks the first available
+  8-bit SDR NV12 picture for sharp, symmetric black borders without a new file read. A check across 4 keyframes
+  (instead of 10) starts after 20 s and can revise or remove the initial crop. While paused,
   FrameScrub keeps 8 s of decoded frames above the playhead and 3 s below (not what the whole `cache-size` holds), so
   the file is not read for frames nobody asked for. `FRAMESCRUB_READ_TRACE=<file>` logs every read of the file by reader.
 - With a key held, the picture follows the seeks with the frames that are ready on the way; the backward
@@ -917,6 +1084,22 @@ Seeking stays quick on high-bitrate files from network volumes (SMB/NFS/AFP):
 - `i` adds three lines: `Seek:` (last seek and the median of the last ten), `Read:` (MB read from the file,
   share of reads served from the cache, current rate) and `Index:` (`container`, `scanning N%`, `scan` or
   `approximate`).
+
+### Everything search
+
+Release builds include Everything search in Home. Enable the Everything HTTP server on the Windows computer
+holding the index, then save its address and any credentials in Network Everything for macOS. Add path mappings
+there so FrameScrub can open the same files and folders from your Mac. [Network Everything setup](https://github.com/ampire5/EverythingMac#connect-to-a-server)
+
+Select **Everything** in Home’s sidebar and enter a search. Open a video result to play it, or open a folder
+result to browse it in File View.
+
+For folder results directly in the tree, show the sidebar and press **Shift-/** or choose **Everything**
+in the folder search field. **Size** shows the largest indexed folders first. Click again for the smallest.
+The second line shows the parent path and the size supplied by the index. A dash in Size order means
+the server supplied no size. The sidebar shows up to 100 distinct mapped folders from one result page.
+Use ↑ and ↓ to choose a folder, Return to open it or Escape to return to the tree. Plain **/** searches
+only the loaded branches and does not contact Everything.
 
 ### Stash
 
@@ -1002,6 +1185,15 @@ and copied frames (`save-color=yes`) get the file's colour.
   becomes available; it never starts another decoder or holds the clock. Missing/late/unsupported results keep the
   original. Noise reduction is not a dedicated deblocking algorithm and may smooth textures. Frame interpolation is
   explicitly bypassed while this experiment is enabled. Settings > Display or View > Apple Low Latency controls it.
+- ⇧D (`toggle-deinterlace`) switches automatic deinterlacing on or off globally. Settings → Display
+  → Picture → Deinterlacing method chooses Field Match (default), BWDIF Metal for
+  interlaced motion, BWDecomb Metal for mixed material or YADIF Metal. Only Field Match can turn off
+  use of the previous frame. All Metal methods need the previous and next frames in
+  cache. Field Match covers missing neighbours and pending results, including while
+  scrubbing. On pause the picture updates when the neighbours arrive. All three retain
+  the source frame rate. Press `i` and check Picture → Deinterlacing for the active method. The artifact filter
+  switch (`n`) leaves this setting alone. On interlaced sources automatic
+  deinterlacing takes priority over Apple low-latency effects.
 - `u` toggles Apple LL SR off/automatic; `U` cycles off/automatic/1.5/2/4. Additional scaling sharpening is
   bypassed for Apple-processed output to avoid sharpening twice.
 - Colour correction (`v`, `c`) is applied on screen only, after HDR tone mapping and before scaling ; on a 4K frame it costs about 0.3 ms of GPU time per frame, and `c` analyses
@@ -1070,9 +1262,8 @@ records stay readable and do not invent viewing times from their update dates.
 View → Experimental Filters contains independent anti-ringing (luma/edges, after MetalFX),
 four-sample/two-pass deband, and chroma bilateral3×3/bilateral5×5/median3×3. All modes
 default off. Strength controls and optional fixed output dither are in Settings → Display.
-The Enable Filters / A–B menu item bypasses all new filters while retaining their choices;
-split comparison keeps the
-original scaled image on the left and the processed image on the right. Presets include
+Enable Filters for This Video controls processing for the open video and keeps the shared filter parameters.
+Split view keeps the original scaled image on the left and the processed image on the right. Presets include
 Smooth Gradients and Combined Mild. Colour noise filtering is off by default
 and in all presets; enable it manually when needed.
 MetalFX anti-ringing is off in all presets and can be enabled manually.
@@ -1096,12 +1287,18 @@ iterations (0.765 RGB8 codes, 16 pixels, one iteration), strength 1, with grain 
 
 ### Compact filter controls
 
-N and the Forward side button in the Viewing mouse profile toggle experimental filters.
+N and the Forward side button in the Viewing mouse profile toggle experimental filters for the open video.
+The panel and View menu show when it uses the default or has its own setting. Streams without a saved
+identity keep their setting while open. Use **Use On as Filter Default** or **Use Off as Filter Default**
+in the View menu to save the open video's switch as the default. Shift-N, Shift-Forward and Shift-clicking
+the panel checkbox do the same. A successful save returns the open video to the default if its setting
+is still current.
 Hold Forward and turn the vertical wheel to change Overall effect by 5 percentage points per notch
-(`add artifact-strength ±0.05`). Option-N opens the Filters tab in the shared side slot. Both commands are remappable
-(`toggle-artifact-filters`, `toggle-artifact-filter-panel`). Existing
-left-hand B / Shift-B clip commands are unchanged. Auto activation remains deferred.
-The panel and Settings edit the same saved values. Sliders commit on release.
+(`add artifact-strength ±0.05`). Option-N opens the Filters tab in the shared side slot. The commands
+are remappable (`toggle-artifact-filters`, `save-artifact-filters`, `toggle-artifact-filter-panel`).
+The panel, View menu and Settings share comparison and filter parameters across videos. Use **Show Processed**
+beside Compare to end a comparison, including Bypass filters. Both cleanup presets also turn filters on by
+default. Sliders commit on release.
 
 Start with Adaptive Window, strength 0.5, threshold 9, radius 24, texture protection 1.
 It shrinks its neighbourhood near colour changes and protects local alternating detail.
@@ -1110,18 +1307,20 @@ leave more banding. Four Samples omits that guard; Two Passes repeats smoothing 
 remove more weak detail. libplacebo Logic is a separate thresholded-sampling alternative,
 without the explicit texture guard, and is not bit-exact mpv. Its starting threshold is
 0.765, radius 16, strength 1, one iteration. Threshold numbers are not interchangeable
-measures of effect strength across algorithms. The panel's starting-settings button
-changes only debanding parameters; switching algorithms alone preserves your values.
+measures of effect strength across algorithms. The starting-settings button resets the controls used by
+the selected debanding method. Switching methods preserves your values.
 No mode is universally best. Earlier controlled/real-clip comparisons favour mild Window
 as the starting point, not as a proven best filter for every scene.
 
 `preview=no` disables the floating hover picture only. Filmstrip thumbnails remain
 available and are loaded under their existing visibility/foreground-work gates.
 
-The Filters slot panel now exposes all artifact controls in expanded groups: Comparison,
-Deband, Colour Noise, Edges/Halos, Grain. Numeric fields accept exact values; invalid,
-non-finite and out-of-range input restores the saved value. Units and algorithm-specific
-parameters are labelled. No separate advanced-settings screen is required for these controls.
+The Filters slot panel groups the controls for Compare, Deband, Colour Noise, Edge Cleanup and Grain.
+Controls for inactive methods are dimmed. Their help names the methods that use them. Colour Noise
+and Edge Cleanup strengths remain available from Off because a positive strength enables the filter.
+Raising Edge Cleanup strength from Off selects Coherent edges, which requires MetalFX upscaling.
+Directional cleanup works with any scaler. Numeric fields accept exact values. Invalid input restores
+the last accepted value.
 Mild/Strong Cleanup buttons preserve grain and dither, enable processing, and select processed
 comparison. Both disable MetalFX anti-ringing. Strong uses Window strength .95, threshold12,
 radius32 and texture protection1. Mild uses Window .5/9/24. Both disable colour noise filtering. These are stronger settings of existing shaders, not a new restoration model.

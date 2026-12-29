@@ -5,18 +5,25 @@ FrameScrub is made by one person in their spare time, so there are no dates here
 ## Next
 
 - **Light, dark or system theme everywhere.** The start screen, the playlist panel and the other dark-only windows follow the choice in Settings.
-- **Subtitles and audio tracks.** Embedded and external subtitles, switching between audio and subtitle tracks, remembered per file.
+- **External subtitles and saved selections.** Open a separate subtitle file and remember audio and subtitle choices per video.
 
-## Implemented in the next release
+## Available in 0.9.0
+
+- Switch embedded audio and text subtitles on local files. Enable volume normalization and Metal deinterlacing when needed.
+- Review activity in Highlights, revisit a passage with Instant Replay or compare angles in Camera Mosaic.
+- Watch VR180 and 360° recordings in a window and carry the current view into exports.
+- Skim a one-row filmstrip during playback and use Playhead Focus for a closer look.
+- Browse adaptive covers, contact sheets and pinned tabs in the Metal grid.
+
+## Earlier milestones
 
 - Favorite folders in the sidebar and on a dedicated Favorites page, plus tabs and recursive browsing in File View.
 - Toggle artifact filters with Forward in the Viewing mouse profile. Hold Forward and scroll to adjust their strength.
 - A more visible playhead in the thumbnail filmstrip.
 
-## Recently shipped
-
 - Viewing timeline with a thumbnail filmstrip, adjustable time lens, linear overview and transport controls.
 - FFmpeg bundled with the app; release builds run without a Homebrew FFmpeg installation.
+- [Everything search in Home](docs/reference.md#everything-search) appears after a connection is saved in Network Everything. Open matching videos in the player and folders in File View.
 
 - The shared Settings window from [Loupe](https://github.com/ampire5/Loupe) (SettingsKit): search, every setting with its default, Key Bindings, the colour a video or folder sets; and Home, a Photos-style start screen with a sidebar, Recent, folders and Stash.
 - Go to a time or frame number (`⌘G`), and back to where you were before a seek (`Shift+Backspace`).
@@ -32,7 +39,6 @@ FrameScrub is made by one person in their spare time, so there are no dates here
 
 ## Exploring
 
-- **Everything search in Home.** Try opening videos directly from results provided by a user-configured Everything server.
 - **Media-server plugins.** A documented plugin architecture shared with Loupe: a *source* (library, metadata, watched state, resume points, history) and a *transport* (local path, share, HTTP range requests, HLS). The existing Stash integration becomes the first plugin; others — Plex, Jellyfin, Emby, DLNA, plain HLS streams — are open to the community.
 - **Real-time neural upscaling** during playback (`VTLowLatencySuperResolutionScaler`), and integer scaling for pixel checks.
 

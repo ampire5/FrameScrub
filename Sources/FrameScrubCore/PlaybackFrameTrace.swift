@@ -29,9 +29,13 @@ public final class PlaybackFrameTrace: @unchecked Sendable {
     }
 
     public static let shared: PlaybackFrameTrace? = {
+#if FRAMESCRUB_NO_DIAGNOSTICS
+        return nil
+#else
         guard let path = ProcessInfo.processInfo.environment["FRAMESCRUB_FRAME_TRACE"],
               path.hasPrefix("/") else { return nil }
         return PlaybackFrameTrace(destination: URL(fileURLWithPath: path))
+#endif
     }()
 
     private let destination: URL

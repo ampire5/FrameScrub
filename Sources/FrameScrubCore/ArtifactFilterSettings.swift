@@ -1,7 +1,12 @@
 /// Display-only experimental spatial filters. Defaults leave the picture untouched.
 public struct ArtifactFilterSettings: Equatable, Sendable {
     public enum Antiring: String, CaseIterable, Sendable { case off, luma, edge, directional }
-    public enum Deband: String, CaseIterable, Sendable { case off, single, double, adaptive, reference, window }
+    public enum Deband: String, CaseIterable, Sendable {
+        case off, single, double, adaptive, reference, window
+
+        public var usesThresholdAndRadius: Bool { self == .adaptive || self == .window || self == .reference }
+        public var usesTextureProtection: Bool { self == .adaptive || self == .window }
+    }
     public enum Chroma: String, CaseIterable, Sendable { case off, bilateral, wide, median }
     public enum Comparison: String, CaseIterable, Sendable { case processed, bypass, split, changes }
     public enum Grain: String, CaseIterable, Sendable {
@@ -68,5 +73,18 @@ public struct ArtifactFilterSettings: Equatable, Sendable {
         if comparison == .bypass { return "Filters: A/B bypass" }
         let modes = [antiring == .off ? nil : "AR \(antiring.rawValue)", deband == .off ? nil : "deband \(deband.rawValue)", chroma == .off ? nil : "chroma \(chroma.rawValue)", dither > 0 ? "dither" : nil, grain != .off && grainAmount > 0 ? "grain \(grain.rawValue)" : nil].compactMap { $0 }
         return "Filters: " + modes.joined(separator: ", ") + (comparison == .split ? " (split)" : comparison == .changes ? " (changes)" : "")
+    }
+}
+
+/// The current video's master switch and where its value comes from.
+public enum ArtifactFilterSwitch: Equatable, Sendable {
+    case inherited(Bool)
+    case videoOverride(Bool)
+    case currentOpen(Bool)
+
+    public var isEnabled: Bool {
+        switch self {
+        case .inherited(let enabled), .videoOverride(let enabled), .currentOpen(let enabled): enabled
+        }
     }
 }

@@ -3,17 +3,15 @@ import FrameScrubCore
 
 StartupTrace.mark("main")
 
-if CommandLine.arguments.contains("--bench-cache-scrub") { MainActor.assumeIsolated { CacheScrubBench.launch() } }
-
-if CommandLine.arguments.contains("--verify-open-failure") { MainActor.assumeIsolated { OpenFailureBench.run() } }
-if CommandLine.arguments.contains("--bench-clip-sheet") { MainActor.assumeIsolated { ClipSheetBench.run() } }
-if CommandLine.arguments.contains("--verify-playlist-search") { MainActor.assumeIsolated { PlaylistSearchBench.run() } }
-if CommandLine.arguments.contains("--bench-timeline") { MainActor.assumeIsolated { SeekBarBench.run() } }
-if CommandLine.arguments.contains("--bench-home-updates") { MainActor.assumeIsolated { HomeUpdatesBench.run() } }
+#if !FRAMESCRUB_NO_DIAGNOSTICS
+MainActor.assumeIsolated { ExperimentalToolsPlugin.launchIfRequested(CommandLine.arguments) }
+#endif
 
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.regular)
+#if !FRAMESCRUB_NO_DIAGNOSTICS
 if CommandLine.arguments.contains("--bench-close-window") { MainActor.assumeIsolated { WindowCloseBench.install() } }
+#endif
 app.run()

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The prebuilt dependencies: scripts/build-deps.sh's output for $DEPS_ARCH (the Mac's own architecture unless set),
 # published as a release asset so CI, releases and local builds use the same binaries without building them again.
-# The archive is named after the architecture and the recipe: deps-<arch>-<first 12 hex digits of the SHA-256 of build-deps.sh without
-# its comment lines>. A changed recipe
+# The archive name includes the architecture and the first 12 hex digits of SHA-256 over
+# build-deps.sh (excluding comments) and the Metal filter patch. A changed recipe
 # has no archive until the "Prebuilt dependencies" workflow publishes one (it runs when the recipe changes on the
 # branch); until then this builds from source.
 #
@@ -16,7 +16,7 @@ arch=${DEPS_ARCH:-$(uname -m)}
 prefix=${FRAMESCRUB_DEPS:-$PWD/.deps/$arch}
 repo=${DEPS_REPO:-ampire5/FrameScrub}
 # Comments do not count: only the recipe's commands and versions name the archive.
-name=deps-$arch-$(grep -v '^[[:space:]]*#' scripts/build-deps.sh | shasum -a 256 | cut -c1-12)
+name=deps-$arch-$({ grep -v '^[[:space:]]*#' scripts/build-deps.sh; cat third_party/ffmpeg/*.patch; } | shasum -a 256 | cut -c1-12)
 # The .pc files hold absolute paths; in the archive they read @DEPS_PREFIX@, put back on unpacking.
 placeholder=@DEPS_PREFIX@
 
@@ -58,6 +58,9 @@ case ${1:-fetch} in
             echo "Downloaded $name into $prefix"
         else
             echo "No prebuilt $name at $repo: building it (scripts/build-deps.sh)" >&2
+            if [[ ${GITHUB_ACTIONS:-} == true ]] && ! xcrun metal --version >/dev/null 2>&1; then
+                xcodebuild -downloadComponent MetalToolchain
+            fi
             scripts/build-deps.sh
         fi
         echo "$name" >"$prefix/.name" ;;

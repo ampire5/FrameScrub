@@ -26,11 +26,13 @@ public final class AudioDecoder {
         try self.init(url: url, zeroSeconds: zeroSeconds, readCache: readCache, readAhead: readAhead, hlsSession: nil)
     }
 
-    init(url: URL, zeroSeconds: Double?, readCache: ReadCache?, readAhead: Bool = true, hlsSession: HLSMediaSession?) throws {
+    init(url: URL, zeroSeconds: Double?, readCache: ReadCache?, readAhead: Bool = true, hlsSession: HLSMediaSession?,
+         preferredAudio: Int32? = nil) throws {
         let read = HLSDemuxInput.matches(url) ? HLSReadInterrupt() : nil
         hlsRead = read
         source = try MediaSource(url: url, readCache: readCache, readAhead: readAhead,
-                                 hlsSession: hlsSession, hlsRead: read, audioOnly: zeroSeconds == nil)
+                                 hlsSession: hlsSession, hlsRead: read, audioOnly: zeroSeconds == nil,
+                                 preferredAudio: preferredAudio)
         guard let index = source.audioStreamIndex, let stream = source.audioStream else {
             throw FFmpegError(-1, "no audio stream in \(url.lastPathComponent)")
         }

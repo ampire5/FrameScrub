@@ -1,10 +1,81 @@
+import FrameScrubCore
 import SettingsKit
+
+public extension ArtifactFilterSettings.Comparison {
+    var title: String {
+        switch self {
+        case .processed: "Processed"
+        case .bypass: "Bypass filters"
+        case .split: "Split view"
+        case .changes: "Changed pixels (red)"
+        }
+    }
+}
+
+public extension ArtifactFilterSettings.Deband {
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .single: "Four samples"
+        case .double: "Two passes"
+        case .adaptive: "Adaptive samples"
+        case .reference: "libplacebo logic"
+        case .window: "Adaptive window"
+        }
+    }
+}
+
+public extension ArtifactFilterSettings.Antiring {
+    static var scalerHelp: String {
+        "Local luma limit and Coherent edges require MetalFX upscaling. Directional cleanup works with any scaler."
+    }
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .luma: "Local luma limit (MetalFX)"
+        case .edge: "Coherent edges (MetalFX)"
+        case .directional: "Directional cleanup"
+        }
+    }
+}
+
+public extension ArtifactFilterSettings.Chroma {
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .bilateral: "Bilateral 3×3"
+        case .wide: "Bilateral 5×5"
+        case .median: "Median 3×3"
+        }
+    }
+}
+
+public extension ArtifactFilterSettings.Grain {
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .white: "Uncorrelated"
+        case .fine: "Fine"
+        case .soft: "Soft"
+        case .av1: "AV1-style"
+        case .particles: "Particles"
+        }
+    }
+}
 
 extension SettingsPanel {
     /// How the picture is drawn on screen, and the seek bar's preview.
     static var display: SettingsPage {
         SettingsPage("display", "Display", symbol: "display", sections: [
             SettingsSection("Picture", rows: [
+                .toggle("deinterlace", "Automatic deinterlacing", symbol: "line.3.horizontal",
+                        description: "Reduce combing during playback, scrubbing and pause. On interlaced video this takes priority over Apple low-latency effects. Default on."),
+                .choice("deinterlace-method", "Deinterlacing method",
+                        DeinterlaceMethod.allCases.map { (word: $0.rawValue, title: $0.title) },
+                        symbol: "film", description: "Field Match restores film frames (default). BWDIF handles interlaced motion. BWDecomb adapts to mixed footage."),
+                .toggle("deinterlace-temporal", "Use previous frame in Field Match", symbol: "rectangle.stack",
+                        description: "Default on. Turn off for single-frame correction in Field Match. All Metal methods use neighbouring frames."),
                 .choice("scale", "Scaling on screen", [
                     (word: "auto", title: "Automatic"), (word: "metalfx", title: "MetalFX"),
                     (word: "lanczos", title: "Lanczos"), (word: "bilinear", title: "Bilinear"),
@@ -32,19 +103,19 @@ extension SettingsPanel {
                         description: "0–1, default 0.5. Higher may smooth fine texture; this is a noise filter, not a dedicated deblocker."),
             ]),
             SettingsSection("Experimental Filter Lab (SDR)", rows: [
-                .toggle("artifact-enabled", "Enable experimental filters", symbol: "camera.filters", description: "Default enabled, all modes off. A/B bypass keeps your selected scaler and sharpening. N toggles filters; Option-N opens the compact slot panel. View menu also offers A/B."),
-                .choice("artifact-compare", "Comparison", [(word: "processed", title: "Processed"), (word: "bypass", title: "Bypass filters"), (word: "split", title: "Original left / filtered right"), (word: "changes", title: "Changed pixels (red)")], description: "Default Processed. Split/changes also render an unfiltered upscale for comparison."),
-                .choice("artifact-antiring", "Edge cleanup", [(word: "off", title: "Off"), (word: "luma", title: "Local luma limit"), (word: "edge", title: "Coherent edges"), (word: "directional", title: "Directional constrained cleanup")], description: "Default off. Luma/edge limits require MetalFX. Directional cleanup works with any scaler; spatial only."),
-                .number("artifact-antiring-strength", "Anti-ringing strength", step: 0.1, description: "0–1, default 1."),
-                .choice("artifact-deband", "Deband", [(word: "off", title: "Off"), (word: "single", title: "Four-sample threshold"), (word: "double", title: "Two passes"), (word: "adaptive", title: "Adaptive / texture protection"), (word: "reference", title: "libplacebo logic / reference"), (word: "window", title: "Adaptive window")], description: "Default off. Start with Adaptive window: bounded neighbourhood, local texture protection, smoother gradients. Adaptive samples is more conservative. Two passes smooths more; libplacebo logic is an alternative without the explicit texture guard. Runs before upscaling. Strong settings can remove texture."),
+                .toggle("artifact-enabled", "Enable filters by default", symbol: "camera.filters", description: "Applies to videos without their own setting. N toggles filters for this video and Shift-N uses its on or off setting as the default."),
+                .choice("artifact-compare", "Compare", ArtifactFilterSettings.Comparison.allCases.map { ($0.rawValue, $0.title) }, description: "Default Processed. Shared by all videos, along with the filter parameters below. Split view shows the original on the left and the processed image on the right."),
+                .choice("artifact-antiring", "Edge cleanup", ArtifactFilterSettings.Antiring.allCases.map { ($0.rawValue, $0.title) }, description: "Default off. \(ArtifactFilterSettings.Antiring.scalerHelp)"),
+                .number("artifact-antiring-strength", "Edge cleanup strength", step: 0.1, description: "0–1, default 1. Strength applies when the selected edge method can run. \(ArtifactFilterSettings.Antiring.scalerHelp)"),
+                .choice("artifact-deband", "Deband", ArtifactFilterSettings.Deband.allCases.map { ($0.rawValue, $0.title) }, description: "Default off. Adaptive window smooths gradients and protects local texture. Adaptive samples is more conservative. Two passes smooths more. libplacebo logic uses thresholded sampling. Deband runs before upscaling. You can set parameters here before choosing a method in Filters."),
                 .number("artifact-deband-strength", "Deband strength", step: 0.1, description: "0–1, default 0.5."),
                 .number("artifact-deband-threshold", "Deband threshold", step: 1, description: "0.1–32 RGB8 code values, default 9. Adaptive, window and reference modes; larger values accept stronger color differences."),
                 .number("artifact-deband-radius", "Deband radius", unit: "px", step: 1, description: "1–64 input pixels, default 24. Adaptive, window and reference modes."),
-                .number("artifact-deband-iterations", "Reference iterations", step: 1, description: "1–4, default 1. Reference mode only; each iteration samples the original input texture."),
-                .number("artifact-texture-protection", "Adaptive texture protection", step: 0.1, description: "0–1, default 1. Protects alternating luminance and color detail; 0 disables this guard."),
-                .choice("artifact-chroma", "Chroma cleanup", [(word: "off", title: "Off"), (word: "bilateral", title: "Luma-guided bilateral 3×3"), (word: "wide", title: "Luma-guided bilateral 5×5"), (word: "median", title: "Median 3×3")], description: "Default off. Before upscaling; filters color channels while retaining luminance. Spatial only; not motion compensation."),
-                .number("artifact-chroma-strength", "Chroma strength", step: 0.1, description: "0–1, default 0.5."),
-                .choice("artifact-grain", "Perceptual grain", [(word: "off", title: "Off"), (word: "white", title: "Uncorrelated / comparison"), (word: "fine", title: "Fine"), (word: "soft", title: "Soft"), (word: "av1", title: "AV1-style / fine texture"), (word: "particles", title: "Particles / clustered texture")], description: "Default off. Monochrome texture after scaling and sharpening, stable on pause. AV1-style and particles use prepared patterns, not full film reconstruction. SDR only."),
+                .number("artifact-deband-iterations", "Iterations", step: 1, description: "1–4, default 1. libplacebo logic samples the original input texture in each iteration."),
+                .number("artifact-texture-protection", "Texture protection", step: 0.1, description: "0–1, default 1. Adaptive samples and Adaptive window protect alternating luminance and colour detail. Set 0 to disable the guard."),
+                .choice("artifact-chroma", "Colour filter", ArtifactFilterSettings.Chroma.allCases.map { ($0.rawValue, $0.title) }, description: "Default off. Before upscaling, filters colour channels while retaining luminance. Spatial only."),
+                .number("artifact-chroma-strength", "Colour noise strength", step: 0.1, description: "0–1, default 0.5."),
+                .choice("artifact-grain", "Grain style", ArtifactFilterSettings.Grain.allCases.map { ($0.rawValue, $0.title) }, description: "Default off. Monochrome texture after scaling and sharpening, stable on pause. AV1-style and Particles use prepared patterns. SDR only."),
                 .number("artifact-grain-amount", "Grain amount", step: 0.5, description: "0–12, default 0.65. Approximate RGB8 RMS before masking. Try 6 for visible texture; 12 is a strong comparison setting. Existing structure protection remains adjustable."),
                 .number("artifact-grain-size", "Grain size", unit: "px", step: 0.25, description: "0.5–4 output pixels, default 1. Larger grain is more visible at normal viewing distance."),
                 .number("artifact-grain-base", "Grain in smooth areas", step: 0.1, description: "0–1, default 0.25. Baseline in initially smooth areas; more may be added where cleanup removes weak texture."),

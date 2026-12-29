@@ -13,6 +13,14 @@ public struct FrameIndex: Sendable {
     private let ptsList: [Int64]
     private let keyframeList: [Int]
     private let ticksPerFrame: Double
+    private let recoveredTicksPerFrame: Double?
+
+    var hasCollapsedTimestampPairs: Bool { recoveredTicksPerFrame != nil }
+
+    /// Cadence available to the playback clock, including repaired timestamp pairs.
+    var playbackFrameDuration: Double? {
+        recoveredTicksPerFrame.map { $0 * timeBase } ?? constantFrameDuration
+    }
 
     public init(pts: [Int64], keyframePTS: Set<Int64>, timeBase: Double, zeroPTS: Int64? = nil) {
         let sorted = Array(Set(pts)).sorted()
@@ -33,6 +41,7 @@ public struct FrameIndex: Sendable {
         isExact = true
         constantFrameDuration = constant ? step * timeBase : nil
         ticksPerFrame = 0
+        recoveredTicksPerFrame = constant ? nil : Self.recoverCadence(sorted, step: step)
     }
 
     private init(startPTS: Int64, ticksPerFrame: Double, frameCount: Int, timeBase: Double) {
@@ -44,6 +53,7 @@ public struct FrameIndex: Sendable {
         isExact = false
         constantFrameDuration = nil
         self.ticksPerFrame = ticksPerFrame
+        recoveredTicksPerFrame = nil
     }
 
     public static func approximate(startPTS: Int64, ticksPerFrame: Double, frameCount: Int,
@@ -155,6 +165,47 @@ public struct FrameIndex: Sendable {
 
     public func frameNumber(forSeconds seconds: Double) -> Int {
         frameNumber(forPTS: zeroPTS + Int64((seconds / timeBase).rounded()))
+    }
+
+    /// Recover the cadence when the whole index fits one grid and repeatedly contains
+    /// pictures shifted onto the next picture's PTS, separated by a single tick.
+    /// Ordinary variable-rate media keeps its timing.
+    private static func recoverCadence(_ pts: [Int64], step: Double) -> Double? {
+        guard pts.count >= 4, step.isFinite, step > 3, let first = pts.first else { return nil }
+        var pairCount = 0
+        for (frame, timestamp) in pts.enumerated() {
+            let expected = Double(first) + Double(frame) * step
+            if abs(Double(timestamp) - expected) <= 1 { continue }
+            guard frame + 1 < pts.count,
+                  pts[frame + 1] - timestamp == 1,
+                  abs(Double(pts[frame + 1]) - (expected + step)) <= 1 else { return nil }
+            pairCount += 1
+        }
+        return pairCount >= 2 ? step : nil
+    }
+
+    func playbackSeconds(forFrame n: Int) -> Double {
+        guard let step = recoveredTicksPerFrame else { return seconds(forFrame: n) }
+        return (Double(ptsList[0] - zeroPTS) + Double(clamp(n)) * step) * timeBase
+    }
+
+    func playbackFrameNumber(forSeconds seconds: Double) -> Int {
+        guard let step = recoveredTicksPerFrame else { return frameNumber(forSeconds: seconds) }
+        let ticks = seconds / timeBase - Double(ptsList[0] - zeroPTS)
+        return clamp(Int(((ticks + 0.5) / step).rounded(.down)))
+    }
+
+    /// Both pictures of a collapsed pair must be decoded together, even when the target is the second.
+    func collapsedPairStart(containing frame: Int) -> Int? {
+        guard let step = recoveredTicksPerFrame, ptsList.indices.contains(frame) else { return nil }
+        for first in [frame, frame - 1] where first >= 0 && first + 1 < frameCount {
+            let expected = Double(ptsList[0]) + Double(first) * step
+            if Double(ptsList[first]) - expected > 1,
+               ptsList[first + 1] - ptsList[first] == 1 {
+                return first
+            }
+        }
+        return nil
     }
 
     /// True when both indexes assign the same numbers to `other`'s frames (e.g. CFR video).

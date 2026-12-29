@@ -1,5 +1,5 @@
+import MouseContract
 import Foundation
-import LogiHIDPP
 
 /// The event a `haptic-<event>` key belongs to.
 private func hapticEvent(forKey key: String) -> HapticEvent? {
@@ -16,6 +16,10 @@ public enum SeekMode: String, Sendable { case keyframe, exact }
 public enum ExportMode: String, Sendable { case all, every, fps }
 public enum ScaleMode: String, Sendable { case auto, metalfx, lanczos, bilinear }
 public enum Upscaler: String, Sendable { case lanczos }
+/// Background keeps actions and catalogs available before a configured panel is first opened.
+public enum PluginStartup: String, CaseIterable, Sendable {
+    case background, onDemand = "on-demand", disabled
+}
 
 /// What `c` makes of the cut marks (`clip-mode`, cut marks spec §4).
 public enum ClipMode: String, CaseIterable, Sendable {
@@ -111,9 +115,14 @@ public struct Config: Equatable, Sendable {
     /// MiB of file data kept in 2 MiB blocks for all decoders of a file; 0 = off.
     public var readCacheMiB = 256
     public var scrub = ScrubSettings()
+    /// Legacy configuration values retained when no service profile has been supplied.
+    public var legacyMotionCalibration = PointingMotionCalibration()
+    public var legacyTimedWheelAcceleration = true
+    public var ringShuttleStep = RingShuttle.Step.fine
+    public var ringShuttleKeepPlaying = false
     public var mouseScrubAuto = false
     public var mouseScrubSensitivity = 0.25
-    public static let mouseScrubSensitivityRange = 0.05...10.0
+    public static let mouseScrubSensitivityRange = 0.001...10.0
     /// `wheel-precision`: Logitech mice (HID++) get their high-resolution wheel (Precision Scroll) while the pointer
     /// is over the video in FrameScrub, and their own mode back otherwise.
     public var wheelPrecision = false
@@ -143,6 +152,9 @@ public struct Config: Equatable, Sendable {
     public var sceneCheckTime = 1.0
     /// Seconds one press may search; then it stops and says how far it looked.
     public var sceneSearchTime = 4.0
+    public var deinterlace = true
+    public var deinterlaceTemporal = true
+    public var deinterlaceMethod = DeinterlaceMethod.match
     public var hwdec = HardwareDecoding.auto
     /// Gentle reading of network volumes (`NetworkPolicy`).
     public var networkMode = NetworkMode.auto
@@ -184,6 +196,21 @@ public struct Config: Equatable, Sendable {
     public var stashEnabled: Bool { URL(string: stashURL)?.host != nil }
     /// `plugin=Name | URL` lines, in file order; a name given twice keeps its first page.
     public var plugins: [PluginEntry] = []
+    public var pluginStartup = PluginStartup.background
+    /// Editing alone is optional. Playback of existing virtual cuts remains available.
+    public var cutEditor = true
+    public var exportTools = true
+    public var markEditing = true
+    public var subjectFocusEnabled = true
+    public var externalCatalogs = true
+    public var stashLibraryEnabled = true
+    public var showsStashLibrary: Bool {
+#if FRAMESCRUB_NO_STASH_LIBRARY
+        false
+#else
+        stashEnabled && stashLibraryEnabled
+#endif
+    }
     /// `slot-left` / `slot-right` / `slot-bottom`; a slot without its key keeps `SlotDefaults.standard`'s.
     public var slots = SlotDefaults.standard
     /// `slot-reveal-distance`: how near a side edge (points) the pointer brings a hidden slot (`EdgeReveal.isAt`).
@@ -194,20 +221,21 @@ public struct Config: Equatable, Sendable {
     /// `mouse-profile`: what the mouse's buttons do (`MouseProfile`).
     public var mouseProfile = MouseProfile.viewing
     /// Opt-in Console Max/MSP input, local TCP 50500. Separate from mouse sensitivity and acceleration.
-    public var tourBox = false
-    public var tourBoxFramesPerPulse = 1.0
-    public var tourBoxAccelerates = true
-    public var tourBoxAccelerationStart = 12.0
-    public var tourBoxScrollPoints = 4.0
-    public var tourBoxInvertsScroll = false
-    public var tourBoxSwapsKnobModifiers = false
-    public var d100h = false
-    public var d100hMuteDetents = false
-    public var d100hEdgeOffset = 10.0
+    public var editingController = false
+    public var editingControllerFramesPerPulse = 1.0
+    public var editingControllerAccelerates = true
+    public var editingControllerAccelerationStart = 12.0
+    public var editingControllerScrollPoints = 4.0
+    public var editingControllerInvertsScroll = false
+    public var editingControllerSwapsKnobModifiers = false
+    public var viewingController = false
+    public var viewingControllerMuteDetents = false
+    public var viewingControllerEdgeOffset = 10.0
     /// `plugin-open-allowed`: origins (`http://host:port`, comma-separated) whose pages may open local videos.
     public var pluginOpenAllowed = ""
     public var preview = true
     public var navigationFilmstrip = true
+    public var navigationFilmstripSeeksOnly = false
     public var navigationFilmstripWidth = 49.0
     public var navigationFilmstripHeight = 106.0
     public var previewWidth = 240.0
@@ -273,6 +301,7 @@ public struct Config: Equatable, Sendable {
     /// What `[` / `]` (step-speed) add to or take from the speed.
     public var speedStep = 0.25
     public var videoSync = VideoSyncMode.audio
+    public var normalizeAudio = false
     /// A short piece of sound on every frame change in pause (`⌥m` toggles it).
     public var scrubAudio = true
     /// Milliseconds, the length of that piece.
@@ -301,24 +330,27 @@ public struct Config: Equatable, Sendable {
 
     /// Every key `framescrub.conf` understands, in file order.
     public static let keys = [
-        "tourbox", "tourbox-frames-per-pulse", "tourbox-accel", "tourbox-accel-start", "tourbox-scroll-points",
-        "tourbox-scroll-invert",
-        "tourbox-knob-modifiers-swap",
-        "d100h", "d100h-mute-detents", "d100h-edge-offset",
-        "cache-size", "read-cache", "volume", "resume-playback", "playlist-autoadvance", "autoplay", "activate-on-open", "playlist-sort", "playlist-font-size", "playlist-view", "playlist-strip-return", "home-card-size", "recent-count", "home-sidebar", "session-restore", "icon-set", "single-instance", "home-tab", "stash-url", "stash-api-key", "stash-path-map", "stash-stream", "plugin-open-allowed", "slot-left", "slot-right", "slot-bottom", "slot-reveal-distance", "slot-flash", "mouse-profile", "seek-mode", "scene-threshold", "scene-lookahead", "scene-check-time", "scene-search-time", "hwdec", "network-mode",
+        LegacyPointingPreferences.editingEnabled, LegacyPointingPreferences.editingFramesPerPulse, LegacyPointingPreferences.editingAcceleration, LegacyPointingPreferences.editingAccelerationStart, LegacyPointingPreferences.editingScrollPoints,
+        LegacyPointingPreferences.editingScrollInvert,
+        LegacyPointingPreferences.editingModifiersSwap,
+        LegacyPointingPreferences.viewingEnabled, LegacyPointingPreferences.viewingMuteDetents, LegacyPointingPreferences.viewingEdgeOffset,
+        "cache-size", "read-cache", "volume", "resume-playback", "playlist-autoadvance", "autoplay", "activate-on-open", "playlist-sort", "playlist-font-size", "playlist-view", "playlist-strip-return", "home-card-size", "recent-count", "home-sidebar", "session-restore", "icon-set", "single-instance", "home-tab", "stash-url", "stash-api-key", "stash-path-map", "stash-stream", "cut-editor", "export-tools", "mark-editing", "subject-focus", "external-catalogs", "stash-library", "plugin-startup", "plugin-open-allowed", "slot-left", "slot-right", "slot-bottom", "slot-reveal-distance", "slot-flash", "mouse-profile", "seek-mode", "scene-threshold", "scene-lookahead", "scene-check-time", "scene-search-time", "hwdec", "network-mode",
         "scrub-px-per-frame", "scrub-accel-from", "scrub-accel-max", "scrub-invert", "scrub-fast-multiplier", "scrub-accel",
-        "mouse-scrub-auto", "mouse-scrub-sensitivity",
+        "scrub-sequential",
+        "ring-shuttle-step", "ring-shuttle-keep-playing",
+        "mouse-scrub-auto", "mouse-scrub-sensitivity", LegacyPointingPreferences.motionAcceleration, LegacyPointingPreferences.timedWheelAcceleration,
+        LegacyPointingPreferences.motionThreshold, LegacyPointingPreferences.motionGain, LegacyPointingPreferences.motionUnits, LegacyPointingPreferences.motionSeconds,
         "scrub-trackpad-momentum", "scrub-trackpad-momentum-distance", "wheel-precision", "wheel-precision-mode", "wheel-precision-frames", "wheel-precision-time",
         "mouse-long-press", "mouse-haptics", "haptic-step", "haptic-detent", "haptic-limit", "haptic-long-armed", "haptic-toggle", "haptic-end", "haptic-keyframe", "haptic-mark", "haptic-done", "haptic-error", "haptic-strong-strength", "mx-side-buttons",
         "frame-format", "jpeg-quality", "heic-quality", "frame-dir", "frame-template", "export-threads",
         "export-mode", "export-every", "export-fps", "export-scale", "export-sharp", "export-skip-blurry", "export-sharp-threshold", "export-sharp-neighbours",
         "export-skip-duplicates", "export-duplicate-change", "clip-template", "clip-read-limit", "clip-mode", "clip-confirm",
-        "preview", "preview-width", "navigation-filmstrip", "navigation-filmstrip-width", "navigation-filmstrip-height",
-        "scale", "sharpen", "prefer-stream-bitrate",
+        "preview", "preview-width", "navigation-filmstrip", "navigation-filmstrip-seeks-only", "navigation-filmstrip-width", "navigation-filmstrip-height",
+        "scale", "sharpen", "deinterlace", "deinterlace-method", "deinterlace-temporal", "prefer-stream-bitrate",
         "artifact-grain", "artifact-grain-amount", "artifact-grain-size", "artifact-grain-base", "artifact-grain-adaptation", "artifact-enabled", "artifact-antiring", "artifact-deband", "artifact-chroma", "artifact-strength", "artifact-antiring-strength", "artifact-deband-strength", "artifact-deband-threshold", "artifact-deband-radius", "artifact-deband-iterations", "artifact-texture-protection", "artifact-chroma-strength", "artifact-compare", "artifact-dither",
         "ll-sr", "ll-interpolation", "temporal-noise", "temporal-noise-strength", "temporal-noise-mode", "save-scale",
         "vibrance", "vibrance-on", "auto-color", "auto-color-strength", "auto-color-filters", "auto-color-vibrance-gain", "auto-color-interval", "auto-color-threshold", "auto-color-full", "save-color", "ontop", "stats-font-size",
-        "hold-speed", "speed-step", "keep-speed", "video-sync", "scrub-audio", "scrub-audio-length", "scrub-audio-pitch", "ab-loop", "segment-advance", "key-layout",
+        "hold-speed", "speed-step", "keep-speed", "video-sync", "normalize-audio", "scrub-audio", "scrub-audio-length", "scrub-audio-pitch", "ab-loop", "segment-advance", "key-layout",
         "app-icon",
     ]
 
@@ -348,37 +380,56 @@ public struct Config: Equatable, Sendable {
         case "stash-api-key": return stashAPIKey
         case "stash-path-map": return stashPathMap
         case "stash-stream": return stashStream.rawValue
+        case "export-tools": return yesNo(exportTools)
+        case "mark-editing": return yesNo(markEditing)
+        case "subject-focus": return yesNo(subjectFocusEnabled)
+        case "external-catalogs": return yesNo(externalCatalogs)
+        case "stash-library": return yesNo(stashLibraryEnabled)
+        case "cut-editor": return yesNo(cutEditor)
+        case "plugin-startup": return pluginStartup.rawValue
         case "plugin-open-allowed": return pluginOpenAllowed
         case _ where SlotEdge.allCases.contains(where: { $0.key == key }):
             return slots[SlotEdge.allCases.first { $0.key == key }!]?.text
         case "slot-reveal-distance": return String(slotRevealDistance)
         case "slot-flash": return yesNo(slotFlash)
         case "mouse-profile": return mouseProfile.rawValue
-        case "d100h": return yesNo(d100h)
-        case "d100h-mute-detents": return yesNo(d100hMuteDetents)
-        case "d100h-edge-offset": return formatNumber(d100hEdgeOffset)
-        case "tourbox": return yesNo(tourBox)
-        case "tourbox-frames-per-pulse": return formatNumber(tourBoxFramesPerPulse)
-        case "tourbox-accel": return yesNo(tourBoxAccelerates)
-        case "tourbox-accel-start": return formatNumber(tourBoxAccelerationStart)
-        case "tourbox-scroll-points": return formatNumber(tourBoxScrollPoints)
-        case "tourbox-scroll-invert": return yesNo(tourBoxInvertsScroll)
-        case "tourbox-knob-modifiers-swap": return yesNo(tourBoxSwapsKnobModifiers)
+        case LegacyPointingPreferences.viewingEnabled: return yesNo(viewingController)
+        case LegacyPointingPreferences.viewingMuteDetents: return yesNo(viewingControllerMuteDetents)
+        case LegacyPointingPreferences.viewingEdgeOffset: return formatNumber(viewingControllerEdgeOffset)
+        case LegacyPointingPreferences.editingEnabled: return yesNo(editingController)
+        case LegacyPointingPreferences.editingFramesPerPulse: return formatNumber(editingControllerFramesPerPulse)
+        case LegacyPointingPreferences.editingAcceleration: return yesNo(editingControllerAccelerates)
+        case LegacyPointingPreferences.editingAccelerationStart: return formatNumber(editingControllerAccelerationStart)
+        case LegacyPointingPreferences.editingScrollPoints: return formatNumber(editingControllerScrollPoints)
+        case LegacyPointingPreferences.editingScrollInvert: return yesNo(editingControllerInvertsScroll)
+        case LegacyPointingPreferences.editingModifiersSwap: return yesNo(editingControllerSwapsKnobModifiers)
         case "seek-mode": return seekMode.rawValue
         case "scene-threshold": return formatNumber(sceneThreshold)
         case "scene-lookahead": return String(sceneLookahead)
         case "scene-check-time": return formatNumber(sceneCheckTime)
         case "scene-search-time": return formatNumber(sceneSearchTime)
+        case "deinterlace-method": return deinterlaceMethod.rawValue
+        case "deinterlace-temporal": return yesNo(deinterlaceTemporal)
+        case "deinterlace": return yesNo(deinterlace)
         case "hwdec": return hwdec.rawValue
         case "network-mode": return networkMode.rawValue
         case "prefer-stream-bitrate": return yesNo(preferStreamBitrate)
         case "scrub-px-per-frame": return formatNumber(scrub.pxPerFrame)
+        case LegacyPointingPreferences.motionUnits: return formatNumber(legacyMotionCalibration.strokeUnits)
+        case LegacyPointingPreferences.motionSeconds: return formatNumber(legacyMotionCalibration.secondsPerStroke)
+        case LegacyPointingPreferences.motionThreshold: return formatNumber(legacyMotionCalibration.accelerationThreshold)
+        case LegacyPointingPreferences.motionGain: return formatNumber(legacyMotionCalibration.maximumGain)
+        case LegacyPointingPreferences.motionAcceleration: return yesNo(legacyMotionCalibration.accelerates)
+        case LegacyPointingPreferences.timedWheelAcceleration: return yesNo(legacyTimedWheelAcceleration)
+        case "ring-shuttle-step": return ringShuttleStep.rawValue
+        case "ring-shuttle-keep-playing": return yesNo(ringShuttleKeepPlaying)
         case "mouse-scrub-auto": return yesNo(mouseScrubAuto)
         case "mouse-scrub-sensitivity": return formatNumber(mouseScrubSensitivity)
         case "scrub-accel-from": return formatNumber(scrub.accelFrom)
         case "scrub-accel-max": return formatNumber(scrub.accelMax)
         case "scrub-invert": return yesNo(scrub.invert)
         case "scrub-accel": return yesNo(scrub.accelerate)
+        case "scrub-sequential": return yesNo(scrub.sequential)
         case "scrub-trackpad-momentum": return yesNo(scrub.trackpadMomentum)
         case "scrub-trackpad-momentum-distance": return formatNumber(scrub.trackpadMomentumDistance)
         case "wheel-precision": return yesNo(wheelPrecision)
@@ -389,7 +440,7 @@ public struct Config: Equatable, Sendable {
         case "mouse-haptics": return yesNo(mouseHaptics)
         case "haptic-strong-strength": return String(hapticStrongStrength)
         case "mx-side-buttons": return mxSideButtons.rawValue
-        case _ where hapticEvent(forKey: key) != nil: return HapticChoice.text(haptics.choice(for: hapticEvent(forKey: key)!))
+        case _ where hapticEvent(forKey: key) != nil: return PointerHapticChoice.text(haptics.choice(for: hapticEvent(forKey: key)!))
         case "scrub-fast-multiplier": return formatNumber(scrub.fastMultiplier)
         case "frame-format": return frameFormat.rawValue
         case "jpeg-quality": return String(jpegQuality)
@@ -413,6 +464,7 @@ public struct Config: Equatable, Sendable {
         case "clip-confirm": return yesNo(clipConfirm)
         case "preview": return yesNo(preview)
         case "navigation-filmstrip": return yesNo(navigationFilmstrip)
+        case "navigation-filmstrip-seeks-only": return yesNo(navigationFilmstripSeeksOnly)
         case "navigation-filmstrip-width": return formatNumber(navigationFilmstripWidth) + "%"
         case "navigation-filmstrip-height": return formatNumber(navigationFilmstripHeight)
         case "preview-width": return formatNumber(previewWidth)
@@ -463,6 +515,7 @@ public struct Config: Equatable, Sendable {
         case "keep-speed": return yesNo(keepSpeed)
         case "video-sync": return videoSync.rawValue
         case "scrub-audio": return yesNo(scrubAudio)
+        case "normalize-audio": return yesNo(normalizeAudio)
         case "scrub-audio-length": return String(scrubAudioLengthMs)
         case "scrub-audio-pitch": return scrubAudioPitch.rawValue
         case "ab-loop": return abLoop.rawValue
@@ -531,6 +584,18 @@ public struct Config: Equatable, Sendable {
         case "cache-size": guard let v = int(64...1_048_576) else { return false }; cacheSizeMiB = v
         case "read-cache": guard let v = int(0...4096) else { return false }; readCacheMiB = v
         case "scrub-px-per-frame": guard let v = double(0.5...500) else { return false }; scrub.pxPerFrame = v
+        case LegacyPointingPreferences.motionUnits:
+            guard let v = double(0...24000), v == 0 || v >= 240 else { return false }
+            legacyMotionCalibration.strokeUnits = v
+        case LegacyPointingPreferences.motionSeconds:
+            guard let v = double(0...10), v == 0 || v >= 0.1 else { return false }
+            legacyMotionCalibration.secondsPerStroke = v
+        case LegacyPointingPreferences.motionThreshold: guard let v = double(100...200000) else { return false }; legacyMotionCalibration.accelerationThreshold = v
+        case LegacyPointingPreferences.motionGain: guard let v = double(1...2.5) else { return false }; legacyMotionCalibration.maximumGain = v
+        case LegacyPointingPreferences.motionAcceleration: guard let v = bool() else { return false }; legacyMotionCalibration.accelerates = v
+        case LegacyPointingPreferences.timedWheelAcceleration: guard let v = bool() else { return false }; legacyTimedWheelAcceleration = v
+        case "ring-shuttle-step": guard let v = RingShuttle.Step(rawValue: value) else { return false }; ringShuttleStep = v
+        case "ring-shuttle-keep-playing": guard let v = bool() else { return false }; ringShuttleKeepPlaying = v
         case "mouse-scrub-auto": guard let v = bool() else { return false }; mouseScrubAuto = v
         case "mouse-scrub-sensitivity":
             guard let v = double(Self.mouseScrubSensitivityRange) else { return false }
@@ -539,6 +604,7 @@ public struct Config: Equatable, Sendable {
         case "scrub-accel-max": guard let v = double(30...2000) else { return false }; scrub.accelMax = v
         case "scrub-invert": guard let v = bool() else { return false }; scrub.invert = v
         case "scrub-accel": guard let v = bool() else { return false }; scrub.accelerate = v
+        case "scrub-sequential": guard let v = bool() else { return false }; scrub.sequential = v
         case "scrub-trackpad-momentum": guard let v = bool() else { return false }; scrub.trackpadMomentum = v
         case "scrub-trackpad-momentum-distance":
             guard let v = double(ScrubSettings.trackpadMomentumDistanceRange) else { return false }
@@ -552,7 +618,7 @@ public struct Config: Equatable, Sendable {
         case "haptic-strong-strength": guard let v = int(0...100) else { return false }; hapticStrongStrength = v
         case "mx-side-buttons": guard let v = SideButtonsMode(rawValue: value.lowercased()) else { return false }; mxSideButtons = v
         case _ where hapticEvent(forKey: key) != nil:
-            guard let v = HapticChoice.parse(value) else { return false }
+            guard let v = PointerHapticChoice.parse(value) else { return false }
             haptics.choices[hapticEvent(forKey: key)!] = v
         case "frame-format": guard let v = ImageFormat(rawValue: value.lowercased()) else { return false }; frameFormat = v
         case "jpeg-quality": guard let v = int(1...100) else { return false }; jpegQuality = v
@@ -567,6 +633,11 @@ public struct Config: Equatable, Sendable {
         case "scene-lookahead": guard let v = int(0...1000) else { return false }; sceneLookahead = v
         case "scene-check-time": guard let v = double(0...30) else { return false }; sceneCheckTime = v
         case "scene-search-time": guard let v = double(0.5...120) else { return false }; sceneSearchTime = v
+        case "deinterlace-method":
+            guard let v = DeinterlaceMethod(rawValue: value.lowercased()) else { return false }
+            deinterlaceMethod = v
+        case "deinterlace-temporal": guard let v = bool() else { return false }; deinterlaceTemporal = v
+        case "deinterlace": guard let v = bool() else { return false }; deinterlace = v
         case "hwdec": guard let v = HardwareDecoding(rawValue: value.lowercased()) else { return false }; hwdec = v
         case "network-mode": guard let v = NetworkMode(rawValue: value.lowercased()) else { return false }; networkMode = v
         case "prefer-stream-bitrate": guard let v = bool() else { return false }; preferStreamBitrate = v
@@ -578,7 +649,7 @@ public struct Config: Equatable, Sendable {
         case "playlist-font-size": guard let v = int(9...32) else { return false }; playlistFontSize = v
         case "playlist-view": guard let v = PlaylistView(rawValue: value.lowercased()) else { return false }; playlistView = v
         case "playlist-strip-return": guard let v = double(0...30) else { return false }; playlistStripReturn = v
-        case "home-card-size": guard let v = double(60...480) else { return false }; homeCardSize = v
+        case "home-card-size": guard let v = double(60...960) else { return false }; homeCardSize = v
         case "recent-count": guard let v = int(1...200) else { return false }; recentCount = v
         case "home-sidebar": guard let v = bool() else { return false }; homeSidebar = v
         case "session-restore": guard let v = SessionRestore(rawValue: value.lowercased()) else { return false }; sessionRestore = v
@@ -589,6 +660,13 @@ public struct Config: Equatable, Sendable {
         case "stash-api-key": stashAPIKey = value
         case "stash-path-map": stashPathMap = value
         case "stash-stream": guard let v = StashStreaming(rawValue: value.lowercased()) else { return false }; stashStream = v
+        case "export-tools": guard let v = bool() else { return false }; exportTools = v
+        case "mark-editing": guard let v = bool() else { return false }; markEditing = v
+        case "subject-focus": guard let v = bool() else { return false }; subjectFocusEnabled = v
+        case "external-catalogs": guard let v = bool() else { return false }; externalCatalogs = v
+        case "stash-library": guard let v = bool() else { return false }; stashLibraryEnabled = v
+        case "cut-editor": guard let v = bool() else { return false }; cutEditor = v
+        case "plugin-startup": guard let v = PluginStartup(rawValue: value.lowercased()) else { return false }; pluginStartup = v
         case "plugin-open-allowed": pluginOpenAllowed = value
         case "plugin":
             guard let entry = PluginEntry(line: value) else { return false }
@@ -600,19 +678,20 @@ public struct Config: Equatable, Sendable {
         case "slot-reveal-distance": guard let v = int(2...60) else { return false }; slotRevealDistance = v
         case "slot-flash": guard let v = bool() else { return false }; slotFlash = v
         case "mouse-profile": guard let v = MouseProfile(rawValue: value.lowercased()) else { return false }; mouseProfile = v
-        case "d100h": guard let v = bool() else { return false }; d100h = v
-        case "d100h-mute-detents": guard let v = bool() else { return false }; d100hMuteDetents = v
-        case "d100h-edge-offset": guard let v = double(0...50) else { return false }; d100hEdgeOffset = v
-        case "tourbox": guard let v = bool() else { return false }; tourBox = v
-        case "tourbox-frames-per-pulse": guard let v = double(0.05...4) else { return false }; tourBoxFramesPerPulse = v
-        case "tourbox-accel": guard let v = bool() else { return false }; tourBoxAccelerates = v
-        case "tourbox-accel-start": guard let v = double(4...120) else { return false }; tourBoxAccelerationStart = v
-        case "tourbox-fast-multiplier": guard double(1...64) != nil else { return false } // legacy coarse scale; ignored
-        case "tourbox-scroll-points": guard let v = double(0.1...64) else { return false }; tourBoxScrollPoints = v
-        case "tourbox-scroll-invert": guard let v = bool() else { return false }; tourBoxInvertsScroll = v
-        case "tourbox-knob-modifiers-swap": guard let v = bool() else { return false }; tourBoxSwapsKnobModifiers = v
+        case LegacyPointingPreferences.viewingEnabled: guard let v = bool() else { return false }; viewingController = v
+        case LegacyPointingPreferences.viewingMuteDetents: guard let v = bool() else { return false }; viewingControllerMuteDetents = v
+        case LegacyPointingPreferences.viewingEdgeOffset: guard let v = double(0...50) else { return false }; viewingControllerEdgeOffset = v
+        case LegacyPointingPreferences.editingEnabled: guard let v = bool() else { return false }; editingController = v
+        case LegacyPointingPreferences.editingFramesPerPulse: guard let v = double(0.05...4) else { return false }; editingControllerFramesPerPulse = v
+        case LegacyPointingPreferences.editingAcceleration: guard let v = bool() else { return false }; editingControllerAccelerates = v
+        case LegacyPointingPreferences.editingAccelerationStart: guard let v = double(4...120) else { return false }; editingControllerAccelerationStart = v
+        case LegacyPointingPreferences.editingLegacyFastMultiplier: guard double(1...64) != nil else { return false } // legacy coarse scale; ignored
+        case LegacyPointingPreferences.editingScrollPoints: guard let v = double(0.1...64) else { return false }; editingControllerScrollPoints = v
+        case LegacyPointingPreferences.editingScrollInvert: guard let v = bool() else { return false }; editingControllerInvertsScroll = v
+        case LegacyPointingPreferences.editingModifiersSwap: guard let v = bool() else { return false }; editingControllerSwapsKnobModifiers = v
         case "preview": guard let v = bool() else { return false }; preview = v
         case "navigation-filmstrip": guard let v = bool() else { return false }; navigationFilmstrip = v
+        case "navigation-filmstrip-seeks-only": guard let v = bool() else { return false }; navigationFilmstripSeeksOnly = v
         case "navigation-filmstrip-width":
             let hasPercent = value.hasSuffix("%")
             let number = hasPercent ? String(value.dropLast()).trimmingCharacters(in: .whitespaces) : value
@@ -691,6 +770,7 @@ public struct Config: Equatable, Sendable {
         case "keep-speed": guard let v = bool() else { return false }; keepSpeed = v
         case "video-sync": guard let mode = VideoSyncMode(rawValue: value.lowercased()) else { return false }; videoSync = mode
         case "scrub-audio": guard let v = bool() else { return false }; scrubAudio = v
+        case "normalize-audio": guard let v = bool() else { return false }; normalizeAudio = v
         case "scrub-audio-length": guard let v = int(20...500) else { return false }; scrubAudioLengthMs = v
         case "scrub-audio-pitch": guard let v = ScrubPitch(rawValue: value.lowercased()) else { return false }; scrubAudioPitch = v
         case "ab-loop": guard let v = ABLoopMode(rawValue: value.lowercased()) else { return false }; abLoop = v

@@ -66,7 +66,7 @@ public struct TimelineFilmLayout: Sendable {
         } else {
             for i in 0..<count {
                 if let value = cell(Int64(i), left: -width / 2 + Double(i) * base,
-                    right: -width / 2 + Double(i + 1) * base, time: Double(i) / Double(count - 1) * duration) {
+                    right: -width / 2 + Double(i + 1) * base, time: (Double(i) + 0.5) / Double(count) * duration) {
                     result.append(value)
                 }
             }

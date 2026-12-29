@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 public final class ThumbnailStore: @unchecked Sendable {
     public static let defaultDirectory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/FrameScrub/thumbnails")
+    static let storyboardDirectory = defaultDirectory.appendingPathComponent("storyboards-v1")
     public static func configuredSide(poster: Bool, defaults: UserDefaults = .standard) -> CGFloat {
         let key = poster ? "thumbnail-poster-size" : "thumbnail-recent-size"
         guard defaults.object(forKey: key) != nil else { return poster ? 480 : 1280 }
@@ -17,15 +18,17 @@ public final class ThumbnailStore: @unchecked Sendable {
     public let limit: Int
     public let maxSide: CGFloat
     private let catalog: MediaCatalog
+    private let variantSuffix: String
     private let encoding: ThumbnailEncoding
     private let encodingLock = NSLock()
     private let writeLock = NSLock()
     private var runtimeFallback = false
     public init(directory: URL = ThumbnailStore.defaultDirectory, limit: Int = 200, maxSide: CGFloat = ThumbnailStore.configuredSide(poster: false),
-                encoding: ThumbnailEncoding = .configured()) {
+                encoding: ThumbnailEncoding = .configured(), variantSuffix: String = "") {
+        self.variantSuffix = variantSuffix
         self.directory = directory; self.limit = limit; self.maxSide = maxSide
         self.encoding = encoding
-        let isStandard = directory == Self.defaultDirectory || directory == Self.defaultDirectory.appendingPathComponent("posters")
+        let isStandard = directory == Self.storyboardDirectory || directory == Self.defaultDirectory || directory == Self.defaultDirectory.appendingPathComponent("posters")
         catalog = isStandard ? .shared : MediaCatalog(url: directory.appendingPathComponent("catalog.sqlite"))
     }
 
@@ -62,7 +65,7 @@ public final class ThumbnailStore: @unchecked Sendable {
         encodingLock.withLock { runtimeFallback ? .init(format: .jpeg, quality: encoding.quality) : encoding }
     }
     private func variant(_ encoding: ThumbnailEncoding) -> String {
-        "\(directory.lastPathComponent)-\(Int(maxSide))-v3-\(encoding.cacheKey)"
+        "\(directory.lastPathComponent)-\(Int(maxSide))-v3-\(encoding.cacheKey)\(variantSuffix)"
     }
     private static func encodeImage(_ image: CGImage, encoding: ThumbnailEncoding) -> Data? {
         let bytes = NSMutableData()
@@ -97,16 +100,17 @@ public final class ThumbnailStore: @unchecked Sendable {
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
-    public func image(for video: URL) -> CGImage? {
+    public func image(for video: URL, predecode: Bool = false) -> CGImage? {
         guard let identity = MediaFileIdentity.read(video) else { return nil }
-        return image(for: identity)
+        return image(for: identity, predecode: predecode)
     }
 
-    private func image(for identity: MediaFileIdentity) -> CGImage? {
+    func image(for identity: MediaFileIdentity, predecode: Bool = false) -> CGImage? {
         for variant in readableVariants {
             guard let bytes = try? catalog.image(identity, variant: variant),
-                  let image = Self.decodeImage(bytes) else { continue }
-            return image
+                  let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { continue }
+            let options = predecode ? [kCGImageSourceShouldCacheImmediately: true] as CFDictionary : nil
+            if let image = CGImageSourceCreateImageAtIndex(source, 0, options) { return image }
         }
         return nil
     }

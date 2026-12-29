@@ -2,15 +2,36 @@ import AppKit
 import FrameScrubCore
 import FrameScrubSettings
 
+extension ArtifactFilterSwitch {
+    var scopeDescription: String {
+        switch self {
+        case .inherited: "Uses the default"
+        case .videoOverride: "Uses this video’s setting"
+        case .currentOpen: "Applies while this video is open"
+        }
+    }
+
+    var menuTitle: String { "Enable Filters for This Video (\(scopeDescription))" }
+    var defaultActionTitle: String { isEnabled ? "Use On as Filter Default" : "Use Off as Filter Default" }
+}
+
 /// Menu target retained by the root item; no second settings store or polling.
 final class ArtifactFilterMenu: NSObject, NSMenuItemValidation {
     private let preferences: () -> PreferencesStore?
+    private let currentSwitch: () -> ArtifactFilterSwitch?
+    private let toggleCurrent: () -> Void
     private let onError: (String) -> Void
-    private init(preferences: @escaping () -> PreferencesStore?, onError: @escaping (String) -> Void) {
-        self.preferences = preferences; self.onError = onError
+    private init(preferences: @escaping () -> PreferencesStore?, currentSwitch: @escaping () -> ArtifactFilterSwitch?,
+                 toggleCurrent: @escaping () -> Void, onError: @escaping (String) -> Void) {
+        self.preferences = preferences
+        self.currentSwitch = currentSwitch
+        self.toggleCurrent = toggleCurrent
+        self.onError = onError
     }
-    static func make(preferences: @escaping () -> PreferencesStore?, onError: @escaping (String) -> Void) -> NSMenuItem {
-        let owner = ArtifactFilterMenu(preferences: preferences, onError: onError)
+    static func make(preferences: @escaping () -> PreferencesStore?, currentSwitch: @escaping () -> ArtifactFilterSwitch?,
+                     toggleCurrent: @escaping () -> Void, onError: @escaping (String) -> Void) -> NSMenuItem {
+        let owner = ArtifactFilterMenu(preferences: preferences, currentSwitch: currentSwitch,
+                                       toggleCurrent: toggleCurrent, onError: onError)
         let root = NSMenuItem(title: "Experimental Filters (SDR)", action: nil, keyEquivalent: "")
         root.representedObject = owner
         let menu = NSMenu(title: root.title)
@@ -20,17 +41,27 @@ final class ArtifactFilterMenu: NSObject, NSMenuItemValidation {
             if !key.isEmpty { item.keyEquivalentModifierMask = [.command, .option] }
             menu.addItem(item)
         }
-        add("Enable Filters / A–B", #selector(toggleEnabled), key: "b")
-        add("Split: MetalFX Left / Filtered Right", #selector(toggleSplit))
-        add("Show Changed Pixels (Red)", #selector(toggleChanges))
+        add("Enable Filters for This Video", #selector(toggleEnabled), key: "b")
+        menu.addItem(.sectionHeader(title: "Parameters for All Videos"))
+        for (index, mode) in ArtifactFilterSettings.Comparison.allCases.enumerated() {
+            add("Compare · \(mode.title)", #selector(setComparison(_:)), index)
+        }
         menu.addItem(.separator())
-        for (i,title) in ["Anti-ringing: Off", "Anti-ringing: Local Luma Limit", "Anti-ringing: Coherent Edges", "Edges: Directional Constrained Cleanup"].enumerated() { add(title, #selector(setAntiring(_:)), i) }
+        for (index, mode) in ArtifactFilterSettings.Antiring.allCases.enumerated() {
+            add("Edge cleanup · \(mode.title)", #selector(setAntiring(_:)), index)
+        }
         menu.addItem(.separator())
-        for (i,title) in ["Deband: Off", "Deband: Four Samples", "Deband: Two Passes", "Deband: Adaptive / Texture Protection", "Deband: libplacebo Logic", "Deband: Adaptive Window"].enumerated() { add(title, #selector(setDeband(_:)), i) }
+        for (index, mode) in ArtifactFilterSettings.Deband.allCases.enumerated() {
+            add("Deband · \(mode.title)", #selector(setDeband(_:)), index)
+        }
         menu.addItem(.separator())
-        for (i,title) in ["Chroma: Off", "Chroma: Bilateral 3×3", "Chroma: Bilateral 5×5", "Chroma: Median 3×3"].enumerated() { add(title, #selector(setChroma(_:)), i) }
+        for (index, mode) in ArtifactFilterSettings.Chroma.allCases.enumerated() {
+            add("Colour filter · \(mode.title)", #selector(setChroma(_:)), index)
+        }
         menu.addItem(.separator())
-        for (i,title) in ["Grain: Off", "Grain: Uncorrelated / Comparison", "Grain: Fine", "Grain: Soft", "Grain: AV1-style", "Grain: Particles"].enumerated() { add(title, #selector(setGrain(_:)), i) }
+        for (index, mode) in ArtifactFilterSettings.Grain.allCases.enumerated() {
+            add("Grain style · \(mode.title)", #selector(setGrain(_:)), index)
+        }
         menu.addItem(.separator())
         for (i,title) in ["Preset: Smooth Gradients", "Preset: Combined Mild", "Preset: Adaptive Gradients", "Preset: Directional Cleanup", "Preset: Reference Deband", "Preset: Adaptive Window", "Preset: Fine Grain Only", "Preset: Cleanup + Fine Grain", "Reset All Experimental Filters", "Preset: Cleanup + AV1-style Grain", "Preset: Cleanup + Particle Grain"].enumerated() { add(title, #selector(preset(_:)), i) }
         root.submenu = menu; return root
@@ -40,9 +71,10 @@ final class ArtifactFilterMenu: NSObject, NSMenuItemValidation {
         do { try preferences.update(keys) { edit(&$0.artifactFilters) } }
         catch { onError("Cannot save filter settings: \(error)") }
     }
-    @objc private func toggleEnabled() { update(["artifact-enabled"]) { $0.enabled.toggle() } }
-    @objc private func toggleSplit() { update(["artifact-compare"]) { $0.comparison = $0.comparison == .split ? .processed : .split } }
-    @objc private func toggleChanges() { update(["artifact-compare"]) { $0.comparison = $0.comparison == .changes ? .processed : .changes } }
+    @objc private func toggleEnabled() { toggleCurrent() }
+    @objc private func setComparison(_ sender: NSMenuItem) {
+        update(["artifact-compare"]) { $0.comparison = ArtifactFilterSettings.Comparison.allCases[sender.tag] }
+    }
     @objc private func setAntiring(_ sender: NSMenuItem) { update(["artifact-antiring"]) { $0.antiring = ArtifactFilterSettings.Antiring.allCases[sender.tag] } }
     @objc private func setDeband(_ sender: NSMenuItem) { update(["artifact-deband"]) { $0.deband = ArtifactFilterSettings.Deband.allCases[sender.tag] } }
     @objc private func setGrain(_ sender: NSMenuItem) { update(["artifact-grain"]) { $0.grain = ArtifactFilterSettings.Grain.allCases[sender.tag] } }
@@ -71,9 +103,12 @@ final class ArtifactFilterMenu: NSObject, NSMenuItemValidation {
         guard let preferences = preferences() else { return false }
         let s = preferences.config.artifactFilters
         switch item.action {
-        case #selector(toggleEnabled): item.state = s.enabled ? .on : .off
-        case #selector(toggleSplit): item.state = s.comparison == .split ? .on : .off
-        case #selector(toggleChanges): item.state = s.comparison == .changes ? .on : .off
+        case #selector(toggleEnabled):
+            let current = currentSwitch()
+            item.title = current?.menuTitle ?? "Enable Filters for This Video"
+            item.state = current?.isEnabled == true ? .on : .off
+            return current != nil
+        case #selector(setComparison(_:)): item.state = s.comparison == ArtifactFilterSettings.Comparison.allCases[item.tag] ? .on : .off
         case #selector(setAntiring(_:)): item.state = s.antiring == ArtifactFilterSettings.Antiring.allCases[item.tag] ? .on : .off
         case #selector(setDeband(_:)): item.state = s.deband == ArtifactFilterSettings.Deband.allCases[item.tag] ? .on : .off
         case #selector(setGrain(_:)): item.state = s.grain == ArtifactFilterSettings.Grain.allCases[item.tag] ? .on : .off

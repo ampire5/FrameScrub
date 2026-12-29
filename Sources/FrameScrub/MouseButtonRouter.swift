@@ -1,8 +1,9 @@
+import MouseContract
 import AppKit
 import FrameScrubCore
 
 /// The mouse buttons `input.conf` binds besides the left and right ones (mouse spec §4.3, §4.4): AppKit's other-mouse
-/// events and the Logitech mouse's own (`LogiMouseBridge`) go through one `SideButtonFilter` into one `ButtonGestures`,
+/// events and the Logitech mouse's own (`PointerInputBridge`) go through one `SideButtonFilter` into one `ButtonGestures`,
 /// and the chords that fire go to `onFire`. It owns the recogniser's one timer (run-loop mode `.common`, so it also
 /// runs during menu tracking and live resize), armed at `nextDeadline` after every call.
 ///
@@ -21,8 +22,8 @@ import FrameScrubCore
     var onArmed: (MouseButton) -> Void = { _ in }
     /// A button's release went through the filter (the recogniser got it): the owner of an edge drag ends it.
     var onRelease: (MouseButton) -> Void = { _ in }
-    /// The side buttons' control IDs the mouse reports itself right now (`LogiMouseBridge.watching`).
-    var heard: () -> Set<UInt16> = { [] }
+    /// The side buttons' control IDs the mouse reports itself right now (`PointerInputBridge.watching`).
+    var heard: () -> Set<PointerControl> = { [] }
 
     private var gestures: ButtonGestures
     private var filter = SideButtonFilter()

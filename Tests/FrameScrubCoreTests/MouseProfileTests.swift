@@ -35,6 +35,7 @@ import Testing
         #expect(command(viewing, "MBTN_MID") == .cycleFullscreen)
         #expect(command(viewing, "MBTN_BACK") == .stats)
         #expect(command(viewing, "MBTN_FORWARD") == .toggleArtifactFilters)
+        #expect(chord(viewing, "Shift+MBTN_FORWARD")?.configText == "save-artifact-filters")
         for gone in ["MBTN_BACK_LONG", "MBTN_FORWARD_LONG"] { #expect(command(viewing, gone) == nil, "\(gone)") }
         for gone in ["MBTN_BACK+WHEEL_UP", "MBTN_BACK+WHEEL_DOWN"] {
             #expect(chord(viewing, gone) == nil, "\(gone)")
@@ -75,11 +76,11 @@ import Testing
         #expect(Config.keys.contains("mouse-profile"))
     }
 
-    /// The SmartShift button, taken over while FrameScrub sets the wheel: a short press switches the wheel as the mouse
+    /// The wheel mode control button, taken over while FrameScrub sets the wheel: a short press switches the wheel as the mouse
     /// would; held 0.6 s it switches the profile, once, at the threshold (the click is felt then), and its release then
     /// leaves the wheel alone.
     @Test func aShortPressIsTheWheelsALongOneTheProfile() {
-        var p = SmartShiftPress(threshold: 0.6)
+        var p = ModeControlPress(threshold: 0.6)
         p.press(at: 10)
         #expect(p.tick(at: 10.3) == .none)
         #expect(p.release(at: 10.15 + 0.2) == .short)
@@ -94,7 +95,7 @@ import Testing
     }
 
     @Test func aCancelledPressDoesNothing() {
-        var p = SmartShiftPress()
+        var p = ModeControlPress()
         p.press(at: 1)
         p.cancel()   // FrameScrub went to the background with the button down
         #expect(p.tick(at: 5) == .none && p.release(at: 5) == .none)

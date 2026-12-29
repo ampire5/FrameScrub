@@ -1,75 +1,105 @@
+import MouseClient
 import AppKit
 import CoreImage
 import FrameScrubCore
 import FrameScrubSettings
 import HomeChrome
+import HomeEverything
 import HomeScreenKit
 import InfoPanelKit
-import LogiHIDPP
 import SettingsKit
 import StashKitUI
-import SwiftUI
 import MouseContract
 
 final class PlayerWindowController: NSWindowController, NSWindowDelegate, PlayerCoreDelegate, NSMenuItemValidation {
-    private let core: PlayerCore
+    let core: PlayerCore
+    let windowBench = WindowBenchState()
     /// The bindings in effect: the user's (`baseInputMap`) with the keys of the plugin page's declared actions added.
-    private var inputMap: InputMap
+    private(set) var inputMap: InputMap
     /// The user's bindings (input.conf and the defaults), before any page action key is added.
     private var baseInputMap: InputMap
     /// The actions each plugin page declared (by its token), in the order the pages first declared them: a key goes to
     /// the page that claimed it first. Dropped when the page goes away.
     private var pluginActions: [(page: Int, actions: [PluginAction])] = []
     private let gestures: GestureRouter
-    private let mouseMotionInput = MouseMotionInput()
-    private let mouseMotionScrubber = ScrubController()
-    private var mouseScrubRequested = false
+    private var sequentialScrub = SequentialScrubCoordinator()
+    private let mouseMotionInput = PointingMotionCapture()
+    private var capturedClick = VideoClick()
+    private var fineScrub = false
+    private var remoteSpeedHeld = false
+    private var ringShuttle = RingShuttle()
+    private var motionSource: String?
+    private var motionRate = PointingRate()
+    private var wheelRate = PointingRate()
+    private var motionAxes = MotionScrubAxes()
+    private var mouseScrubRequested = false {
+        didSet { if !mouseScrubRequested { motionAxes = MotionScrubAxes(); motionSource = nil } }
+    }
     private var mouseScrubOpenToast = false
     private var mouseScrubFrames = 0
     private var mouseScrubFlush: DispatchWorkItem?
     private var mouseScrubLastStep: Double?
     /// The bound mouse buttons, from AppKit and from the Logitech mouse (`mouseBridge`).
     private let buttons: MouseButtonRouter
-    private let tourBoxBridge = TourBoxBridge()
-    private var tourBoxRouter = TourBoxRouter()
-    private var d100hProfile = D100HViewingProfile()
-    private lazy var d100hGestures = GestureRouter(inputMap: inputMap, scrubSettings: core.config.scrub)
-    private var d100hLastTurnTime: Double?
-    private var acceptsD100H: Bool {
-        core.config.d100h && playerInFront && core.info != nil && openingURL == nil && !isTerminating && !keyHelp.isOpen
+    private let editingControllerInput = EditingControllerInput()
+    private lazy var viewingControlGestures = GestureRouter(inputMap: inputMap, scrubSettings: core.config.scrub)
+    private var viewingControlLastTurnTime: Double?
+    private var acceptsViewingControl: Bool {
+        core.config.viewingController && playerInFront && core.info != nil && openingURL == nil && !isTerminating && !keyHelp.isOpen
     }
-    private var tourBoxTap: DispatchWorkItem?
-    private var tourBoxEnabled = false
-    private var tourBoxEditsEdge = false
-    private var tourBoxHoldsSpeed = false
+    private var editingControllerEnabled = false
     /// Folder history uses the same duplicate/drag protection, with no player holds or wheel chords.
     private let homeButtons = MouseButtonRouter(map: InputMap(bindings: [
         KeyChord(key: "MBTN_BACK"): .playlistPrev,
         KeyChord(key: "MBTN_FORWARD"): .playlistNext,
     ]), longPressMilliseconds: 400)
     /// The Logitech mouse, once `AppDelegate` has made it (after the first window is up); nil without it.
-    private var mouseBridge: LogiMouseBridge?
+    private var mouseBridge: PointerInputBridge?
     /// The mouse's haptics: `core.onHaptic` and the app's own events, for keyboard and mouse input only.
     private let haptics = MouseHaptics(bridge: nil)
-    /// The held button whose wheel drives `core.edgeDrag` (`scrub-edge`): its release ends the drag.
-    private var edgeDragOwner: MouseButton?
-    /// The button whose edge drag Esc cancelled: its wheel moves no edge until it is released.
-    private var edgeDragSuppressed: MouseButton?
     /// The previous wheel event's time: a notch after a pause is a fresh push (`EndBump.isFreshNotch`).
     private var lastWheelTime: Double?
     /// `haptic-end` once per push against the first / last file of the playlist.
     private var playlistEndBump = EndBump()
-    /// The SmartShift button while FrameScrub takes it over: held, it switches the mouse profile (`SmartShiftPress`).
-    private var smartShift = SmartShiftPress()
-    private var smartShiftHold: DispatchWorkItem?
-    private let videoView = VideoView()
+    /// The wheel mode control button while FrameScrub takes it over: held, it switches the mouse profile (`ModeControlPress`).
+    private var modeControlPress = ModeControlPress()
+    private var modeControlPressHold: DispatchWorkItem?
+    let videoView = VideoView()
+    private var activeSubjectFocus: (any SubjectFocusing)?
+    var canUseSubjectFocus: Bool {
+        globalConfig.subjectFocusEnabled && SubjectFocusRegistration.make != nil
+    }
+    func subjectFocus() -> (any SubjectFocusing)? {
+        guard canUseSubjectFocus, let make = SubjectFocusRegistration.make else { return nil }
+        if let activeSubjectFocus { return activeSubjectFocus }
+        let plugin = make(videoView) { [weak self] in self?.showMessage($0) }
+        activeSubjectFocus = plugin
+        return plugin
+    }
+    var currentSubjectFocusStyle: SubjectFocusStyle? {
+        videoView.vrActive ? nil : videoView.subjectFocus
+    }
+
+    private func configureSubjectFocus() {
+        if canUseSubjectFocus {
+            slots.setSubjectFocusPanel { [weak self] in self?.subjectFocus()?.makePanel() }
+        } else {
+            stopSubjectFocus()
+        }
+    }
+
+    private func stopSubjectFocus() {
+        activeSubjectFocus?.stop()
+        activeSubjectFocus = nil
+        slots?.setSubjectFocusPanel(nil)
+    }
     /// Holds Home where the video is: over it and under the slots. Home goes in the first time it shows.
     private let homeHost = NSView()
     private var homePreparation: HomeReturnPreparation?
-    private var home: HomeView?
+    private(set) var home: HomeView?
     private var recentEmptyState: HomeRecentEmptyState?
     /// Home's source (the view holds it weakly).
-    private var homeSource: FrameScrubHomeSource?
+    private(set) var homeSource: FrameScrubHomeSource?
     private var homeVolumeObservers: [NSObjectProtocol] = []
     private static let fileTabSessionKey = "lastFileTabSession"
     /// The previous run's session remains the target of the manual action throughout this run.
@@ -84,17 +114,36 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The order is Home's sort of that folder, which its playlist follows while the folder is the playlist.
     private var folderReturn: (folder: URL, file: URL)?
     private var returnFileTabID: UUID?
+    let storyboards = HomeStoryboards()
+    private var peekTask: Task<Void, Never>?
+    private(set) var gridPeek: NSImageView?
+    private var peekID: String?
+    private var sheetPress: TimeInterval? {
+        didSet {
+            if sheetPress == nil {
+                peekTask?.cancel()
+                peekTask = nil
+                peekID = nil
+                gridPeek?.removeFromSuperview()
+                gridPeek = nil
+            }
+        }
+    }
+    private var openingSheet: HomeTab?
+    private var sheetOrigin: CGRect?
+    private var pendingHomeSheet: URL?
+    var sheetReturnTab: HomeTab?
+    private var loadPins: Task<Void, Never>?
     /// Each folder's order, shared with Home's grid.
     private let folderSorts: FolderSorts
     /// The videos the decoders could not read in this run: Home draws them faint, the folder's steps go past them.
     private let unreadable: UnreadableFiles
-    /// Window-level keys for Home and the shortcut help.
-    private var windowKeys: Any?
-    private var helpTransitionKey: UInt16?
+    private let keyboard = WindowKeyRouter()
     /// Why a file did not open, in its place.
     private let failureView = OpenFailureView()
     /// The Stash WebUI (Stash spec §2.1), Home's Stash page, created the first time it is shown.
-    private var stashLibrary: StashLibraryView?
+    private var stashLibrary: (any StashBrowsing)?
+    private weak var libraryOpen: OpenCancellation?
     private var stashSession: StashSession?
     /// Where the file on screen came from; a Stash scene is reported back to Stash.
     private(set) var origin = FileOrigin.plain
@@ -122,26 +171,26 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private let osd = OverlayView(fontSize: 15)
     private let webStatus = OverlayView(fontSize: 15)
     /// The stats (`i`): sections of the file on screen, in the top right corner; made in `buildViews`.
-    private var statsPanel: InfoPanelController!
+    private(set) var statsPanel: InfoPanelController!
     /// The slots at the window's edges, holding the playlist and the plugin pages that drive the player.
-    private var slots: SlotsController!
+    private(set) var slots: SlotsController!
     private weak var artifactFilterPanel: ArtifactFilterPanelView?
     /// Which pages are heard and which may open files (`plugin-open-allowed`); seeded from the configured plugins.
     private var pluginPolicy = PluginPolicy()
     /// The video's edges in the window, set from the slots' layout (pinned slots take room from it).
     private var videoEdges: [NSLayoutConstraint] = []
     /// The part of the video no overlay slot covers: the seek bar, the OSD and the stats keep to it.
-    private let visibleArea = NSLayoutGuide()
+    let visibleArea = NSLayoutGuide()
     private var visibleEdges: [NSLayoutConstraint] = []
-    private var visibleVideoRect: CGRect?
+    var visibleVideoRect: CGRect?
     /// Each slot's setting is written once its changes rest for 0.5 s.
     private var slotWrites: [SlotEdge: Timer] = [:]
     /// Decodes frames for the page's `frame` requests; made on the first request for the open file.
     private var pluginGrabber: PluginFrameGrabber?
-    private var pluginAnalysisSourceID: String?
+    private(set) var pluginAnalysisSourceID: String?
     private var pluginAnalysisOwner: (page: Int, origin: PluginOrigin)?
     private var pluginAnalysisPolling: Task<Void, Never>?
-    private var pluginAnalysisVersion: String?
+    private(set) var pluginAnalysisVersion: String?
     private struct AnalysisVersionWaiter {
         let id: Int
         let page: Int
@@ -158,7 +207,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let version = try? VirtualCutMediaVersion.read(from: work.cache)
         Task { @MainActor in self?.finishPluginAnalysisVersion(version, sourceID: work.sourceID) }
     }
-    private var pluginAnalysisVersionInFlight = false
+    private(set) var pluginAnalysisVersionInFlight = false
     /// While `core.open` runs: segment events wait until the page has heard `fileopened` (Ruling R20).
     private var holdsSegmentEvents = false
     /// The last segment event raised while held; dispatched right after `fileopened`.
@@ -169,45 +218,73 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Refreshes the stats every 0.5 s while the panel is on screen and the window can be seen.
     private var statsTimer: Timer?
     private let hud = FeedbackHUD()
-    private let navigationRibbon = NavigationRibbonView(frame: .zero)
-    private static let miniPinKey = "timeline-mini-film-pinned"
+    private let subtitles = SubtitleOverlay()
+    let navigationRibbon = NavigationRibbonView(frame: .zero)
+    static let miniPinKey = "timeline-mini-film-pinned"
     private var miniFilmstripPinned = UserDefaults.standard.bool(forKey: PlayerWindowController.miniPinKey)
     private let goToField = GoToField()
-    private let seekBar = SeekBarView()
-    private var exportRangePrompt: ExportRangePrompt?
-    private var exportRangePromptWidth: NSLayoutConstraint?
-    private var virtualCut: VirtualCutSession?
-    private struct CutEditContext {
-        let token = UUID()
-        let session: VirtualCutSession
-        let catalog: (source: String, card: String)
-        let anchor: VirtualCutTimeline.Anchor
-        let source: VirtualCutSource
-        let time: Double
-        var originalReady = false
+    let seekBar = SeekBarView()
+    private struct TimelineMarks {
+        let revision: UInt64
+        let ranges: [ClosedRange<Int>]
+        let leadIns: [ClosedRange<Int>]
+        let openMark: Int?
     }
-    private var virtualCutReturn: CutEditContext?
-    private lazy var virtualCutAnchors: [String: VirtualCutTimeline.Anchor] = {
-        guard let data = UserDefaults.standard.data(forKey: "virtual-cut.resume") else { return [:] }
-        return (try? JSONDecoder().decode([String: VirtualCutTimeline.Anchor].self, from: data)) ?? [:]
-    }()
-    private var virtualCutCatalogLocation: (source: String, card: String)?
-    private var pluginCatalogs: [Int: PluginCatalogSource] = [:]
-    private var catalogOpen: Task<Void, Never>?
-    private var virtualCutBenchBoundary: Double?
-    private var cutBenchOutsideFrames = 0
-    private var cutBenchDecodedSpans = Set<Int>()
-    private var cutBenchEarlyPosters = Set<Int>()
-    private var cutBenchLandingHits = 0
-    private var isVirtualCutBench = false
-    private var onVRBenchCopy: ((Data, Int) -> Void)?
-    private var cutBenchRequest = 0
-    private var cutBenchPresented = 0
-    private var cutBenchStarted = 0.0
-    private var cutBenchOpenStarts = 0
-    private var cutBenchSuperseded = 0
-    private var cutBenchWarmStarts = 0
-    private var cutBenchWarmReused = 0
+    private var timelineMarks: TimelineMarks?
+    private var activeExports: (any ExportTools)?
+    private var activeMarkEditing: (any MarkEditing)?
+    private var canUseExportTools: Bool { globalConfig.permitsExportTools && ExportToolsRegistration.make != nil }
+    private var canEditMarks: Bool { globalConfig.permitsMarkEditing && MarkEditingRegistration.make != nil }
+
+    private func exportTools() -> (any ExportTools)? {
+        guard canUseExportTools, let make = ExportToolsRegistration.make else { return nil }
+        if let activeExports { return activeExports }
+        let plugin = make(self, preferences)
+        activeExports = plugin
+        return plugin
+    }
+
+    private func markEditing() -> (any MarkEditing)? {
+        guard canEditMarks, let make = MarkEditingRegistration.make else { return nil }
+        if let activeMarkEditing { return activeMarkEditing }
+        let plugin = make(self)
+        activeMarkEditing = plugin
+        return plugin
+    }
+
+    func isPluginCommandAvailable(_ command: Command) -> Bool {
+        switch command {
+        case .toggleSubjectFocus, .cycleSubjectFocus, .toggleSubjectFocusPanel: canUseSubjectFocus
+        case .exportRange, .saveClip: canUseExportTools
+        case .markIn, .markOut, .markSnap, .markLoop, .markDelete, .markClear: canEditMarks
+        default: true
+        }
+    }
+
+    var hasActiveExportTools: Bool { activeExports != nil }
+    var hasActiveMarkEditing: Bool { activeMarkEditing != nil }
+    var exportPromptFrame: NSRect? { activeExports?.promptFrame }
+    func dismissExportPrompt() { activeExports?.dismissRangePrompt() }
+    private let cuts = VirtualCutLifecycle()
+    private weak var editorOpen: OpenCancellation?
+    private var activeEditor: (any CutEditing)?
+    private var activeCatalogs: (any ExternalCatalogs)?
+    private var canShowExternalCatalogs: Bool {
+        globalConfig.externalCatalogs && globalConfig.pluginStartup != .disabled
+    }
+    private var canEditCuts: Bool {
+        canShowExternalCatalogs && ExternalCatalogRegistration.make != nil
+            && globalConfig.cutEditor && CutEditorRegistration.make != nil
+    }
+    private func editor() -> (any CutEditing)? {
+        guard canEditCuts, let make = CutEditorRegistration.make else { return nil }
+        if let activeEditor { return activeEditor }
+        let plugin = make(self)
+        activeEditor = plugin
+        return plugin
+    }
+    var virtualCut: VirtualCutSession? { cuts.session }
+    var pluginCatalogs: [Int: PluginCatalogSource] { activeCatalogs?.sources ?? [:] }
 
     private var seekBarHeight: NSLayoutConstraint!
     private var seekBarBottom: NSLayoutConstraint!
@@ -216,19 +293,22 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var filmstripPrewarmFrames = Set<Int>()
     private var pausedFilmstripPrewarmPosition: Int?
     private let backButton = BackButton()
-    private let previewView = PreviewView()
+    let previewView = PreviewView()
+    let skimOverlay = SkimOverlay()
     /// The playlist's view; shown in whichever slot holds the playlist.
     private let playlistPanel = PlaylistPanelView()
     /// The playlist panel's name filter (kept from file to file until cleared).
     private var playlistFilter = ""
     private let keyHelp = CheatSheetView()
-    private var previewProvider: FrameScrubCore.PreviewProvider?
-    private var seekPreviewPool: PreviewImagePool?
-    private var previewImage: CGImage?
+    private(set) var previewProvider: FrameScrubCore.PreviewProvider?
+    var seekPreviewPool: PreviewImagePool?
+    private(set) var previewImage: CGImage?
+    // A pending target has no bearing on the lifetime of the last visible picture.
+    private(set) var displayedSkim: (image: CGImage, seconds: Double)?
     private var previewSample: (seconds: Double, exact: Bool)?
-    private var hoverOriginal: PreviewImage?
+    private(set) var hoverOriginal: PreviewImage?
     private var hoverRenderGeneration = 0
-    private let hoverRenderer = LatestOnlyWorker<HoverPictureRender>(label: "framescrub.hover-picture") { $0.run() }
+    private let hoverRenderer = HoverPictureStream()
     /// Where the pointer is on the seek bar (0…1); nil while it is not on the bar.
     private var previewFraction: Double?
     private var cutHoverFraction: Double?
@@ -256,7 +336,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var titlebarObserver: NSObjectProtocol?
     private var isBackButtonShown = false
     /// The app's clip queue, shared by every file opened in this window.
-    func setClipQueue(_ queue: ClipQueue) { core.clipQueue = queue }
     private var playlist: Playlist?
     /// A page's list (`playlist(...)`, `enqueue(...)`); while set it is the playlist instead of the folder. Opening a
     /// file from elsewhere (Finder, Home, a link, a page's `open`) drops it.
@@ -264,7 +343,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The list's items shown in the panel, by the filter: row → item.
     private var listRowIndices: [Int] = []
     /// The open file's folder as last read; the playlist is sorted and filtered from it.
-    private var folderListing: FolderListing?
+    var folderListing: FolderListing?
     /// The folder read running in the background (a NAS folder can take seconds).
     private var folderRead: (folder: URL, done: DispatchGroup, result: FolderReadResult)?
     /// A command that needs the whole folder, waiting for that read.
@@ -273,7 +352,29 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The opened file whose "12 / 48" line waits for the first read of its folder.
     private var positionPending: URL?
     private var hideSeekBarWork: DispatchWorkItem?
-    private var lastFrame: DecodedFrame?
+    var lastFrame: DecodedFrame?
+    let reviews = ReviewCoordinator()
+    let cameras = CameraWorkspace()
+    var highlights: HighlightsSession? { reviews.visit }
+    var highlightsLanding: ReviewCoordinator.Landing? { reviews.landing }
+    var reviewLanding: ReviewCoordinator.Move? { reviews.move }
+    var livingGrid: LivingGridView? { reviews.grid }
+    var cameraMosaic: CameraMosaicView? { reviews.mosaic.flatMap { $0.isHidden ? nil : $0 } }
+    var sceneAtlas: SceneAtlasView? { reviews.atlas.flatMap { $0.isHidden ? nil : $0 } }
+    var highlightsPopover: NSPopover?
+    var highlightsControls: HighlightsControls?
+    var highlightsDraft = HighlightsControls.Configuration()
+    var highlightsStatusBar: HighlightsStatusBar?
+    var conveyorView: ConveyorView? { reviews.conveyor }
+    var slotVideoRect: CGRect?
+    var activityAnalysis: ActivityAnalysis?
+    var activitySource: MediaFileIdentity?
+    var activityRail: ActivityRailView?
+    var showsActivity = false
+    var director: DirectorSession? { cameras.session }
+    var directorChecking: Bool { cameras.checking }
+    var directorReturning: Bool { cameras.returning }
+    var measuresHighlightsInVisibleWindow = false
     /// `a` cycles it; every file starts at `auto` (aspect spec).
     private var aspectMode = AspectMode.auto
     /// The black-bar detector's result for the open file (nil: no bars, or not known yet).
@@ -291,17 +392,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The last analysis met a nearly black frame: the frame on screen is tried again every second of video.
     private var autoColorWaitingForPicture = false
     private var autoColorSession = 0
-    private var markReferenceGeneration = 0
-    private lazy var markReferenceWorker = LatestOnlyWorker<(frame: DecodedFrame, rotation: Int, generation: Int)>(
-        label: "framescrub.mark-reference", qos: .utility
-    ) { [weak self] request in
-        guard let image = FrameImageRenderer().thumbnail(for: request.frame, rotationClockwise: request.rotation, width: 224)
-        else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, markReferenceGeneration == request.generation else { return }
-            seekBar.setMarkDragReference(image)
-        }
-    }
     private lazy var autoColorWorker = LatestOnlyWorker<AutoColorRequest>(label: "framescrub.autocolor") { [weak self] request in
         // A black frame (fade-in, scene change) would spread its stretched tones over the next scene: keep the old state.
         let analysis = ColorCorrection.isTooDarkToAnalyse(request.image) ? nil : ColorCorrection.analyse(request.image)
@@ -321,33 +411,30 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private var sceneSampling = SceneSampling()
     private var signatureCatchUpScheduled = false
     private let preferences: PreferencesStore
-    private let resumeStore: ResumeStore
+    var benchNavigationFilmstripPreference: Bool { preferences.config.navigationFilmstrip }
+    let resumeStore: ResumeStore
     /// What is asked of the Logitech mouse's wheel now (see `updatePrecisionWheel`): all off until the player is in
     /// front.
     private var wheelWants = WheelWants(precision: false, freeSpin: true, playerInFront: false, overVideo: false)
     private var viewingCursorHideTimer: Timer?
-    private var viewingCursorHidden = false
+    private var lastViewingPointerActivity = ProcessInfo.processInfo.systemUptime
+    private var trackingMenus = Set<ObjectIdentifier>()
+    private(set) var viewingCursorHidden = false
     /// The pointer is hidden with `NSCursor.hide()` for a scrub (see `hideCursorForScrub`).
-    private var cursorHiddenForScrub = false
+    private(set) var cursorHiddenForScrub = false
     private var appObservers: [NSObjectProtocol] = []
     private var voiceOverObservation: NSKeyValueObservation?
     /// "Indexing N%" (spec §2.2): when the file was opened and when the message was last shown.
     private var openedAt = 0.0
     private var indexingShownAt: Double?
-    /// Scene jumps (Shift+↑ / Shift+↓): the search is made on the first scene command after an open.
-    private var sceneSearch: SceneSearch?
-    /// Presses waiting for a search; more presses in the same direction add scenes. `retries`: finds again for them
-    /// because playback moved past the result meanwhile (`SceneJumpPolicy`).
-    private var scenePending: (direction: Int, count: Int, retries: Int)?
-    /// Shows "Searching for…" when a search takes longer than 0.3 s.
-    private var sceneSearchingShown: DispatchWorkItem?
-    /// Each press's find carries this; a completion with an older one (cancelled, replaced) is ignored.
-    private var sceneSearchToken = 0
+    private lazy var sceneNavigation = SceneNavigation(player: core) { [weak self] event in
+        self?.handleSceneNavigation(event)
+    }
     /// After a jump to an uncached frame the core shows its frame line once it is decoded; the scene line stays
     /// instead. The jump target, so nothing else is hidden.
     private var sceneFrameOSDToDrop: Int?
     /// framescrub.conf as last applied; `core.config` is it with the open file's colour laid over (colour memory §3).
-    private var globalConfig: Config
+    private(set) var globalConfig: Config
     /// The open file's and its folders' colour; it writes the file's values into the core's `ResumeStore`.
     private let colorMemory: ColorMemory
     let vrViewing = VRPlaybackSession()
@@ -392,12 +479,51 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         videoView.vrExportTracksForeground = { [weak core] in core?.vrExportTracksForeground ?? false }
         core.onWebPlaybackInterrupted = { [weak self] in self?.webPlaybackInterrupted() }
         buildViews(in: window)
+        window.homeRoot = homeHost
         window.onFirstResponderChange = { [weak self] previous, current in
-            guard let self, seekBar.containsKeyboardFocus(previous) != seekBar.containsKeyboardFocus(current) else { return }
-            refreshRestingPlaybackControls()
+            guard let self else { return }
+            if mouseScrubRequested || motionAxes.held, (previous is NSText) != (current is NSText) { refreshMouseScrub() }
+            if seekBar.containsKeyboardFocus(previous) != seekBar.containsKeyboardFocus(current) {
+                refreshRestingPlaybackControls()
+            }
         }
+        window.onRemoteInput = { [weak self, weak window] event in
+            guard let self, let window else { return false }
+            let eligible = capturesPointerButtons &&
+                !(window.firstResponder is NSText) && !slots.isPlaylistShown
+            if event.type == .rightMouseDown, ringShuttle.engaged, canCaptureMouseScrub,
+               !slots.isPlaylistShown {
+                capturedClick.drag()
+                ringShuttle.toggleRelease()
+                showShuttleRelease()
+                return true
+            }
+            if event.type == .leftMouseUp {
+                fineScrub = false
+                motionRate = PointingRate()
+                guard eligible else { capturedClick = VideoClick(); return true }
+                if capturedClick.end() == 2 { runBinding(KeyChord(key: "MBTN_LEFT_DBL")) }
+                return true
+            }
+            guard eligible else { return false }
+            if event.type != .leftMouseDown { capturedClick.drag() }
+            switch event.type {
+            case .leftMouseDown:
+                capturedClick.begin(count: event.clickCount)
+                fineScrub = true
+                motionRate = PointingRate()
+            case .otherMouseDown where event.buttonNumber == 2:
+                runBinding(KeyChord(key: "MBTN_MID"))
+            case .rightMouseDown: runBinding(KeyChord(key: "MBTN_RIGHT"))
+            case .scrollWheel where NativeWheel.isTimed(event.cgEvent):
+                handleScroll(event)
+            default: return false
+            }
+            return true
+        }
+        window.onPointerActivity = { [weak self] in self?.viewingPointerActivity($0) }
         setUpMouse()
-        setUpTourBox()
+        setUpEditingController()
         statsPanel.fontSize = CGFloat(config.statsFontSize)
         voiceOverObservation = NSWorkspace.shared.observe(\.isVoiceOverEnabled, options: [.initial, .new]) { [weak self] _, _ in
             Task { @MainActor in self?.applyVoiceOver(NSWorkspace.shared.isVoiceOverEnabled) }
@@ -407,8 +533,30 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             appObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.updatePrecisionWheel()
-                    self?.scheduleViewingCursorHide()
+                    self?.refreshViewingCursor()
                 }
+            })
+        }
+        for name in [NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification] {
+            appObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let menu = note.object as? NSMenu else { return }
+                let id = ObjectIdentifier(menu)
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if name == NSMenu.didBeginTrackingNotification {
+                        self.trackingMenus.insert(id)
+                        self.refreshViewingCursor()
+                    } else {
+                        self.trackingMenus.remove(id)
+                        // The menu window can still win the screen hit test inside the notification.
+                        DispatchQueue.main.async { [weak self] in self?.refreshViewingCursor() }
+                    }
+                }
+            })
+        }
+        for name in [NSPopover.didCloseNotification, NSWindow.didEndSheetNotification] {
+            appObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in self?.refreshViewingCursor() }
             })
         }
     }
@@ -463,9 +611,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private var pendingWebDone: ((OpenOutcome) -> Void)?
-    private var isOpeningWeb = false
-    private var clipSheet: (panel: NSWindow, choice: ClipSheetView.Choice)?
-    private var exportSheet: (panel: NSWindow, review: ExportSheetView.Review)?
+    private(set) var isOpeningWeb = false
     private var webChoiceSheet: NSWindow?
     private var currentWebRequest: WebOpenRequest?
     private var failedWebRequest: WebOpenRequest?
@@ -500,9 +646,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         folderWait.cancel()
 
         let generation = fileOpens
-        let cancellation = OpenCancellation()
-        openingURL = request.url
-        openingCancellation = cancellation
+        let cancellation = fileOpening.begin(request.url)
         isOpeningWeb = true
         pendingWebDone = done
         if request.input == .direct || (request.input == .automatic && VideoPageResolver.isDirectMedia(request.url)) {
@@ -578,7 +722,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func prepareWebOpen(_ request: WebOpenRequest, resolved: ResolvedVideo?, generation: Int,
                                 fallbackFailure: OpenFailure? = nil) {
-        guard let cancellation = openingCancellation else { return }
+        guard let cancellation = fileOpening.cancellation else { return }
         var selected = request
         selected.input = resolved == nil ? .direct : .page
         selected.itemID = resolved?.itemID
@@ -593,9 +737,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 }
                 switch result {
                 case let .success(prepared):
+                    guard self.fileOpening.finish(cancellation) else { prepared.discard(); return }
                     let done = self.pendingWebDone
                     self.pendingWebDone = nil
-                    self.openingCancellation = nil
                     self.open(request.url, landing: selected.landing, warmed: prepared, resolved: resolved) { outcome in
                         if outcome == .opened {
                             var current = selected
@@ -636,9 +780,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private func failWebOpen(_ request: WebOpenRequest, failure: OpenFailure) {
-        openingCancellation = nil
+        guard let token = fileOpening.cancellation, fileOpening.finish(token) else { return }
         isOpeningWeb = false
-        endOpening()
         let done = pendingWebDone
         pendingWebDone = nil
         failedWebRequest = request
@@ -665,7 +808,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         webStatus.hide()
     }
 
-    private func cancelWebOpen() {
+    func cancelWebOpen() {
         guard isOpeningWeb else { return }
         abandonOpening()
         if interruptedWebRequest != nil { showReconnectNotice() }
@@ -690,7 +833,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         return request
     }
 
-    private func reconnectStream() {
+    func reconnectStream() {
         guard let request = interruptedWebRequest ?? reconnectRequest() else { return }
         beginWebOpen(request)
     }
@@ -698,31 +841,25 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// What became of an `openFile`: a stream opens a while later, and another open or a close may come first.
     enum OpenOutcome: Equatable { case opened, failed(OpenFailure), superseded }
 
-    /// Counts opens and the closes and failures that replace a file on screen: a stream read in the background opens
-    /// only if nothing came after it.
-    private var fileOpens = 0
-    private var isTerminating = false
-    /// The file being read for an open, until it opens or is abandoned, and how to stop its reads.
-    private var openingURL: URL?
-    private var openingCancellation: OpenCancellation?
-    private lazy var fileOpenPreparation: FileOpenPreparation = {
+    private lazy var fileOpening = FileOpenCoordinator(showProgress: { [weak self] message in
+        guard let self, !showsHome else { return }
+        osd.onClick = nil
+        osd.show(message, duration: nil)
+    }, didEnd: { [weak self] message in
+        guard let self else { return }
+        clearWebNotice()
+        if let message, osd.visibleText == message {
+            osd.onClick = nil
+            osd.hide()
+        }
+    })
+    private var fileOpens: Int { fileOpening.generation }
+    var openingURL: URL? { fileOpening.url }
+    var isTerminating = false
 #if DEBUG
-        if let lifecycleBench { return FileOpenPreparation(limit: lifecycleBench.openLimit) }
-#endif
-        return FileOpenPreparation()
-    }()
-    /// "Opening <name>…", shown only when an open takes longer than `openingMessageDelay` (most files open sooner), and
-    /// the work item that shows it.
-    private var openingMessage: String?
-    private var openingMessageItem: DispatchWorkItem?
-    private static let openingMessageDelay = 0.3
-#if DEBUG
-    var lifecycleBench: WindowLifecycleBench?
-    private var benchRecentURLs: [URL] = []
-    private var benchRecentPicture: ((String, CGImage) -> Void)?
-    private var benchPreviewCallback: ((Double) -> Void)?
-    private var benchPreviewReady: ((Double) -> Void)?
-    private var benchDidHideViewingCursor: (() -> Void)?
+    var lifecycleBench: WindowLifecycleBench? {
+        didSet { fileOpening.bench = lifecycleBench }
+    }
 #endif
 
     /// Opens `url`; `fallbackPosition` is where to start when nothing is remembered for it (Stash's resume point).
@@ -738,15 +875,19 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                           contextVersion: String? = nil,
                           warmed: PreparedOpen? = nil, resolved: ResolvedVideo? = nil, then done: ((OpenOutcome) -> Void)? = nil) {
         guard !isTerminating else { warmed?.discard(); done?(.superseded); return }
+        closeDirector()
+        closeActivity()
+        discardHighlights()
         gestures.cancelScrubMomentum()
         seekBar.setCutEdges(nil)
         if virtualSource == nil {
-            if contextVersion == nil { virtualCutReturn = nil }
+            if contextVersion == nil { activeEditor?.forgetOriginal() }
             leaveVirtualCut()
         }
-        else if isVirtualCutBench { cutBenchOpenStarts += 1 }
+        else if windowBench.isVirtualCutBench { windowBench.cutBenchOpenStarts += 1 }
         videoView.isParkedOnHome = false
         StartupTrace.beginOpen(url.lastPathComponent)
+        homePreparation?.pause()
         MetadataInspectionQueue.shared.cancel()
         abandonOpening()
         folderWait.cancel()   // a step or delete asked for the file before this one
@@ -763,6 +904,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if core.virtualPlaybackBounds == nil { saveThumbnail() }
         dropSceneSearch()
         lastFrame = nil
+        videoView.onNextPicture = nil
         videoView.clear(keepingPicture: virtualSource != nil)
         cropSampler?.cancel()
         cropSampler = nil
@@ -777,65 +919,31 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         openedAt = ProcessInfo.processInfo.systemUptime
         indexingShownAt = nil
         // The previous file stops now; the window stays responsive while the file answers.
-        closeCore()
+        closeCore(replacing: true)
         if virtualSource == nil { hideHome() }
         failureView.isHidden = true
         updateViewingVisibility()
         window?.representedURL = nil
-        openingURL = url
+        let token = fileOpening.begin(url)
+        editorOpen = contextVersion == nil ? nil : token
         updateTitle(url)
         statsFileChanged()
         if let warmed, virtualSource != nil || ByteSources.isRemote(url) {
             // A warmed fragment already passed the source-version check and does not use window or Recent metadata.
-            openingURL = nil
+            guard fileOpening.finish(token) else { warmed.discard(); done?(.superseded); return }
             finishOpen(url, warmed, facts: url, fallbackPosition: fallbackPosition, landing: landing,
                        virtualBounds: virtualBounds, virtualIndex: virtualSource.flatMap { virtualCut?.reusedIndex(for: $0) })
             done?(.opened)
             return
         }
-        let cancellation = OpenCancellation()
-        openingCancellation = cancellation
-        let message = virtualSource != nil ? "Opening fragment…" :
-            "Opening \(ByteSources.isRemote(url) ? "the stream" : url.lastPathComponent)…"
-        let item = DispatchWorkItem { [weak self] in
-            guard let self, openingURL == url, openingMessage == message else { return }
-            if !showsHome {
-                osd.onClick = nil
-                osd.show(message, duration: nil)   // stays until the open ends
-            }
-        }
-        openingMessage = message
-        openingMessageItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.openingMessageDelay, execute: item)
-        let prepare = core.preparation(for: url, cancellation: cancellation,
-                                       expectedVersion: virtualSource?.version ?? contextVersion, resolved: resolved)
-        let open = fileOpens
-#if DEBUG
-        let bench = lifecycleBench
-        let willReadMetadata: (@Sendable () -> Void)? = bench.map { bench in
-            { @Sendable in bench.readMetadata(cancelled: cancellation.isCancelled) }
-        }
-#else
-        let willReadMetadata: (@Sendable () -> Void)? = nil
-#endif
-        fileOpenPreparation.submit({
-#if DEBUG
-            bench?.startOpen(url)
-            defer { bench?.finishOpen() }
-#endif
-            let result = Result { try warmed ?? prepare() }
-            guard virtualSource == nil else { return (result, nil) }
-            return (result, Self.warmedFileURL(url, opened: (try? result.get()) != nil, cancellation: cancellation,
-                                             willRead: willReadMetadata))
-        }, discardPending: { warmed?.discard() }) { [weak self] answer in
-            guard let self, open == fileOpens, let (result, facts) = answer else {
-                if virtualSource != nil, self?.isVirtualCutBench == true { self?.cutBenchSuperseded += 1 }
+        fileOpening.prepare(token, player: core, expectedVersion: virtualSource?.version ?? contextVersion,
+                            fragment: virtualSource != nil, warmed: warmed, resolved: resolved) { [weak self] answer in
+            guard let self, let (result, facts) = answer else {
+                if virtualSource != nil, self?.windowBench.isVirtualCutBench == true { self?.windowBench.cutBenchSuperseded += 1 }
                 if let answer { try? answer.result.get().discard() }
                 done?(.superseded)
                 return
             }
-            openingCancellation = nil   // the cache is the player's now
-            endOpening()
             switch result {
             case let .success(prepared):
                 unreadable.clear(url)
@@ -858,36 +966,17 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 done?(.failed(failure))
             }
         }
-        scheduleHomePreparation(startingFile: true)
-    }
-
-    /// `url` as one NSURL whose resource values (Recent's type, the title bar's icon and name) were read here, on the
-    /// preparation's thread: AppKit asks that object, so the main thread finds them in its cache. Each is a round trip
-    /// to a share (`getattrlist`: 0.1–0.3 s per open on SMB, sampled 2026-10-26); a stream has none. A file that did
-    /// not open (`opened` false) gets one only if it exists: that too is asked here, not on the main thread.
-    nonisolated private static func warmedFileURL(_ url: URL, opened: Bool, cancellation: OpenCancellation,
-                                                 willRead: (@Sendable () -> Void)?) -> URL? {
-        guard !cancellation.isCancelled else { return nil }
-        guard url.isFileURL else { return opened ? url : nil }
-        if !opened {
-            willRead?()
-            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        }
-        guard !cancellation.isCancelled else { return nil }
-        let warmed = NSURL(fileURLWithPath: url.path)
-        willRead?()
-        _ = try? warmed.resourceValues(forKeys: [.typeIdentifierKey, .contentTypeKey, .localizedNameKey, .effectiveIconKey])
-        return warmed as URL
     }
 
     /// Whatever opened or was shown next replaces a file still being read: its answer is dropped and its reads stop.
     private func abandonOpening() {
-        closeClipSheet()
+        openingSheet = nil
+        sheetPress = nil
+        pendingHomeSheet = nil
+        cancelSequentialScrub()
+        activeExports?.closeClipSheet()
         suspendMouseScrub()
-        fileOpens += 1
-        openingCancellation?.cancel()
-        openingCancellation = nil
-        fileOpenPreparation.cancel()
+        fileOpening.supersede()
         let done = pendingWebDone
         pendingWebDone = nil
         isOpeningWeb = false
@@ -895,27 +984,16 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             webChoiceSheet = nil
             window?.endSheet(sheet, returnCode: .cancel)
         }
-        endOpening()
         done?(.superseded)
     }
 
-    /// An open is over (opened, failed or abandoned): its message goes, or never comes.
-    private func endOpening() {
-        guard openingURL != nil else { return }
-        openingURL = nil
-        clearWebNotice()
-        openingMessageItem?.cancel()
-        openingMessageItem = nil
-        if let message = openingMessage, osd.visibleText == message {
-            osd.onClick = nil
-            osd.hide()
-        }
-        openingMessage = nil
-    }
-
     /// The rest of `openFile` once the file is read: the player takes it and the window follows.
-    private func finishOpen(_ url: URL, _ prepared: PreparedOpen, facts: URL, fallbackPosition: Double?,
+    func finishOpen(_ url: URL, _ prepared: PreparedOpen, facts: URL, fallbackPosition: Double?,
                             landing: LinkTarget?, virtualBounds: Range<Double>?, virtualIndex: FrameIndex? = nil) {
+        // Camera changes can bypass closeCore. No queued input belongs to the next timeline.
+        suspendMouseScrub()
+        wheelRate = PointingRate()
+        gestures.resetScroll()
         openCore(prepared, fallbackPosition: fallbackPosition, landingTime: landing?.time, virtualBounds: virtualBounds,
                  virtualIndex: virtualIndex, startPaused: landing?.paused == true)
         core.sceneInfo = pageSceneInfos[url]   // a page's name for it: its frames and clips are named so
@@ -961,6 +1039,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         updateGeometry(reshapeWindow: false, applyToPicture: virtualBounds == nil)
         if virtualBounds == nil { startCropSampler() }
         videoView.scaleMode = core.config.scaleMode
+        videoView.configureDeinterlacing(core.info?.interlacedFields, config: core.config, cache: core.cache)
         videoView.sharpen = core.config.sharpen
         videoView.artifactSettings = core.config.artifactFilters
         updateColorCorrection()
@@ -979,15 +1058,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         updateSeekBar()
         seekBar.refreshVisibility()
         updateSeekBarForPointer()
-        scheduleViewingCursorHide()
+        refreshViewingCursor()
         statsFileChanged()
-        if virtualBounds == nil {
-            mouseScrubRequested = globalConfig.mouseScrubAuto
-            mouseScrubOpenToast = mouseScrubRequested
-            refreshMouseScrub()
-        } else {
-            refreshMouseScrub()
+        if virtualBounds == nil && !mouseScrubRequested && globalConfig.mouseScrubAuto {
+            mouseScrubRequested = true
+            mouseScrubOpenToast = true
         }
+        refreshMouseScrub()
         StartupTrace.mark("open returned")
     }
 
@@ -1021,7 +1098,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Leaves the previous file and keeps the reason on screen until another file opens.
     /// `facts`: the file as `warmedFileURL` gave it, nil when it does not exist.
-    private func showFailure(_ failure: OpenFailure, url: URL, facts: URL?) {
+    func showFailure(_ failure: OpenFailure, url: URL, facts: URL?) {
         abandonOpening()   // a stream still being read must not open over the reason
         cancelStashTitleWait()
         dropSceneSearch()
@@ -1105,9 +1182,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         return false
     }
 
+    private var appliedHomeSize: Double?
     private func applyHomeConfig(_ config: Config) {
         guard let home else { return }
-        home.browser.cardSize = CGFloat(config.homeCardSize)
+        if appliedHomeSize != config.homeCardSize {
+            appliedHomeSize = config.homeCardSize
+            home.browser.cardSize = CGFloat(config.homeCardSize)
+        }
         if home.isSidebarVisible != config.homeSidebar { home.isSidebarVisible = config.homeSidebar }
     }
 
@@ -1133,7 +1214,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Counts scene opens, so only the newest one's answer opens its file.
     private var stashOpens = 0
 
-    private func openStashScene(_ scene: StashScene, landing: LinkTarget? = nil, plays: Bool = false,
+    private func openStashScene(_ scene: StashScene, fromLibrary: Bool = false, landing: LinkTarget? = nil, plays: Bool = false,
                                 onFailure: (() -> Void)? = nil) {
         guard !isTerminating else { return }
         if scene.automatic {
@@ -1141,7 +1222,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             guard queueGate.isPending else { return }
             queueGate.answered()
         }
-        virtualCutReturn = nil
+        activeEditor?.forgetOriginal()
         leaveVirtualCut()
         guard let stashSession = makeStashSession() else {
             showMessage("No Stash server: set stash-url in Settings → Stash", duration: 4)
@@ -1153,9 +1234,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         returnFileTabID = nil
         stashOpens += 1
         let open = stashOpens
-        stashSession.resolve(scene) { [weak self] result in
+        let browser = fromLibrary ? stashLibrary : nil
+        stashSession.resolve(scene) { [weak self, weak browser] result in
             // A later open (a quick next step through a list) wins over an answer that arrives after it.
-            guard let self, open == stashOpens else { return }
+            guard let self, open == stashOpens, self.stashSession === stashSession,
+                  !fromLibrary || (browser != nil && browser === stashLibrary) else { return }
             stashScene = scene   // only now: during a mount the scene on screen (and ⌘⌫'s dialog) is still the old one
             switch result {
             case let .file(url), let .stream(url):
@@ -1173,6 +1256,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                     case .superseded: break
                     }
                 }
+                if fromLibrary { libraryOpen = fileOpening.cancellation }
             case let .failed(failure):
                 showStashFailure(failure, scene: scene)
                 onFailure?()
@@ -1342,9 +1426,17 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func presentHome(tab: HomeTab? = nil, restoring session: FileTabSession? = nil,
                              playback: HomePlaybackNavigation = .automatic) {
         guard let window else { return }
+        let returningFromSheet = sheetReturnTab != nil
+        let returnImage = returningFromSheet ? livingGrid?.selectedSample?.image : nil
+        if openingSheet != nil { abandonOpening() }
+        sheetPress = nil
+        pendingHomeSheet = nil
+        discardHighlights(forHome: true)
+        closeDirector()
+        closeActivity()
         let outerFrame = window.frame
-        dismissExportRangePrompt()
-        closeExportSheet()
+        activeExports?.dismiss()
+        mouseScrubRequested = false
         suspendMouseScrub()
         setShortcutHelp(open: false)
         let returningToPlaybackOrigin = playback == .returning || (playback == .automatic && homeHost.isHidden)
@@ -1353,13 +1445,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         hover(nil)
         seekBar.cancelCutEdgeGesture()
         slots.isEnabled = false
-        virtualCut?.playback.wantsPlayback = false
-        virtualCut?.waitingForFirstPicture = false
-        virtualCut?.scrubOpen?.cancel()
-        virtualCut?.scrubOpen = nil
-        virtualCut?.stopWarming()
+        virtualCut?.suspend()
         rememberVirtualCut()
-        cancelTourBoxInput()
+        cancelEditingControllerInput()
         homeButtons.cancelAll()
         core.setViewingVisible(false)
         let cpu = StartupTrace.threadCPU(), wall = Date(), first = home == nil
@@ -1380,6 +1468,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         failureView.isHidden = true
         videoView.isParkedOnHome = core.url == nil
         homeHost.isHidden = false
+        showCursorAfterScrub()
         stopViewingCursorHide()
         updateStatsAvailability()
         filmstripLoader?.cancelVisible()
@@ -1404,14 +1493,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         } ?? folderReturn
         let returningToFolder = folderReturn != nil && showPlaybackFolder
         let wanted = tab ?? (returningToFolder ? .folders : config.homeTab)
-        let shown = HomeRecent.shownTab(wanted, stashEnabled: config.stashEnabled)
+        let shown = HomeRecent.shownTab(wanted, stashEnabled: config.showsStashLibrary)
         var selecting: String?
         let location: BrowserLocation
-        if tab == nil, let cut = virtualCutCatalogLocation, virtualCut != nil {
+        if tab == nil, let cut = cuts.catalog, virtualCut != nil, catalogForCut(cut.source) != nil {
             location = .source(cut.source)
             selecting = cut.card
         } else if let place = HomeRecent.location(of: shown) {
             location = place
+            if returningFromSheet, shown == .recent, let url = core.url { selecting = "recent:" + url.path }
         } else if showPlaybackFolder, let back {
             location = .folder(back.folder)
             selecting = back.file.path
@@ -1419,9 +1509,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             location = view.browser.lastBrowsed
         }
         if let session {
+            loadPins?.cancel()
             view.restoreFileTabSession(session)
         } else {
             if shown == .folders, let selecting { view.browser.lastOpenedID = selecting }
+            if shown == .recent, let url = core.url, url.isFileURL { view.browser.lastOpenedID = "recent:" + url.path }
             let tabToResume: UUID?
             if shown == .folders, virtualCut == nil, returningToPlaybackOrigin {
                 tabToResume = returnFileTabID
@@ -1452,8 +1544,17 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             if !isFullScreen, window.frame != outerFrame { window.setFrame(outerFrame, display: false) }
-            window.toolbar = view.browser.nsToolbar
+            installHomeToolbar(view.browser.nsToolbar, in: window)
         }
+        // The parked split can lay out with the player's zero titlebar inset.
+        // Re-read the safe area after AppKit installs the browser toolbar.
+        view.needsLayout = true
+        if homeLayoutObservation == nil {
+            homeLayoutObservation = window.observe(\.contentLayoutRect) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.reconcileHomeToolbar() }
+            }
+        }
+        if isFullScreen { reconcileHomeToolbar() }
         StartupTrace.cost("install Home toolbar and restore frame", cpu: chromeCPU, wall: chromeWall)
         if first {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -1466,6 +1567,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             ])
         }
         hasShownHome = true
+        core.isHighlightReview = false
         homeSource?.setWatchingVisible(window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible))
         updatePrecisionWheel()
         if core.url == nil {
@@ -1477,6 +1579,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         } else {
             window.makeFirstResponder(view.browser)
         }
+        if let returnImage, let selecting, let rect = view.browser.previewRect(selecting) {
+            flyPicture(returnImage, card: rect, opening: false)
+        }
         // Submit the first visible Home before queued sidebar and thumbnail updates can invalidate it again.
         if (first && playback == .returning) || StartupTrace.enabled {
             window.layoutIfNeeded()
@@ -1485,25 +1590,55 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
+    private func installHomeToolbar(_ toolbar: NSToolbar, in window: NSWindow) {
+        if window.toolbar !== toolbar { window.toolbar = toolbar }
+        if !toolbar.isVisible { toolbar.isVisible = true }
+    }
+
+    // AppKit can restore earlier chrome after the full-screen delegate callback.
+    // Observe only while Grid owns the chrome. Never mutate the toolbar inside layout.
+    private var homeLayoutObservation: NSKeyValueObservation?
+    private var homeToolbarRepairPending = false
+
+    private func reconcileHomeToolbar() {
+        guard !homeToolbarRepairPending else { return }
+        homeToolbarRepairPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            defer { homeToolbarRepairPending = false }
+            guard showsHome, let window, let home, !isTerminating else { return }
+            home.needsLayout = true
+            let toolbar = home.browser.nsToolbar
+            guard window.toolbar !== toolbar || !toolbar.isVisible else { return }
+            keepingFrame(window.frame, of: window) { installHomeToolbar(toolbar, in: window) }
+        }
+    }
+
     /// Back to the video (or to the reason a file failed): Home stays in the window, hidden and parked.
     func hideHome() {
         guard let home, !homeHost.isHidden else { return }
+        homeLayoutObservation = nil
         let outerFrame = window?.frame
         setShortcutHelp(open: false)
-        catalogOpen?.cancel()
+        cancelCatalogRequests()
         homeButtons.cancelAll()
         let cpu = StartupTrace.threadCPU(), wall = Date()
         videoView.isParkedOnHome = false
         homeHost.isHidden = true
+        storyboards.stop()
         seekBar.isHidden = core.url == nil
         if seekBar.keepsControlsForVoiceOver { revealSeekBar(linger: false) }
         else { refreshRestingPlaybackControls() }
         slots.isEnabled = true
+        artifactFilterPanel?.refreshSwitch()
         home.isParked = true
         homeSource?.stopImages()
         if let window, let outerFrame {
             keepingFrame(outerFrame, of: window) {
-                window.toolbar = nil
+                // Keep AppKit's full-screen toolbar host across Grid → video → Grid.
+                // Removing it can strand the controls in the sliding titlebar window.
+                if isFullScreen { window.toolbar?.isVisible = false }
+                else { window.toolbar = nil }
                 window.titleVisibility = .visible
                 window.titlebarAppearsTransparent = false
                 if !isFullScreen { window.styleMask.remove(.fullSizeContentView) }
@@ -1515,7 +1650,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         focusVideo()
         updateStatsAvailability()
         updatePrecisionWheel()
-        scheduleViewingCursorHide()
+        refreshViewingCursor()
         if StartupTrace.enabled, let window {
             window.layoutIfNeeded()
             window.displayIfNeeded()
@@ -1533,20 +1668,22 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     /// Esc on Home with a file open: back to it, paused where it was.
-    private func returnFromHome() -> Bool {
+    func returnFromHome() -> Bool {
         guard showsHome, core.url != nil, virtualCut?.waitingForFirstPicture != true else { return false }
         hideHome()
         return true
     }
 
-    private func scheduleHomePreparation(startingFile: Bool = false) {
+    private func scheduleHomePreparation() {
 #if DEBUG
         if lifecycleBench?.skipsHomePreparation == true { return }
 #endif
+        // AppKit toolbar layout can block the first video frame. Resume the
+        // detached browser only after submitting a picture for this open.
+        guard lastFrame != nil, videoView.onNextPicture == nil else { return }
         guard home == nil, returnTab == .recent, !isTerminating,
               let window, window.isVisible, !window.isMiniaturized else { return }
         if homePreparation == nil { homePreparation = HomeReturnPreparation(source: makeHomeSource()) }
-        if startingFile { homePreparation?.beginOpening(in: window) }
         homePreparation?.schedule(in: window)
     }
 
@@ -1555,14 +1692,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             folderSorts: folderSorts, defaultSort: { [weak self] in self?.core.config.playlistSort.defaultSort ?? .standard },
             recentURLs: { [weak self] in
 #if DEBUG
-                if let self, lifecycleBench != nil { return benchRecentURLs }
+                if let self, lifecycleBench != nil { return windowBench.benchRecentURLs }
 #endif
                 return RecentFiles.shown(NSDocumentController.shared.recentDocumentURLs, hidden: HiddenRecent().paths,
                                   limit: self?.core.config.recentCount ?? 50)
             },
             resumeStore: resumeStore, thumbnails: thumbnails, thumbnailer: recentThumbnailer,
             stashPage: { [weak self] in self?.makeStashLibrary() },
-            hasStash: { [weak self] in self?.core.config.stashEnabled ?? false }, unreadable: unreadable)
+            hasStash: { [weak self] in self?.core.config.showsStashLibrary ?? false }, unreadable: unreadable)
     }
 
     private func makeHome() -> HomeView {
@@ -1573,12 +1710,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let view = preparation?.home ?? HomeView(source: source)
         source.onEverythingOpen = { [weak self] url in self?.open(url) }
         source.catalogs = Dictionary(uniqueKeysWithValues: pluginCatalogs.values.map { ($0.locationID, $0) })
+        source.canEditCuts = canEditCuts
         source.onCut = { [weak self] in self?.chooseCatalogCut($0, id: $1, edit: $2) }
-        source.onCatalogNavigation = { [weak self] in self?.catalogOpen?.cancel() }
+        source.onCatalogNavigation = { [weak self] in self?.cancelCatalogRequests() }
         source.view = view.browser
 #if DEBUG
         if lifecycleBench != nil {
-            source.benchRecentPicture = { [weak self] in self?.benchRecentPicture?($0, $1) }
+            source.benchRecentPicture = { [weak self] in self?.windowBench.benchRecentPicture?($0, $1) }
         }
 #endif
         source.onSidebarChange = { [weak view] in view?.reloadSidebar() }
@@ -1588,12 +1726,36 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             if core.isExporting, let url = core.url { sources.append(url) }
             return sources
         }
+        view.sidebarSearchEnabled = true
+        view.sidebarIndexedFolders = IndexedFolderSearch.folders
+        source.configureStartPage(in: view)
+        view.usesPreviewTabs = true
         view.fileTabsEnabled = true
+        view.browser.usesMetalPosters = true
+        if lastFileTabSessionData != nil {
+            let saved = lastFileTabSession
+            loadPins = Task { [weak view] in
+                guard let session = await saved.value, !Task.isCancelled else { return }
+                view?.addSavedPins(session)
+            }
+        }
+        view.browser.useGridToolbar()
+        storyboards.install(view.browser, source: source)
+        view.browser.onPreview = { [weak self, weak source, weak view] entry in
+            guard let self, let location = view?.browser.location,
+                  source?.canShowContactSheet(entry, in: location) == true else { return false }
+            openHomeContactSheet(entry.url, in: location)
+            return true
+        }
+        source.onContactSheet = { [weak self] url, location in
+            self?.openHomeContactSheet(url, in: location)
+        }
         view.browser.unreadable = unreadable
-        source.onOpen = { [weak self, weak view] url, location, _ in   // not looked up: a share answers over the network
+        source.onOpen = { [weak self, weak view] url, location, order in   // not looked up: a share answers over the network
             guard let self else { return }
             if case .folder(let folder) = location {
-                // The playlist follows the grid's order (FolderSorts).
+                // A restored tab can have a different order from the last tab in this folder.
+                if folderSort(folder) != order { folderSorts.set(order, for: folder) }
                 self.open(url, homeFolder: folder, homeFileTabID: view?.selectedFileTabID)
             } else {
                 self.open(url)
@@ -1604,6 +1766,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         source.onRecentEmpty = { [weak self, weak browser] empty in
             guard let self, let browser, browser.location == .source(HomeRecent.source) else { return }
             if empty, recentEmptyState == nil { recentEmptyState = HomeRecentEmptyState(in: browser) }
+            browser.setGridToolbarHidden(empty)
             recentEmptyState?.show(empty, toolbar: browser.nsToolbar)
         }
         browser.files = .videos   // 16:9 slots, "videos" in the counts, the length and progress on each picture
@@ -1624,13 +1787,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let width = defaults.double(forKey: "homeSidebarWidth")
         if width > 0 { view.sidebarWidth = CGFloat(width) }
         view.onSidebarWidthChange = { width in defaults.set(Double(width.rounded()), forKey: "homeSidebarWidth") }
-        browser.cardSizeRange = 60...480   // home-card-size's
+        browser.cardSizeRange = 60...960   // home-card-size's
         browser.onLocation = { [weak self, weak browser] location in
+            self?.storyboards.locationChanged(location)
             guard let browser else { return }
             let isFileView = FileViewClipboard.folder(in: location) != nil
             browser.allowsMultipleSelection = isFileView
             browser.selectsOnHover = !isFileView
             if location != .source(HomeRecent.source) {
+                browser.setGridToolbarHidden(false)
                 self?.recentEmptyState?.show(false, toolbar: browser.nsToolbar)
             }
         }
@@ -1692,7 +1857,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// column, the toolbar's slider, ⌘0 the default), saved as `home-card-size`.
     func resizeHomeCards(_ resize: HomeResize) {
         guard let browser = home?.browser, showsHome else { return }
-        let size = browser.cardSize(after: resize, range: 60...480).map(Double.init) ?? Config().homeCardSize
+        let size = browser.cardSize(after: resize, range: 60...960).map(Double.init) ?? Config().homeCardSize
+        browser.cardSize = CGFloat(size)
         do { try preferences.update(["home-card-size"]) { $0.homeCardSize = size } } catch {
             showMessage("Cannot save settings: \(error)", duration: 4)
         }
@@ -1700,6 +1866,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func recentMenuChosen(_ url: URL, _ item: String) {
         switch item {
+        case "poster-slot", "similar":
+            if let homeSource { storyboards.cardAction(item, url: url, source: homeSource) }
         case "finder": NSWorkspace.shared.activateFileViewerSelecting([url])
         case "copy":
             copyPath(of: url)
@@ -1714,23 +1882,22 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// The Stash WebUI, Home's Stash page (the browser puts it under its toolbar), made the first time it is shown or
     /// a queue is stepped; nil without `stash-url`.
-    private func makeStashLibrary() -> StashLibraryView? {
-        if let stashLibrary { return stashLibrary }
-        guard let url = URL(string: core.config.stashURL), core.config.stashEnabled else { return nil }
-        let library = StashLibraryView(url: url, interceptors: [
-            .scenePlayer(
-                onOpen: { [weak self] scene in
-                    if !scene.automatic { self?.dropListPlaylist() }   // ▶ on a scene page; a queue step is ours
-                    self?.openStashScene(scene)
-                },
-                onBridgeMissing: { [weak self] in
-                    self?.showMessage("Stash player not replaced: unsupported Stash version", duration: 5)
-                })
-        ])
-        library.onPageLoaded = { StartupTrace.markOnce("stash page loaded") }
+    private func makeStashLibrary() -> NSView? {
+#if FRAMESCRUB_NO_STASH_LIBRARY
+        return nil
+#else
+        guard core.config.showsStashLibrary, let url = URL(string: core.config.stashURL) else { return nil }
+        if let stashLibrary { return stashLibrary.page }
+        let plugin = StashLibraryPlugin(url: url, onOpen: { [weak self] scene in
+            if !scene.automatic { self?.dropListPlaylist() }
+            self?.openStashScene(scene, fromLibrary: true)
+        }, onMissing: { [weak self] in
+            self?.showMessage("Stash player not replaced: unsupported Stash version", duration: 5)
+        })
         _ = makeStashSession()
-        stashLibrary = library
-        return library
+        stashLibrary = plugin
+        return plugin.page
+#endif
     }
 
     /// The Stash session, made with the Stash page or for the first scene a link or plugin page names (that needs no
@@ -1742,7 +1909,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         session.onStatus = { [weak self] in self?.showMessage($0, duration: 15) }
         session.onDetails = { [weak self] sceneID, state in self?.stashDetailsChanged(sceneID, state) }
         session.sample = { [weak self] () -> (position: Double, forward: Bool, speed: Double)? in
-            guard let core = self?.core, core.url != nil else { return nil }
+            guard let core = self?.core, core.url != nil, !core.isHighlightReview else { return nil }
             return (core.currentSeconds, !core.isPaused && core.direction > 0, core.speed)
         }
         stashSession = session
@@ -1751,7 +1918,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Lists Recent again after it changed (Clear Menu) while Home shows it.
     func recentChanged() {
-        if showsHome, home?.browser.location == HomeRecent.location(of: .recent) { home?.browser.reload() }
+        if showsHome, let browser = home?.browser, [HomeStartPage.location, .source(HomeRecent.source)].contains(browser.location) { browser.reload() }
     }
 
     /// Shows the window above other apps' windows, restoring it if minimized.
@@ -1761,7 +1928,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         window.makeKeyAndOrderFront(nil)
     }
 
-    private lazy var thumbnails: ThumbnailStore = {
+    private(set) lazy var thumbnails: ThumbnailStore = {
 #if DEBUG
         if let lifecycleBench { return ThumbnailStore(directory: lifecycleBench.directory.appendingPathComponent("recent")) }
 #endif
@@ -1781,7 +1948,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Keeps the picture on screen (as shown: upright, cut, square pixels) for the start screen's recent files.
     private func saveThumbnail() {
-        guard let url = core.url, let image = videoView.displayedImage, let identity = core.sourceIdentity else { return }
+        guard !core.isHighlightReview, let url = core.url, let image = videoView.displayedImage,
+              let identity = core.sourceIdentity else { return }
         if videoView.vrActive {
             let size = VRPreviewPicture.size(width: 480)
             guard let snapshot = vrViewing.snapshot(size: size, seconds: core.currentSeconds, forward: true),
@@ -1807,7 +1975,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             vrViewing.requestMotion(at: core.currentSeconds)
             if let source = virtualCut?.loadedSource { seekBar.invalidateCutPreviews(for: source) }
             configurePreview(force: true)
-            refreshExportSheet()
+            activeExports?.refreshExportSheet()
             if source == nil {
                 if virtualCut == nil { startCropSampler() }
                 refreshLowLatency()
@@ -1820,7 +1988,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
-    private func captureVRView(seconds: Double) -> VRViewSnapshot? {
+    func captureVRView(seconds: Double) -> VRViewSnapshot? {
         vrViewing.snapshot(size: videoView.viewportPixels, seconds: seconds)
     }
 
@@ -1842,8 +2010,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func rememberRecentDocument(_ url: URL, facts: URL) {
 #if DEBUG
         if lifecycleBench != nil {
-            benchRecentURLs.removeAll { $0 == url }
-            benchRecentURLs.insert(url, at: 0)
+            windowBench.benchRecentURLs.removeAll { $0 == url }
+            windowBench.benchRecentURLs.insert(url, at: 0)
             return
         }
 #endif
@@ -1856,9 +2024,18 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// user state must reach its worker before applicationWillTerminate can exit the process.
     func prepareUserStateForTermination() async {
         isTerminating = true
+        activeEditor?.forgetOriginal()
+        shutdownExternalCatalogs()
+        cuts.shutdown()
+        discardHighlights()
+        closeDirector()
+        closeActivity()
+        stopViewingCursorHide()
+        showCursorAfterScrub()
         homePreparation?.cancel()
         homePreparation = nil
         filmstripLoader?.stop()
+        await loadPins?.value
         let fileSession = home?.fileTabSession()
         core.setViewingVisible(false)
         stashOpens += 1
@@ -1879,19 +2056,29 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if let fileSession {
             let data = await Task.detached(priority: .utility) { try? JSONEncoder().encode(fileSession) }.value
             if let data { UserDefaults.standard.set(data, forKey: Self.fileTabSessionKey) }
+        } else if home != nil {
+            UserDefaults.standard.removeObject(forKey: Self.fileTabSessionKey)
         }
     }
 
     /// Stops rendering and shuts the core down (cancels export, filler threads, audio).
     func shutdown() {
+        storyboards.stop()
+        activeEditor?.forgetOriginal()
+        shutdownExternalCatalogs()
+        cuts.shutdown()
+        discardHighlights()
+        closeDirector()
+        closeActivity()
+        for observer in appObservers { NotificationCenter.default.removeObserver(observer) }
+        appObservers.removeAll()
         stopViewingCursorHide()
-        closeExportSheet()
+        activeExports?.closeSheet()
         homePreparation?.cancel()
         homePreparation = nil
-        if let windowKeys { NSEvent.removeMonitor(windowKeys) }
-        windowKeys = nil
+        keyboard.stop()
         seekBar.cancelFilmScroll()
-        tourBoxBridge.stop()
+        editingControllerInput.stop()
         abandonOpening()   // a stream answering later must not open in a closed window
         stashSession?.flushBeforeQuit()
         for write in slotWrites.values where write.isValid { write.fire() }   // a slot changed just before quitting
@@ -1910,24 +2097,30 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         seekPreviewPool = nil
         previewProvider?.stop()
         previewProvider = nil
+        hover(nil)
         cropSampler?.cancel()
         dropSceneSearch()
         vrViewing.close()
         vrLibraryIdentity = nil
         vrPreparation.replace(with: nil)
+        stopSubjectFocus()
         videoView.stop()
         resetPluginAnalysisSource()
         core.close()
     }
 
     /// Leaves the file (its position is kept for the next open); framescrub.conf's colour applies again.
-    private func closeCore() {
+    func closeCore(replacing: Bool = false) {
+        discardHighlights()
+        closeDirector()
+        closeActivity()
+        cancelSequentialScrub()
+        setPendingTimelinePicture(nil)
+        timelineMarks = nil
         stopViewingCursorHide()
-        dismissExportRangePrompt()
-        closeExportSheet()
-        closeClipSheet()
+        activeExports?.dismiss()
         suspendMouseScrub()
-        if virtualCut == nil {
+        if !replacing && virtualCut == nil {
             mouseScrubRequested = false
             mouseScrubOpenToast = false
         }
@@ -1936,7 +2129,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         currentWebRequest = nil
         interruptedWebRequest = nil
         clearWebNotice()
-        cancelTourBoxInput()
+        cancelEditingControllerInput()
         filmstripLoader?.stop()
         filmstripLoader = nil
         seekPreviewPool = nil
@@ -1957,6 +2150,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func colorFileChanged() {
         colorMemory.open(core.isWebStream ? nil : core.url, size: core.readCache?.fileSize)
         core.apply(effectiveConfig())
+        artifactFilterPanel?.refreshSwitch()
         SettingsPanel.refreshFolderOverrides()
     }
 
@@ -1980,7 +2174,20 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func applyConfig(_ global: Config) {
         var previous = globalConfig
         globalConfig = global
-        if !global.navigationFilmstrip, !miniFilmstripPinned, !fullNavigationFilmVisible { navigationRibbon.clear() }
+        if !canUseExportTools, let plugin = activeExports {
+            activeExports = nil
+            plugin.deactivate()
+        }
+        if previous.markEditing != global.markEditing { configureMarkEditing() }
+        let catalogAvailabilityChanged = previous.externalCatalogs != global.externalCatalogs
+            || previous.pluginStartup != global.pluginStartup
+        if catalogAvailabilityChanged { applyExternalCatalogAvailability() }
+        if previous.cutEditor != global.cutEditor || catalogAvailabilityChanged {
+            configureCutEditing()
+        }
+        if previous.subjectFocusEnabled != global.subjectFocusEnabled { configureSubjectFocus() }
+        if !global.navigationFilmstrip || previous.navigationFilmstripSeeksOnly != global.navigationFilmstripSeeksOnly,
+           !miniFilmstripPinned, !fullNavigationFilmVisible { navigationRibbon.clear() }
         if previous.navigationFilmstripWidth != global.navigationFilmstripWidth {
             navigationRibbonSize.width.isActive = false
             navigationRibbonSize.width = makeNavigationWidthConstraint(percent: global.navigationFilmstripWidth)
@@ -1992,39 +2199,42 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         seekBar.setMiniFilmSize(width: global.navigationFilmstripWidth, height: global.navigationFilmstripHeight)
         previous.navigationFilmstripWidth = global.navigationFilmstripWidth
         previous.navigationFilmstripHeight = global.navigationFilmstripHeight
-        if previous.artifactFilters.strength != global.artifactFilters.strength {
-            previous.artifactFilters.strength = global.artifactFilters.strength
-            if previous == global {
+        let previousFilters = previous.artifactFilters
+        previous.artifactFilters.enabled = global.artifactFilters.enabled
+        previous.artifactFilters.strength = global.artifactFilters.strength
+        if previous == global {
+            if previousFilters != global.artifactFilters {
                 core.applyArtifactFilters(global.artifactFilters)
-                videoView.artifactSettings = global.artifactFilters
-                artifactFilterPanel?.refreshStrength(global.artifactFilters.strength)
-                return
+                refreshArtifactFilterSwitch()
             }
+            if previousFilters.strength != global.artifactFilters.strength {
+                artifactFilterPanel?.refreshStrength(global.artifactFilters.strength)
+            }
+            return
         }
-        if previous != global { applyEffectiveConfig() }
+        applyEffectiveConfig()
     }
 
     /// Settings or the file's colour changed: bring the running player and the views in line with the effective config.
     private func applyEffectiveConfig() {
         defer { SettingsPanel.refreshFolderOverrides() }   // a colour command may have set or dropped a level
         let config = effectiveConfig()
+        if config.scrub.sequential != core.config.scrub.sequential { cancelSequentialScrub() }
         let sortChanged = config.playlistSort != core.config.playlistSort
         let stashChanged = config.stashURL != core.config.stashURL || config.stashAPIKey != core.config.stashAPIKey
             || config.stashPathMap != core.config.stashPathMap || config.stashStream != core.config.stashStream
+        let libraryChanged = stashChanged || config.stashLibraryEnabled != core.config.stashLibraryEnabled
         // The scene search's decoder follows `hwdec` too: the next press makes a new one.
         if config.hwdec != core.config.hwdec { dropSceneSearch() }
-        applyPluginConfig(config, previous: core.config)
-        if config.mouseProfile != core.config.mouseProfile || config.tourBoxFramesPerPulse != core.config.tourBoxFramesPerPulse
-            || config.tourBoxAccelerationStart != core.config.tourBoxAccelerationStart {
-            cancelTourBoxInput()
+        applyPluginConfig(config)
+        if config.mouseProfile != core.config.mouseProfile || config.editingControllerFramesPerPulse != core.config.editingControllerFramesPerPulse
+            || config.editingControllerAccelerationStart != core.config.editingControllerAccelerationStart {
+            cancelEditingControllerInput()
         }
         core.apply(config)
-        refreshExportSheet()
-        updateTourBox()
-        sceneSearch?.threshold = config.sceneThreshold
-        sceneSearch?.lookahead = config.sceneLookahead
-        sceneSearch?.checkTime = config.sceneCheckTime
-        sceneSearch?.searchTime = config.sceneSearchTime
+        activeExports?.refreshExportSheet()
+        updateEditingController()
+        sceneNavigation.apply(config)
         if sortChanged, let url = playlistAnchor {
             rebuildPlaylist(around: url)
             if core.url != nil { showPlaylistPosition(url) }
@@ -2034,8 +2244,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         mouseBridge?.apply(config: config, map: inputMap)
         updatePrecisionWheel()   // wheel-precision may have changed
         videoView.scaleMode = config.scaleMode
+        videoView.configureDeinterlacing(core.info?.interlacedFields, config: config, cache: core.cache)
         videoView.sharpen = config.sharpen
-        videoView.artifactSettings = config.artifactFilters
+        videoView.artifactSettings = core.config.artifactFilters
         artifactFilterPanel?.refresh()
         refreshLowLatency()
         if !config.autoColor, autoColorFrame != nil || autoColorSeconds != nil { resetAutoColor() }
@@ -2046,15 +2257,23 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         playlistPanel.mode = config.playlistView
         playlistPanel.stripReturn = config.playlistStripReturn
         applyHomeConfig(config)
-        if stashChanged, let library = stashLibrary {   // a new address, key or rules: a new page and session
+        if stashChanged {
             stashSession?.leave()
-            library.removeFromSuperview()
-            stashLibrary = nil
             stashSession = nil
         }
-        if stashChanged {
-            homeSource?.refreshSidebar()   // Stash's row comes or goes
-            if showsHome, home?.browser.location == HomeRecent.location(of: .stash) { showHome() }
+        if libraryChanged {
+            queueGate.cancel()
+            stashLibrary?.detach()
+            stashLibrary = nil
+            if let libraryOpen, fileOpening.cancellation === libraryOpen {
+                abandonOpening()
+                if core.url == nil, !isTerminating { showHome() }
+            }
+            homeSource?.refreshSidebar()
+            if let browser = home?.browser, browser.location == HomeRecent.location(of: .stash) {
+                if !config.showsStashLibrary { browser.show(.source(HomeRecent.source), selecting: nil) }
+                else if showsHome { browser.reload() }
+            }
         }
         statsPanel.fontSize = CGFloat(config.statsFontSize)
         if stashChanged, case .stash = origin { configurePreview(force: true) }
@@ -2284,6 +2503,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         showMessage("Indexing \(Int(fraction * 100))%")
     }
 
+    func hideMessage(ifShowing text: String) {
+        if osd.visibleText == text { osd.hide() }
+    }
+
     func showMessage(_ text: String, duration: Double = 1.5) {
         // Over Home the OSD's corner is the toolbar's: Home's own toast says it, above its status line.
         if showsHome, let browser = home?.browser {
@@ -2311,11 +2534,19 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         container.wantsLayer = true
         container.layer?.backgroundColor = NSColor.black.cgColor
         window.contentView = container
-        for view in [videoView, homeHost, failureView, osd, webStatus, seekBar, navigationRibbon,
+        core.onSubtitle = { [weak self] in self?.subtitles.show($0) }
+        skimOverlay.isHidden = true
+        for view in [videoView, subtitles, skimOverlay, homeHost, failureView, osd, webStatus, seekBar, navigationRibbon,
                      backButton, previewView, hud, goToField] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(view)
         }
+        NSLayoutConstraint.activate([
+            skimOverlay.leadingAnchor.constraint(equalTo: videoView.leadingAnchor),
+            skimOverlay.trailingAnchor.constraint(equalTo: videoView.trailingAnchor),
+            skimOverlay.topAnchor.constraint(equalTo: videoView.topAnchor),
+            skimOverlay.bottomAnchor.constraint(equalTo: videoView.bottomAnchor),
+        ])
         container.addLayoutGuide(visibleArea)
         navigationRibbonSize = (
             makeNavigationWidthConstraint(percent: globalConfig.navigationFilmstripWidth),
@@ -2345,6 +2576,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             failureView.trailingAnchor.constraint(equalTo: videoView.trailingAnchor),
             failureView.topAnchor.constraint(equalTo: videoView.topAnchor),
             failureView.bottomAnchor.constraint(equalTo: videoView.bottomAnchor),
+            subtitles.leadingAnchor.constraint(equalTo: visibleArea.leadingAnchor),
+            subtitles.trailingAnchor.constraint(equalTo: visibleArea.trailingAnchor),
+            subtitles.topAnchor.constraint(equalTo: visibleArea.topAnchor),
+            subtitles.bottomAnchor.constraint(equalTo: visibleArea.bottomAnchor),
             hud.leadingAnchor.constraint(equalTo: visibleArea.leadingAnchor),
             hud.trailingAnchor.constraint(equalTo: visibleArea.trailingAnchor),
             hud.topAnchor.constraint(equalTo: visibleArea.topAnchor),
@@ -2405,6 +2640,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         transport.onForward = { [weak self] in self?.runFromSeekBar(.seek(10, .byConfig)) }
         transport.onSpeed = { [weak self] in self?.runFromSeekBar(.setSpeed($0)) }
         transport.onFullscreen = { [weak self] in self?.runFromSeekBar(.cycleFullscreen) }
+        transport.onHighlights = { [weak self] in self?.runFromSeekBar(.highlights) }
         transport.onVRCommand = { [weak self] in self?.runFromSeekBar($0) }
         transport.makeVRMenu = { [weak self] in VRMenu { [weak self] in self } }
         seekBar.onHeightChange = { [weak self] height in
@@ -2487,20 +2723,20 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         navigationRibbon.onPresentationChanged = { [weak self] in self?.refreshFeedbackClearance() }
         navigationRibbon.onPin = { [weak self] in self?.pinMiniFilmstrip() }
         applyMiniFilmstripSelection()
-        seekBar.onEditFragment = { [weak self] span in self?.selectVirtualCutFragment(span) }
+        configureCutEditing()
         seekBar.onAnalysisFragment = { [weak self] fragment in
             guard let self, let owner = pluginAnalysisOwner, virtualCut == nil, !showsHome,
                   let page = slots.page(withToken: owner.page), isConfiguredAnalysisPage(page, origin: owner.origin) else { return }
             page.dispatch(.analysisFragment(id: fragment.id, refined: fragment.refined, start: fragment.range.lowerBound))
         }
         seekBar.onCutEdgePreview = { [weak self] frame in
-            guard let self, virtualCutReturn?.originalReady == true, !showsHome else { return }
+            guard let self, activeEditor?.original?.originalReady == true, !showsHome else { return }
             focusVideo()
             if !core.isPaused { core.pause() }
             core.seek(toFrame: frame)
         }
         seekBar.onCutEdgeCommit = { [weak self] edges, edge, frame, time in
-            guard let self, let context = virtualCutReturn, context.originalReady, !showsHome,
+            guard let self, let context = activeEditor?.original, context.originalReady, !showsHome,
                   let catalog = catalogForCut(context.catalog.source),
                   let page = slots.page(withToken: catalog.page) else { return }
             page.dispatch(.cutEdgeCommit(rangeID: edges.rangeID, edge: edge, frame: frame, time: time))
@@ -2513,30 +2749,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             self?.gestures.cancelScrubMomentum()
             self?.videoView.cancelFilmSeekPreview()
         }
-        seekBar.onMarkDragBegin = { [weak self] handle in
-            guard let self, virtualCut == nil else { return false }
-            if tourBoxEditsEdge { cancelTourBoxInput() }
-            core.cancelEdgeDrag()
-            edgeDragSuppressed = edgeDragOwner
-            edgeDragOwner = nil
-            positionWillMove()
-            guard core.beginMarkEdgeDrag(handle) else { return false }
-            markReferenceGeneration += 1
-            if let frame = core.cache.frame(handle.frame), let info = core.info {
-                markReferenceWorker.submit((frame, info.rotationClockwise, markReferenceGeneration))
-            }
-            return true
-        }
-        seekBar.onMarkDragMove = { [weak self] seconds in
-            guard let self, let index = core.index else { return }
-            core.moveMarkEdge(toFrame: index.frameNumber(forSeconds: seconds))
-        }
-        seekBar.onMarkDragEnd = { [weak self] commit in
-            guard let self else { return }
-            markReferenceGeneration += 1
-            if commit { core.endEdgeDrag() } else { core.cancelEdgeDrag() }
-        }
+        configureMarkEditing()
         seekBar.onFilmScrubBegan = { [weak self] in
+            self?.dismissSeekOnlyRibbon()
             self?.virtualCut?.playback.wantsPlayback = false
             self?.core.pause()
         }
@@ -2555,13 +2770,16 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             seekBar.revealPlaybackControls()
         }
         core.onIndexReady = { [weak self] in
+            self?.cancelSequentialScrub()
             if let cut = self?.virtualCut, let source = cut.loadedSource { cut.rememberIndex($0, for: source) }
-            self?.refreshClipSheet()
-            self?.refreshExportSheet(indexChanged: true)
+            self?.activeExports?.indexChanged()
             self?.previewProvider?.updateIndex($0)
             self?.filmstripLoader?.updateIndex($0)
+            if let self, previewFraction != nil, seekBar.skimSeconds != nil || seekBar.overviewHoverFraction != nil {
+                requestPreview($0)
+            }
             self?.pluginGrabber?.updateIndex($0)
-            self?.sceneSearch?.updateIndex($0)
+            self?.sceneNavigation.updateIndex($0)
             self?.prewarmFilmstrip()
             self?.refreshNavigationRibbon()
             self?.retryVirtualPictureWithExactIndex($0)
@@ -2618,7 +2836,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 return virtualCut == nil ? "Enter a time like 1:23.5 or a frame like f1234." : "Enter a time like 1:23.5."
             }
             if virtualCut != nil, case .frame = target { return "Enter a time within the cut, such as 1:23.5." }
-            let origin = navigationPosition
+            let origin: Double?
+            if case .seconds = target { origin = navigationPosition }
+            else { origin = nonSeekNavigationOrigin() }
             defer { recordNavigation(from: origin) }
             positionWillMove()
             core.inputIsFresh = true
@@ -2633,34 +2853,36 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             self.focusVideo()
         }
         keyHelp.onClose = { [weak self] in self?.setShortcutHelp(open: false) }
-        windowKeys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
-            guard let self, event.window === self.window else { return event }
-            if event.type == .keyUp {
-                if helpTransitionKey == event.keyCode { helpTransitionKey = nil }
-                if holdKeyCode == event.keyCode { endHoldSpeed() }
-                return event
-            }
-            return self.handleWindowKey(event) ? nil : event
+        keyboard.onFlags = { [weak self, weak window] event in
+            guard let self, let window, showsHome else { return }
+            let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
+            storyboards.peek(flags == .option && window.firstResponder === home?.browser && window.attachedSheet == nil)
         }
-        videoView.onKeyDown = { [weak self] in self?.handleKey($0) }
-        videoView.onKeyUp = { [weak self] in
-            if $0.keyCode == self?.holdKeyCode { self?.endHoldSpeed() }
+        keyboard.onRelease = { [weak self] event in
+            if event.keyCode == 49 { self?.releaseSheetPreview(at: event.timestamp) }
         }
+        keyboard.install(in: window, video: videoView,
+                         handleWindow: { [weak self] in self?.handleWindowKey($0) ?? false },
+                         handleVideo: { [weak self] in self?.handleKey($0) },
+                         endSpeed: { [weak self] in
+                             self?.core.endHoldSpeed()
+                             self?.hud.hide()
+                         })
         videoView.onScroll = { [weak self] in self?.handleScroll($0) }
         videoView.onScrollGestureReset = { [weak self] in self?.gestures.resetScroll() }
         videoView.onHeldTrackpadStep = { [weak self] direction in
             self?.runInput(direction == .next ? .playlistNext : .playlistPrev, from: .trackpad)
         }
         videoView.onUndo = { [weak self] in
-            guard let self else { return }
-            haptics.from(menuSource) { self.core.undoMarks() }
+            guard let self, core.canUndoMarks else { return }
+            haptics.from(menuSource) { self.markEditing()?.undo() }
         }
         videoView.onRedo = { [weak self] in
-            guard let self else { return }
-            haptics.from(menuSource) { self.core.redoMarks() }
+            guard let self, core.canRedoMarks else { return }
+            haptics.from(menuSource) { self.markEditing()?.redo() }
         }
-        videoView.canUndo = { [weak self] in self?.core.canUndoMarks ?? false }
-        videoView.canRedo = { [weak self] in self?.core.canRedoMarks ?? false }
+        videoView.canUndo = { [weak self] in self.map { $0.canEditMarks && $0.core.canUndoMarks } ?? false }
+        videoView.canRedo = { [weak self] in self.map { $0.canEditMarks && $0.core.canRedoMarks } ?? false }
         videoView.onMagnify = { [weak self] in self?.handleMagnify($0) }
         videoView.onForceClick = { [weak self] in
             guard let self, failureView.isHidden else { return }
@@ -2696,6 +2918,19 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             self?.renderHoverPicture()
         }
         core.capturePresentedFrame = { [weak self] in self?.videoView.captureState ?? .ordinary }
+        videoView.onTimelinePresentation = { [weak self] frame, shown in
+            guard let self, seekBar.pendingPicture == frame else { return }
+            setPendingTimelinePicture(nil)
+            if highlightsLanding?.frame == frame {
+                completeHighlightsLanding(shown: shown)
+                return
+            }
+            if let review = highlights?.review, let landing = reviewLanding, landing.frame == frame {
+                finishReviewMove(review, request: landing.request, shown: shown)
+                return
+            }
+            if !shown { showMessage("Frame \(frame) could not be displayed") }
+        }
         core.captureVRView = { [weak self] in self?.captureVRView(seconds: $0) }
         videoView.onOtherButton = { [weak self] button, keys, rightHeld, time in
             self?.buttons.appKitDown(button, keys: keys, rightHeld: rightHeld, at: time)
@@ -2706,27 +2941,39 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             showCursorAfterScrub()
             updateSeekBarForPointer()
             updatePrecisionWheel()
-            scheduleViewingCursorHide()
         }
         videoView.onMouseMoved = videoPointerChanged
-        videoView.onEnterExit = videoPointerChanged
+        videoView.onEnterExit = { [weak self] in
+            videoPointerChanged()
+            self?.refreshViewingCursor()
+        }
         videoView.onOpenFile = { [weak self] in self?.open($0) }
         videoView.onDisplayRatioChange = { [weak self] in self?.refreshLowLatency() }
         core.onVirtualPlaybackBoundary = { [weak self] direction in
             guard let self else { return }
+            if let review = highlights?.review {
+                advanceHighlights(review, direction: direction, boundary: true)
+                return
+            }
             if let cut = virtualCut, cut.awaitingPicture != nil, cut.retryPictureAfterIndex != nil {
                 return // the core is paused; a missing estimate must not skip the whole fragment
             }
-            if isVirtualCutBench {
-                virtualCutBenchBoundary = ProcessInfo.processInfo.systemUptime
+            if windowBench.isVirtualCutBench {
+                windowBench.virtualCutBenchBoundary = ProcessInfo.processInfo.systemUptime
                 if let active = virtualCut?.playback.activeSpan, seekBar.hasCutPoster(active + direction) {
-                    cutBenchEarlyPosters.insert(active + direction)
+                    windowBench.cutBenchEarlyPosters.insert(active + direction)
                 }
             }
             advanceVirtualCut(direction)
         }
         core.onVirtualPictureUnavailable = { [weak self] in
-            guard let self, let cut = virtualCut, let request = cut.awaitingPicture else { return }
+            guard let self else { return }
+            if let review = highlights?.review, let landing = reviewLanding, landing.frame == core.position {
+                setPendingTimelinePicture(nil)
+                finishReviewMove(review, request: landing.request, shown: false)
+                return
+            }
+            guard let cut = virtualCut, let request = cut.awaitingPicture else { return }
             if core.index?.isExact == false, core.indexStatus != .failed {
                 let firstMiss = cut.retryPictureAfterIndex == nil
                 cut.retryPictureAfterIndex = request
@@ -2737,29 +2984,52 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                         core.seek(toFrame: next)
                     }
                 }
-                if firstMiss && isVirtualCutBench { print("virtual-cut: retrying first picture while approximate") }
+                if firstMiss && windowBench.isVirtualCutBench { print("virtual-cut: retrying first picture while approximate") }
                 return
             }
-            if isVirtualCutBench {
+            if windowBench.isVirtualCutBench {
                 print("virtual-cut: decode focus unavailable frame=\(core.position) exact=\(core.index?.isExact == true)")
             }
             failVirtualCutMove(cut, request, reason: "The first frame could not be decoded.")
         }
-        core.onColdPreviewMayResume = { [weak self] in self?.filmstripLoader?.resume() }
-        core.onDisplayReferencesChange = { [weak self] in self?.refreshLowLatency() }
+        core.onReleaseInactiveMedia = { [weak self] in self?.director?.discardInactiveCamera() }
+        core.onColdPreviewMayResume = { [weak self] in
+            self?.previewProvider?.resumeAfterPlayback()
+            self?.filmstripLoader?.resume()
+            if self?.highlights != nil {
+                self?.refreshHighlightsWork()
+                self?.refreshConveyorWork()
+                self?.prepareNextCamera()
+            }
+            self?.activityAnalysis?.resumeIfPossible()
+        }
+        core.onDisplayReferencesChange = { [weak self] in
+            guard let self else { return }
+            if core.isPaused { videoView.refinePausedFields(at: core.position) }
+            refreshLowLatency()
+        }
         videoView.effectClock = { [weak self] in self?.core.clock.seconds ?? 0 }
         videoView.onTick = { [weak self] trace, refresh in
             self?.core.tick(traceRefresh: trace, displayRefresh: refresh)
         }
         seekBar.onSeek = { [weak self] fraction in
             guard let self else { return }
+            dismissSeekOnlyRibbon()
+            if highlights != nil {
+                watchFromHighlights(seconds: fraction * core.durationSeconds, withContext: false)
+                return
+            }
             if let session = virtualCut {
                 _ = seekVirtualCut(to: fraction * session.playback.timeline.duration,
                                    continuous: seekBar.isContinuousSeek)
                 revealSeekBar()
                 return
             }
-            if core.segments != nil {
+            if seekBar.showsFilmstrip || core.segments != nil {
+                // The linear rail and the film must select the same indexed picture, even
+                // when relative navigation is configured to jump between keyframes.
+                previewPin = nil
+                positionWillMove()
                 core.seek(toSeconds: fraction * core.durationSeconds)
                 revealSeekBar()
                 return
@@ -2775,7 +3045,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// A menu item's command (its key equivalent counts as the keyboard).
     func runCommand(_ command: Command) {
         if command == .deleteFile, showsHome { trashFileViewSelection(); return }
-        runInput(command, from: menuSource)
+        let effective = command == .toggleArtifactFilters && NSEvent.modifierFlags.contains(.shift)
+            ? .saveArtifactFilters : command
+        runInput(effective, from: menuSource)
     }
 
     private var focusedFileView: HomeBrowserView? {
@@ -2837,7 +3109,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     // MARK: Aspect
 
     /// The open file's picture size after rotation, in its own pixels.
-    private var uprightVideoSize: CGSize? {
+    var uprightVideoSize: CGSize? {
         guard let info = core.info else { return nil }
         let sideways = info.rotationClockwise % 180 != 0
         return CGSize(width: sideways ? info.height : info.width, height: sideways ? info.width : info.height)
@@ -2867,14 +3139,25 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let sampler = CropSampler(url: info.url, index: index, rotationClockwise: info.rotationClockwise, readCache: core.readCache,
                                   policy: core.networkPolicy)
         cropSampler = sampler
+        if let lastFrame { offerOpeningCrop(lastFrame) }
         sampler.start { [weak self] crop in
             MainActor.assumeIsolated {
-                guard let self, self.cropSampler === sampler, let crop else { return }
-                self.detectedCrop = crop
-                // The window keeps its size, as on open: bars found later only change how the picture fits into it.
-                if self.aspectMode == .auto { self.updateGeometry(reshapeWindow: false) }
+                self?.applyDetectedCrop(crop, from: sampler)
             }
         }
+    }
+
+    private func offerOpeningCrop(_ frame: DecodedFrame) {
+        guard let sampler = cropSampler else { return }
+        sampler.offerOpeningFrame(frame) { [weak self] crop in
+            self?.applyDetectedCrop(crop, from: sampler)
+        }
+    }
+
+    private func applyDetectedCrop(_ crop: CGRect?, from sampler: CropSampler) {
+        guard cropSampler === sampler, detectedCrop != crop else { return }
+        detectedCrop = crop
+        if aspectMode == .auto { updateGeometry(reshapeWindow: false) }
     }
 
     private func cycleAspect() {
@@ -2896,7 +3179,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// on open around the same centre.
     private static let frameKey = "WindowFrame"
 
-    /// The wheel mode the user chose (SmartShift's free spin or ratchet), remembered as a Bool: absent means free
+    /// The wheel mode the user chose (wheel mode control's free spin or ratchet), remembered as a Bool: absent means free
     /// spin. Settings binds to the same key.
     static let wheelFreeSpinKey = FrameScrubSettingsStore.wheelFreeSpinDefaultsKey
 
@@ -2944,47 +3227,80 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: Self.frameKey)
     }
 
+    // Window services shared with the Highlights integration.
+
+    var hasOriginalHighlightsSource: Bool { openingURL == nil && virtualCut == nil }
+    var permitsDirectorDiscovery: Bool { origin == .plain }
+
+    func parkHighlightsInput() {
+        keyboard.cancelKeyboardHold()
+        cancelEditingControllerInput()
+        receiveViewingControl(.cancelled, at: ProcessInfo.processInfo.systemUptime)
+        cancelMouseInput()
+        cancelSequentialScrub()
+        setPendingTimelinePicture(nil)
+        seekBar.cancelInteraction()
+        videoView.cancelTrackpadGestures()
+        videoView.cancelFilmSeekPreview()
+        suspendMouseScrub()
+        hover(nil)
+        navigationRibbon.clear()
+        filmstripLoader?.cancelVisible()
+        filmstripLoader?.prewarm([], paused: true)
+    }
+
+    func prepareReviewCameraOpen() {
+        filmstripLoader?.stop()
+        cropSampler?.cancel()
+        cropSampler = nil
+        detectedCrop = nil
+        dropSceneSearch()
+        lastFrame = nil
+        videoView.clear(keepingPicture: true)
+    }
+
+    func commitReviewCamera() {
+        guard let url = core.url else { return }
+        updateTitle(url)
+        rebuildPlaylist(around: url)
+    }
+
+    func insertReviewOverlay(_ view: NSView, in host: NSView) {
+        host.addSubview(view, positioned: .above, relativeTo: navigationRibbon)
+    }
+
     // MARK: Input
 
-    private func focusVideo() {
-        guard !keyHelp.isOpen, let window, window.firstResponder !== videoView else { return }
+    func focusVideo() {
+        guard !showsHome, !keyHelp.isOpen, let window, window.firstResponder !== videoView else { return }
         window.makeFirstResponder(videoView)
     }
 
-    private func keyCommand(for event: NSEvent) -> Command? {
-        let chord = KeyChord.fromKeyEvent(keyCode: event.keyCode, characters: KeyboardLayout.characters(for: event),
-                                          modifiers: Modifiers(event.modifierFlags))
-        return chord.flatMap { inputMap.command(for: $0) }
+    func keyCommand(for event: NSEvent) -> Command? {
+        keyboard.command(for: event, map: inputMap)
     }
 
-    private func handleWindowKey(_ event: NSEvent) -> Bool {
-        if event.isARepeat, helpTransitionKey == event.keyCode { return true }
-        if keyHelp.isOpen {
-            let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-            if modifiers.isEmpty {
-                switch event.keyCode {
-                case 53:
-                    helpTransitionKey = event.keyCode
-                    setShortcutHelp(open: false)
-                    return true
-                case 116, 121:
-                    keyHelp.scrollPage(down: event.keyCode == 121)
-                    return true
-                default: break
-                }
-            }
-            if modifiers == .command, KeyboardLayout.characters(for: event)?.lowercased() == "f" {
-                keyHelp.focusSearch()
-                return true
-            }
-            return false   // ordinary keys go to the search field
+    func handleWindowKey(_ event: NSEvent) -> Bool {
+        if sheetPress != nil {
+            if event.keyCode == 49 && event.isARepeat { return true }
+            sheetPress = nil
+            if event.keyCode == 53 { return true }
         }
+        if pendingHomeSheet != nil || openingSheet != nil, event.keyCode == 53 {
+            returnFromSheet()
+            return true
+        }
+        if let handled = keyboard.handleHelp(event, help: keyHelp, close: { setShortcutHelp(open: false) }) {
+            return handled
+        }
+        if window?.attachedSheet == nil, !(window?.firstResponder is NSText),
+           handleHighlightsKey(event) { return true }
         // A playlist search or plugin over the error keeps its own Return action.
         if window?.attachedSheet == nil, playlistPanel.handleFilterEscape(event) { return true }
         if window?.attachedSheet == nil, let responder = window?.firstResponder as? NSView,
            responder === videoView || responder.isDescendant(of: failureView),
            failureView.handleReturn(event) { return true }
-        if handleExportRangeKey(event) { return true }
+        if activeExports?.handleRangeKey(event) == true { return true }
         if event.keyCode == 53, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
            mouseScrubRequested, playerInFront, !(window?.firstResponder is NSText) {
             mouseScrubRequested = false
@@ -2997,7 +3313,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             if !event.isARepeat { runInput(command, from: .keyboard) }
             return true
         }
-        if handlePlaybackControlsKey(event) { return true }
+        if canShowPlaybackControls, let window,
+           keyboard.handleControls(event, in: window, video: videoView, seekBar: seekBar, map: inputMap,
+                                   reveal: { showTimelineControls(animated: false) }, forward: { handleKey(event) }) {
+            return true
+        }
+        if showsHome, window?.attachedSheet == nil, homeSource?.everythingHasKeyboardFocus != true,
+           home?.handleSidebarSearchKey(event) == true { return true }
         guard showsHome, !(window?.firstResponder is NSText),
               homeSource?.everythingHasKeyboardFocus != true else { return false }
         if event.keyCode == 53, returnFromHome() { return true }
@@ -3006,38 +3328,48 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             if !event.isARepeat { trashFileViewSelection() }
             return true
         }
-        // Home's cards own keyboard navigation. These bindings act on the whole window.
-        guard let command = keyCommand(for: event), command == .toggleSubjectFocusPanel || command == .showKeys else {
-            return false
-        }
-        if !event.isARepeat {
-            if command == .showKeys { helpTransitionKey = event.keyCode }
-            runInput(command, from: .keyboard)
-        }
-        return true
-    }
-
-    private func handlePlaybackControlsKey(_ event: NSEvent) -> Bool {
-        guard canShowPlaybackControls, let window, window.attachedSheet == nil,
-              let responder = window.firstResponder as? NSView else { return false }
-        let inControls = seekBar.containsKeyboardFocus(responder)
-        guard responder === videoView || inControls else { return false }
-        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if event.keyCode == 48, modifiers.isEmpty || modifiers == .shift, keyCommand(for: event) == nil {
-            showTimelineControls(animated: false)
-            let next = seekBar.nextKeyboardControl(after: responder, reverse: modifiers == .shift)
-            window.makeFirstResponder(next ?? videoView)
+        if event.keyCode == 49, event.modifierFlags.intersection([.shift, .control, .command, .option]).isEmpty,
+           let browser = home?.browser, window?.firstResponder === browser, window?.attachedSheet == nil,
+           !browser.isTypingName(at: event.timestamp), let entry = browser.selectedEntry,
+           homeSource?.canShowContactSheet(entry, in: browser.location) == true {
+            if !event.isARepeat {
+                sheetPress = event.timestamp
+                peekID = entry.id
+                peekTask = Task { [weak self, weak browser] in
+                    try? await Task.sleep(for: .milliseconds(320))
+                    guard !Task.isCancelled, let self, let browser, showsHome, browser.selection == entry.id,
+                          let image = browser.selectedCardPicture else { return }
+                    let preview = NSImageView(frame: browser.bounds)
+                    preview.autoresizingMask = [.width, .height]
+                    preview.imageScaling = .scaleProportionallyUpOrDown
+                    preview.image = NSImage(cgImage: image, size: .zero)
+                    preview.wantsLayer = true
+                    preview.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.88).cgColor
+                    browser.addSubview(preview)
+                    gridPeek = preview
+                }
+            }
             return true
         }
-        guard inControls else { return false }
-        if modifiers.isEmpty, event.keyCode == 53 {
-            focusVideo()
+        // A window shortcut may start with a letter, but never interrupt an active name search.
+        guard let command = keyCommand(for: event), window?.attachedSheet == nil else { return false }
+        let browser = home?.browser
+        let onGrid = browser != nil && window?.firstResponder === browser
+        if onGrid, browser?.isTypingName(at: event.timestamp) == true,
+           event.modifierFlags.isDisjoint(with: [.command, .control, .option]) { return false }
+        switch command {
+        case .livingGrid:
+            guard onGrid, let browser, let entry = browser.selectedEntry,
+                  homeSource?.canShowContactSheet(entry, in: browser.location) == true else { return false }
+            if !event.isARepeat { openHomeContactSheet(entry.url, in: browser.location) }
             return true
+        case .showKeys: break
+        case .toggleSubjectFocusPanel where canUseSubjectFocus: break
+        case .cycleFullscreen, .setFullscreen, .cycleOntop:
+            guard onGrid else { return false }
+        default: return false
         }
-        if modifiers.isEmpty, seekBar.handleKeyboardControl(event, responder: responder) { return true }
-        guard let command = keyCommand(for: event),
-              !modifiers.contains(.command) || command.isVRCommand || command == .zoomReset else { return false }
-        handleKey(event)
+        dispatchKey(event, command: command, stillDown: true)
         return true
     }
 
@@ -3045,13 +3377,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         ShortcutHelpContent.sheet(for: inputMap, pluginActions: shownPluginActions, menuRows: AppDelegate.menuShortcutRows())
     }
 
-    private func setShortcutHelp(open: Bool) {
+    func setShortcutHelp(open: Bool) {
         guard open != keyHelp.isOpen else { return }
         if open {
-            dismissExportRangePrompt()
-            endHoldSpeed()
-            cancelTourBoxInput()
-            receiveD100H(.cancelled, at: ProcessInfo.processInfo.systemUptime)
+            activeExports?.dismissRangePrompt()
+            keyboard.cancelKeyboardHold()
+            cancelEditingControllerInput()
+            receiveViewingControl(.cancelled, at: ProcessInfo.processInfo.systemUptime)
             seekBar.cancelInteraction()
             cancelMouseInput()
             videoView.cancelTrackpadGestures()
@@ -3062,7 +3394,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             keyHelp.hide()
         }
         updatePrecisionWheel()
-        scheduleViewingCursorHide()
+        refreshViewingCursor()
     }
 
     /// The real player window, including layout on the first open and return visits.
@@ -3098,10 +3430,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func handleKey(_ event: NSEvent, stillDown: Bool = true) {
         guard !keyHelp.isOpen else { return }
         hideCursorOverVideo()
+        if event.keyCode == 53, seekBar.cancelSkim() { return }
         if event.keyCode == 53, seekBar.cancelCutEdgeGesture() { return }
         if event.keyCode == 53, core.edgeDrag != nil {   // Esc cancels a live edge drag, and only that
-            edgeDragSuppressed = edgeDragOwner
-            cancelEdgeDrag()
+            cancelEdgeDrag(suppressingMouse: true)
             return
         }
         if event.keyCode == 53, isOpeningWeb {
@@ -3126,17 +3458,24 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             return
         }
         guard let command = keyCommand(for: event) else { return }
-        if event.isARepeat && !command.repeatsWhenHeld { return }   // holding p must not flicker pause
-        if command == .showKeys, stillDown { helpTransitionKey = event.keyCode }
-        if command == .holdSpeed {
-            guard holdKeyCode == nil, !tourBoxHoldsSpeed, stillDown, !showsHome else { return }
+        dispatchKey(event, command: command, stillDown: stillDown)
+    }
+
+    private func dispatchKey(_ event: NSEvent, command: Command, stillDown: Bool) {
+        switch keyboard.action(for: event, command: command, stillDown: stillDown, home: showsHome) {
+        case .ignore: break
+        case .beginSpeedHold:
             gestures.cancelScrubMomentum()
-            holdKeyCode = event.keyCode
-            core.beginHoldSpeed()
-            showPlaybackFeedback(.speed(core.speed * Double(core.direction)), hold: true)
-            return
+            beginSpeedHold()
+        case let .dispatch(binding, fresh):
+            runInput(binding, from: .keyboard, fresh: fresh)
         }
-        runInput(command, from: .keyboard, fresh: !event.isARepeat)
+    }
+
+    private func beginSpeedHold() {
+        guard !ringShuttle.engaged else { return }
+        core.beginHoldSpeed()
+        showPlaybackFeedback(.speed(core.speed * Double(core.direction)), hold: true)
     }
 
     /// The icon for a file just opened by `event` (next / previous): a kept speed other than 1× (`keep-speed`) instead,
@@ -3151,17 +3490,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if outcome == .opened, core.speed != 1 { showPlaybackFeedback(.speed(core.speed)) }
     }
 
-    /// The key held for hold-speed (backlog 4.5); its key-up, the window losing focus, or the keyboard moving between
-    /// the video and the plugin panel ends the hold.
-    private var holdKeyCode: UInt16?
-
-    private func endHoldSpeed() {
-        guard holdKeyCode != nil else { return }
-        holdKeyCode = nil
-        core.endHoldSpeed()
-        hud.hide()
-    }
-
     /// A mouse button's chord (a press is always fresh).
     private func runBinding(_ chord: KeyChord) {
         guard let command = inputMap.command(for: chord) else { return }
@@ -3171,9 +3499,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// Runs `command` from `source`: the haptics it causes play for the keyboard and the mouse only, and a
     /// `toggle-*` / `cycle-*` that switched something (no `.error` on the way; not `cycle pause`) plays `.toggle`. `fresh`: not a key's
     /// auto-repeat, not a wheel notch of the same spin (a step against the first / last frame bumps again).
-    private func runInput(_ command: Command, from source: MouseHaptics.Source, fresh: Bool = true) {
+    func runInput(_ command: Command, from source: MouseHaptics.Source, fresh: Bool = true) {
         if keyHelp.isOpen, source != .menu, command != .showKeys { return }
         if showsHome, !command.worksWithoutPlayer { return }   // the video behind Home is paused and stays so
+        guard isPluginCommandAvailable(command) else { return }
+        if runHighlightsCommand(command) { return }
         gestures.cancelScrubMomentum()
         videoView.cancelFilmSeekPreview()
         seekBar.cancelFilmDragMotion()
@@ -3199,22 +3529,124 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// A menu item chosen with its key equivalent is the keyboard; one clicked is a menu (silent).
     private var menuSource: MouseHaptics.Source { NSApp.currentEvent?.type == .keyDown ? .keyboard : .menu }
 
+    var fileInformationEntry: BrowserEntry? {
+        if showsHome { return home?.browser.selectedEntries.first(where: { $0.isFile }) }
+        guard let url = core.url else { return nil }
+        return BrowserEntry(url: url, name: url.lastPathComponent, kind: .file)
+    }
+
+    func showFileInformation() {
+        if let entry = fileInformationEntry { MediaMetadataInspector.shared.show(entry) }
+    }
+
+    private var lastControlPosition: (Int, Double)?
+    private func signalControlPosition() {
+        let position = (core.displayedFrame ?? core.position, navigationPosition ?? core.currentSeconds)
+        if let previous = lastControlPosition, previous == position { return }
+        lastControlPosition = position
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("local.framescrub.controlSurface.position.v1" as CFString), nil, nil, true)
+    }
+
+    func controlSurfaceReply(_ request: String) -> [String: String] {
+        if request == "fileInfo" { showFileInformation() }
+        guard !showsHome, core.index != nil else { return ["status": "No video"] }
+        switch request {
+        case "audioTrack": core.nextAudioTrack()
+        case "subtitleTrack": core.nextSubtitle()
+        case "filmstrip": toggleFilmstrip()
+        case "miniFilmstrip": pinMiniFilmstrip()
+        case "filmLens": seekBar.setFilmMode(.lens)
+        case "filmIntervals": seekBar.setFilmMode(.segment)
+        case "filmOverview": seekBar.setFilmMode(.overview)
+        case "pinFilm": pinFilmstrip()
+        case "autoMini": toggleMiniFilmstripAutoShow()
+        case "keepTransport": setAlwaysShowPlaybackControls(!alwaysShowPlaybackControls)
+        default: break
+        }
+        let commands: [String: Command] = ["auto": .toggleAutoColor, "vibrance": .toggleVibrance,
+            "play": .cyclePause, "back": .frameBackStep, "forward": .frameStep, "prevScene": .sceneBackStep,
+            "nextScene": .sceneStep, "slower": .stepSpeed(-1), "faster": .stepSpeed(1), "mute": .cycleMute,
+            "prev": .playlistPrev, "next": .playlistNext, "full": .cycleFullscreen, "stats": .stats,
+            "cycleUpscaler": .cycleUpscaler, "zoomReset": .zoomReset, "aspect": .cycleAspect, "scrubAudio": .toggleScrubAudio, "pitch": .toggleScrubAudioPitch,
+            "filter": .toggleArtifactFilters, "focus": .toggleSubjectFocus, "upscale": .toggleUpscaler,
+            "speed": .setSpeed(1), "loopMode": .cycleABLoopMode,
+            "shuttleBack": .shuttleBack, "shuttleStop": .shuttleStop, "shuttleForward": .shuttleForward,
+            "revertSeek": .revertSeek,
+            "shortBack": .seek(-5, .byConfig), "shortForward": .seek(5, .byConfig),
+            "longBack": .seek(-60, .byConfig), "longForward": .seek(60, .byConfig),
+            "autoDown": .addAutoColorStrength(-0.05), "autoUp": .addAutoColorStrength(0.05),
+            "vibranceDown": .addVibranceStrength(-0.05), "vibranceUp": .addVibranceStrength(0.05)]
+        if let command = commands[request] { run(command) }
+        let stepPrefix = "frameSteps:"
+        if request.hasPrefix(stepPrefix) {
+            let steps = request.utf8.dropFirst(stepPrefix.utf8.count)
+            if !steps.isEmpty, steps.allSatisfy({ $0 == 43 || $0 == 45 }) {
+                runControlSurfaceFrameSteps(steps.map { $0 == 43 ? 1 : -1 })
+            }
+        }
+        let config = core.config
+        return ["status": "ready", "frameSteps": virtualCut == nil ? "1" : "0", "auto": config.autoColor ? "\(Int(config.autoColorStrength * 100))%" : "OFF",
+                "audioTrack": core.audioTrackLabel, "subtitleTrack": core.subtitleLabel,
+                "vibrance": config.vibranceOn ? "\(Int(config.vibrance * 100))%" : "OFF",
+                "autoLevel": String(Int((config.autoColorStrength * 100).rounded())),
+                "vibranceLevel": String(Int((config.vibrance * 100).rounded())),
+                "play": core.isPaused ? "PLAY" : "PAUSE", "speed": String(format: "%g×", core.speed),
+                "filmMode": seekBar.effectiveFilmMode.title, "pinFilm": filmstripPinned ? "ON" : "OFF",
+                "autoMini": miniFilmstripAutoShow ? "ON" : "OFF", "keepTransport": alwaysShowPlaybackControls ? "ON" : "OFF",
+                "filmstrip": filmstripShown ? "ON" : "OFF", "miniFilmstrip": miniFilmstripSaved ? "ON" : "OFF",
+                "transport": core.isPaused ? "stop" : core.direction < 0 ? "back" : "forward",
+                "bitRate": String(core.info?.format.fileBitRate ?? 0),
+                "fps": core.info.map { String(format: "%.3g", $0.frameRate) } ?? "",
+                "zoom": videoView.vrActive ? "—" : "\(Int((videoView.zoomPan.transform.scale * 100).rounded()))%",
+                "displayScaler": videoView.displayScalerName,
+                "zoomMode": videoView.vrActive ? "VR" : videoView.zoomPan.isAtFit ? "Вписано" : "Вручную",
+                "aspect": aspectMode.label, "scrubAudio": config.scrubAudio ? "ON" : "OFF",
+                "pitch": config.scrubAudioPitch.rawValue, "filter": config.artifactFilters.enabled ? "ON" : "OFF",
+                "focus": videoView.subjectFocus?.rawValue ?? "OFF", "upscale": config.lowLatency.scale.rawValue,
+                "loopMode": config.abLoop.rawValue, "file": core.url?.lastPathComponent ?? "",
+                "info": core.info.map { "\($0.width)×\($0.height)" } ?? "", "codec": core.info?.format.videoCodec ?? "",
+                "full": window?.styleMask.contains(.fullScreen) == true ? "ON" : "OFF",
+                "mute": core.isMuted ? "MUTED" : "\(Int(core.volume))%", "frame": "\(core.displayedFrame ?? core.position)",
+                "seconds": String(navigationPosition ?? core.currentSeconds),
+                "duration": String(virtualCut?.playback.timeline.duration ?? core.durationSeconds)]
+    }
+
+    private func runControlSurfaceFrameSteps(_ steps: [Int]) {
+        if virtualCut != nil {
+            for step in steps { run(step > 0 ? .frameStep : .frameBackStep) }
+            return
+        }
+        cancelSequentialScrub()
+        let origin = navigationRibbon.isPresenting ? nonSeekNavigationOrigin() : nil
+        if !navigationRibbon.isPresenting { navigationRibbon.clear() }
+        sceneFrameOSDToDrop = nil
+        seekBar.cancelFilmScroll()
+        sceneNavigation.cancel()
+        core.performFrameSteps(steps)
+        recordNavigation(from: origin)
+    }
+
     private func run(_ command: Command) {
+        if Self.movesPosition(command) { cancelSequentialScrub() }
         switch command {
+        case .highlights, .livingGrid, .cameraMosaic, .instantReplay, .sceneAtlas, .activityMap, .nextActivity, .previousActivity, .switchCamera:
+            break // owned by runHighlightsCommand
         case .frameStep, .frameBackStep:
             if !navigationRibbon.isPresenting { navigationRibbon.clear() }
         case .showProgress: navigationRibbon.clear()
         default: break
         }
         let origin: Double? = switch command {
-        case .seek, .keyframeStep, .keyframeBackStep, .markNext, .markPrev, .revertSeek: navigationPosition
-        case .frameStep, .frameBackStep: navigationRibbon.isPresenting ? navigationPosition : nil
+        case .seek, .revertSeek: navigationPosition
+        case .keyframeStep, .keyframeBackStep, .markNext, .markPrev: nonSeekNavigationOrigin()
+        case .frameStep, .frameBackStep: navigationRibbon.isPresenting ? nonSeekNavigationOrigin() : nil
         default: nil
         }
         defer { recordNavigation(from: origin) }
         if runVirtualCutCommand(command) { return }
         sceneFrameOSDToDrop = nil
-        if Self.movesPosition(command) { seekBar.cancelFilmScroll(); cancelSceneSearch() }
+        if Self.movesPosition(command) { seekBar.cancelFilmScroll(); sceneNavigation.cancel() }
         switch command {
         case .sceneStep:
             sceneJump(1)
@@ -3226,7 +3658,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             window?.toggleFullScreen(nil)
         case let .setFullscreen(on):
             if !on && core.isExporting {
-                core.perform(.exportRange)   // ESC cancels a running export first
+                core.cancelRangeExport()   // ESC cancels a running export first
             } else if isFullScreen != on {
                 window?.toggleFullScreen(nil)
             }
@@ -3297,11 +3729,23 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         case .cycleMouseProfile:
             switchMouseProfile()
         case .toggleArtifactFilters:
-            do { try preferences.update(["artifact-enabled"]) { $0.artifactFilters.enabled.toggle() } }
-            catch { showMessage("Cannot save settings: \(error)", duration: 4) }
-            showMessage(preferences.config.artifactFilters.summary)
+            guard let enabled = core.toggleArtifactFilters() else {
+                haptics.play(.error)
+                showMessage("No video open")
+                return
+            }
+            refreshArtifactFilterSwitch()
+            showMessage("Filters \(enabled ? "on" : "off") for this video")
+        case .saveArtifactFilters:
+            saveArtifactFilters()
         case .toggleArtifactFilterPanel:
             slots.toggleArtifactFilterPanel()
+        case .toggleDeinterlace:
+            preferences.updateCoalesced(["deinterlace"], onError: { [weak self] error in
+                self?.showMessage("Cannot save settings: \(error)", duration: 4)
+            }) { $0.deinterlace.toggle() }
+            showMessage("Deinterlacing: \(videoView.deinterlacingStatus)")
+            refreshStats()
         case .toggleUpscaler:
             do { try preferences.update(["ll-sr"]) { $0.lowLatency.scale = $0.lowLatency.scale == .off ? .auto : .off } }
             catch { showMessage("Cannot save settings: \(error)", duration: 4) }
@@ -3331,12 +3775,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         case .cycleAspect:
             cycleAspect()
         case .toggleSubjectFocus:
-            setSubjectFocus(videoView.subjectFocus == nil ? Self.subjectFocusStyle : nil)
+            subjectFocus()?.toggle()
         case .cycleSubjectFocus:
-            let settings = SubjectFocusSettings.shared
-            setSubjectFocus(settings.select(settings.next(after: videoView.subjectFocus ?? Self.subjectFocusStyle)))
+            subjectFocus()?.cycle()
         case .toggleSubjectFocusPanel:
-            slots.toggleSubjectFocusPanel()
+            if canUseSubjectFocus { slots.toggleSubjectFocusPanel() }
         case .cycleUpscaler:
             let choices = LLScaleChoice.allCases
             let current = choices.firstIndex(of: core.config.lowLatency.scale) ?? 0
@@ -3370,22 +3813,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 showMessage("Cannot save settings: \(error)", duration: 4)
             }
             showMessage("On top: \(enable ? "yes" : "no")")
-        case .saveClip:
-            // Nothing to save: the core says so. One mark and no inversion: every choice gives the same file.
-            guard let summary = core.clipSummary(),
-                  core.config.clipConfirm, summary.segments > 1 || core.config.clipMode == .inverted else {
-                core.perform(.saveClip)
-                return
-            }
-            showClipSheet(summary)
+        case .saveClip: exportTools()?.saveClip()
         case .exportRange:
-            if core.isExporting {
-                core.perform(.exportRange)
-            } else if core.loopA == nil || core.loopB == nil {
-                showExportRangePrompt()
-            } else {
-                showExportSheet()
-            }
+            if core.index == nil { showMessage("Open a video to export frames") }
+            else { exportTools()?.exportRange() }
+        case .markIn, .markOut, .markSnap, .markLoop, .markDelete, .markClear:
+            markEditing()?.perform(command)
         default:
             core.perform(command)
         }
@@ -3393,7 +3826,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Adjusts the shared artifact-filter preference on its 0.05 grid.
     private func addArtifactStrength(_ delta: Double) {
-        let settings = preferences.config.artifactFilters
+        let settings = core.config.artifactFilters
         let (value, event) = AdjustStep.apply(settings.strength, by: delta, step: 0.05, range: 0...1,
                                               detents: [0.25, 0.5, 0.75])
         preferences.updateCoalesced(["artifact-strength"], onError: { [weak self] error in
@@ -3402,6 +3835,32 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         haptics.play(event)
         let bypassed = !settings.enabled || settings.comparison == .bypass
         showMessage("Filter strength \(Int((value * 100).rounded()))%" + (bypassed ? " (bypassed)" : ""))
+    }
+
+    var artifactFilterSwitch: ArtifactFilterSwitch? {
+        showsHome ? nil : core.artifactFilterSwitch
+    }
+
+    private func refreshArtifactFilterSwitch() {
+        videoView.artifactSettings = core.config.artifactFilters
+        artifactFilterPanel?.refreshSwitch()
+    }
+
+    private func saveArtifactFilters() {
+        guard artifactFilterSwitch != nil else {
+            haptics.play(.error)
+            showMessage("No video open")
+            return
+        }
+        Task { [weak self, core, preferences] in
+            do {
+                guard let enabled = try await core.saveArtifactFiltersAsDefault(in: preferences) else { return }
+                self?.refreshArtifactFilterSwitch()
+                self?.showMessage("Default filters set to \(enabled ? "on" : "off")")
+            } catch {
+                self?.showMessage("Cannot save filter default: \(error)", duration: 4)
+            }
+        }
     }
 
     /// Commands that move the position or change the file: they end a scene search that is still waiting.
@@ -3417,73 +3876,28 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     // MARK: Scene jumps
 
-    /// Shift+↑ (+1) / Shift+↓ (-1): presses in the same direction while a search runs add a scene each; the other
-    /// direction starts over.
     private func sceneJump(_ direction: Int) {
-        guard let search = currentSceneSearch() else {
-            if core.url == nil { showMessage("No video open") }   // open but not ready yet: nothing to say
-            return
-        }
-        if let pending = scenePending, pending.direction != direction { cancelSceneSearch() }
-        let count = (scenePending?.count ?? 0) + 1
-        scenePending = (direction, count, 0)
-        startSceneFind(search, direction: direction, count: count)
-        if osd.visibleText?.hasPrefix("Searching for") == true {
-            showSearchingForScene()
-        } else if sceneSearchingShown == nil {
-            let work = DispatchWorkItem { [weak self] in
-                guard let self, scenePending != nil else { return }
-                showSearchingForScene()
-            }
-            sceneSearchingShown = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+        cancelSequentialScrub()
+        guard core.url != nil else { showMessage("No video open"); return }
+        sceneNavigation.step(direction)
+    }
+
+    private func handleSceneNavigation(_ event: SceneNavigation.Event) {
+        switch event {
+        case let .searching(direction, count):
+            osd.onClick = nil
+            osd.show("Searching for the \(direction > 0 ? "next" : "previous") scene…"
+                     + (count > 1 ? " ×\(count)" : ""), duration: nil)
+        case let .finished(direction, result):
+            finishSceneJump(result, direction: direction)
         }
     }
 
-    /// Finds for the pending presses from the current position; a completion of an earlier find is ignored from now on.
-    private func startSceneFind(_ search: SceneSearch, direction: Int, count: Int) {
-        sceneSearchToken += 1
-        let token = sceneSearchToken
-        search.find(from: core.position, direction: direction, scenes: count) { [weak self] result in
-            MainActor.assumeIsolated { self?.sceneSearchEnded(result, token: token, direction: direction) }
-        }
-    }
-
-    private func showSearchingForScene() {
-        guard let pending = scenePending else { return }
-        osd.onClick = nil
-        osd.show("Searching for the \(pending.direction > 0 ? "next" : "previous") scene…"
-                 + (pending.count > 1 ? " ×\(pending.count)" : ""), duration: nil)   // stays until the search ends
-    }
-
-    private func sceneSearchEnded(_ result: SceneSearch.Result, token: Int, direction: Int) {
-        // A newer press, another seek or another file took over; a cancelled find never touches the state.
-        guard result != .cancelled, token == sceneSearchToken, let pending = scenePending else { return }
-        var result = result
-        if case let .found(frame) = result {
-            // Playback moved on during the search: never rewind past what is on screen.
-            switch SceneJumpPolicy.decide(found: frame, direction: direction, currentPosition: core.position,
-                                          retries: pending.retries) {
-            case .jump:
-                break
-            case .searchAgain:
-                if let search = sceneSearch {
-                    scenePending = (direction, pending.count, pending.retries + 1)
-                    startSceneFind(search, direction: direction, count: pending.count)
-                    return
-                }
-                result = .none
-            case .noScene:
-                result = .none
-            }
-        }
-        scenePending = nil
-        sceneSearchingShown?.cancel()
-        sceneSearchingShown = nil
+    private func finishSceneJump(_ result: SceneSearch.Result, direction: Int) {
         switch result {
         case let .found(frame):
             sceneFrameOSDToDrop = nil
-            let origin = navigationPosition
+            let origin = nonSeekNavigationOrigin()
             core.jumpToScene(frame: frame)   // exact, keeps play / pause, sets the revert point; glued to locked segments
             sceneFrameOSDToDrop = core.position
             if !recordNavigation(from: origin) {
@@ -3502,33 +3916,27 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         case let .failed(reason):
             showMessage("Cannot search for scenes: \(reason)", duration: 4)
         case .cancelled:
-            break
+            if osd.visibleText?.hasPrefix("Searching for") == true { osd.hide() }
         }
     }
 
-    /// The open file's scene search, made on first use.
-    private func currentSceneSearch() -> SceneSearch? {
-        if let sceneSearch { return sceneSearch }
-        guard let index = core.index, let info = core.info else { return nil }
-        let search = SceneSearch(url: info.url, index: index, rotationClockwise: info.rotationClockwise, readCache: core.readCache,
-                                 threshold: core.config.sceneThreshold, lookahead: core.config.sceneLookahead,
-                                 checkTime: core.config.sceneCheckTime, searchTime: core.config.sceneSearchTime,
-                                 preferHardware: core.config.hwdec.prefersHardware)
-        sceneSearch = search
-        return search
-    }
-
     /// A seek outside `run(_:)` (go-to field, seek bar, trackpad scrub): ends the wait and lets its frame line show.
-    private func positionWillMove(keepingFilmScroll: Bool = false, keepingTrackpadScrub: Bool = false) {
+    func positionWillMove(keepingFilmScroll: Bool = false, keepingTrackpadScrub: Bool = false,
+                                  keepingSequentialScrub: Bool = false) {
+        if !keepingSequentialScrub { cancelSequentialScrub() }
         videoView.cancelFilmSeekPreview()
         if !keepingFilmScroll { seekBar.cancelFilmScroll() }
         if !keepingTrackpadScrub { gestures.cancelScrubMomentum() }
         sceneFrameOSDToDrop = nil
-        cancelSceneSearch()
+        sceneNavigation.cancel()
     }
 
     private func seekFilm(to seconds: Double, previewsFrames: Bool, dragging: Bool = false) {
-        let originTime = navigationPosition
+        if highlights != nil {
+            if !dragging { watchFromHighlights(seconds: seconds, withContext: false) }
+            return
+        }
+        let originTime = nonSeekNavigationOrigin()
         defer { recordNavigation(from: originTime) }
         if seekVirtualCut(to: seconds, continuous: seekBar.isContinuousSeek) {
             if !seekBar.isScrollingFoldedFilm { revealSeekBar() }
@@ -3558,208 +3966,34 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if !seekBar.isScrollingFoldedFilm { revealSeekBar() }
     }
 
-    /// Forgets waiting presses; what the search has looked at stays cached for the file.
-    private func cancelSceneSearch() {
-        guard scenePending != nil || sceneSearchingShown != nil else { return }
-        scenePending = nil
-        sceneSearchingShown?.cancel()
-        sceneSearchingShown = nil
-        sceneSearch?.cancel()
-        hideSearchingForScene()
-    }
-
-    private func hideSearchingForScene() {
-        if osd.visibleText?.hasPrefix("Searching for") == true { osd.hide() }
-    }
-
     /// The file closes or changes: the search and its decoder go. With `waitForTheDecoder`, the file is closed on return.
     private func dropSceneSearch(waitForTheDecoder: Bool = false) {
-        cancelSceneSearch()
-        sceneSearch?.close(wait: waitForTheDecoder)
-        sceneSearch = nil
+        sceneNavigation.close(waitForTheDecoder: waitForTheDecoder)
         sceneFrameOSDToDrop = nil
     }
 
-    private func showExportRangePrompt() {
-        guard !showsHome, failureView.isHidden, !keyHelp.isOpen, let window, window.attachedSheet == nil,
-              let container = window.contentView else { return }
-        guard core.index != nil else { showMessage("Open a video to export frames"); return }
-        if exportRangePrompt == nil {
-            let prompt = ExportRangePrompt(onSetPoint: { [weak self] in
-                guard let self else { return }
-                runInput(.abLoop, from: menuSource)
-                focusVideo()
-            }, onReview: { [weak self] in self?.showExportSheet() },
-               onDismiss: { [weak self] in self?.dismissExportRangePrompt() })
-            prompt.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(prompt, positioned: .above, relativeTo: hud)
-            let width = prompt.widthAnchor.constraint(equalToConstant: 336)
-            width.priority = .defaultHigh
-            exportRangePromptWidth = width
-            let timeline = prompt.bottomAnchor.constraint(equalTo: seekBar.topAnchor, constant: -8)
-            timeline.priority = .defaultHigh
-            NSLayoutConstraint.activate([
-                prompt.leadingAnchor.constraint(equalTo: seekBar.leadingAnchor),
-                prompt.trailingAnchor.constraint(lessThanOrEqualTo: seekBar.trailingAnchor),
-                prompt.topAnchor.constraint(greaterThanOrEqualTo: visibleArea.topAnchor, constant: 8),
-                prompt.bottomAnchor.constraint(lessThanOrEqualTo: visibleArea.bottomAnchor, constant: -8),
-                width, timeline,
-            ])
-            exportRangePrompt = prompt
-        }
-        exportRangePrompt?.isHidden = false
-        refreshExportRangePrompt()
-        hideSeekBarWork?.cancel()
-        hideSeekBarWork = nil
-        revealSeekBar(linger: false)
+    var exportPromptAnchor: NSView? {
+        !showsHome && failureView.isHidden && !keyHelp.isOpen ? hud : nil
+    }
+
+    func setExportPoint() {
+        runInput(.abLoop, from: menuSource)
         focusVideo()
     }
 
-    private func refreshExportRangePrompt() {
-        guard let exportRangePrompt, !exportRangePrompt.isHidden, let index = core.index else { return }
-        if let start = core.loopA {
-            exportRangePrompt.update(core.loopB == nil ? .end(seconds: index.seconds(forFrame: start)) : .review)
-        } else {
-            exportRangePrompt.update(.start)
-        }
-    }
-
-    private func dismissExportRangePrompt() {
-        guard let exportRangePrompt, !exportRangePrompt.isHidden else { return }
-        exportRangePrompt.isHidden = true
-        placeTopOverlays()
-        if let responder = window?.firstResponder as? NSView, responder.isDescendant(of: exportRangePrompt) {
+    func exportPromptVisibilityChanged(_ visible: Bool) {
+        if visible {
+            hideSeekBarWork?.cancel()
+            hideSeekBarWork = nil
+            revealSeekBar(linger: false)
             focusVideo()
+        } else {
+            placeTopOverlays()
+            scheduleSeekBarHide(after: 0.15)
         }
-        scheduleSeekBarHide(after: 0.15)
     }
 
-    private func handleExportRangeKey(_ event: NSEvent) -> Bool {
-        guard let exportRangePrompt, !exportRangePrompt.isHidden, let window, window.attachedSheet == nil,
-              let responder = window.firstResponder as? NSView,
-              responder === videoView || responder.isDescendant(of: seekBar) || responder.isDescendant(of: exportRangePrompt),
-              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
-        switch event.keyCode {
-        case 53:
-            if !event.isARepeat { dismissExportRangePrompt() }
-        case 36, 76:
-            if let button = responder as? NSButton {
-                guard button.isDescendant(of: exportRangePrompt) else { return false }
-                if !event.isARepeat { button.performClick(nil) }
-            } else if !event.isARepeat {
-                exportRangePrompt.performPrimary()
-            }
-        default: return false
-        }
-        return true
-    }
-
-    private func exportSummary() -> ExportSheetView.Summary? {
-        guard let a = core.loopA, let b = core.loopB, let index = core.index,
-              let destination = core.frameExportDestination else { return nil }
-        return .init(frames: a...b, index: index, destination: destination,
-                     viewPixelSize: captureVRView(seconds: core.currentSeconds)?.pixelSize,
-                     screenPixelSize: core.screenPixelSize)
-    }
-
-    private func showExportSheet() {
-        guard let window, window.attachedSheet == nil, let summary = exportSummary(),
-              let source = uprightVideoSize else { return }
-        dismissExportRangePrompt()
-        let config = core.config
-        let review = ExportSheetView.Review(summary)
-        let view = ExportSheetView(
-            review: review, source: source, screen: core.screenPixelSize,
-            hdr: (lastFrame?.dynamicRange ?? .sdr) != .sdr && summary.destination.format != .jpeg,
-            upscaler: config.saveUpscaler,
-            onStart: { [weak self, weak review] selection, size, filters, sourcePicture in
-                guard let self, let review, exportSheet?.review === review else { return }
-                let view = captureVRView(seconds: core.currentSeconds)
-                let orientation = vrViewing.orientationReader()
-                closeExportSheet()
-                do {
-                    try preferences.update(["export-mode", "export-every", "export-fps", "export-scale", "export-sharp", "export-skip-blurry",
-                                            "export-sharp-threshold", "export-skip-duplicates", "export-duplicate-change"]) {
-                        switch selection {
-                        case .all: $0.exportMode = .all
-                        case let .every(n): $0.exportMode = .every; $0.exportEvery = n
-                        case let .perSecond(f): $0.exportMode = .fps; $0.exportFPS = f
-                        }
-                        $0.exportScale = size
-                        $0.exportSharp = filters.sharpest
-                        $0.exportSkipBlurry = filters.skipBlurry
-                        $0.exportSharpThreshold = filters.blurryThreshold
-                        $0.exportSkipDuplicates = filters.skipDuplicates
-                        $0.exportDuplicateChange = filters.duplicateChange
-                    }
-                } catch { showMessage("Cannot save settings: \(error)", duration: 4) }
-                core.startExport(selection: selection, view: view, sourcePicture: sourcePicture,
-                                 cameraOrientation: orientation)
-            },
-            onCancel: { [weak self, weak review] in
-                guard let self, let review, exportSheet?.review === review else { return }
-                closeExportSheet()
-            },
-            mode: { switch config.exportMode { case .all: return .all; case .every: return .every; case .fps: return .perSecond } }(),
-            every: config.exportEvery, fps: config.exportFPS, size: config.exportScale,
-            filters: .init(sharpest: config.exportSharp, skipBlurry: config.exportSkipBlurry, blurryThreshold: config.exportSharpThreshold,
-                           skipDuplicates: config.exportSkipDuplicates, duplicateChange: config.exportDuplicateChange))
-        let host = NSHostingController(rootView: view)
-        let panel = NSWindow(contentViewController: host)
-        panel.styleMask = [.titled]
-        exportSheet = (panel, review)
-        window.beginSheet(panel)
-    }
-
-    private func refreshExportSheet(indexChanged: Bool = false) {
-        guard let exportSheet else { return }
-        guard let summary = exportSummary() else { closeExportSheet(); return }
-        exportSheet.review.update(summary, indexChanged: indexChanged)
-    }
-
-    private func closeExportSheet() {
-        guard let sheet = exportSheet else { return }
-        exportSheet = nil
-        sheet.review.cancelCount()
-        sheet.panel.sheetParent?.endSheet(sheet.panel)
-    }
-
-    /// `c` with marks: how to save them (cut marks spec §4.1); the choice is remembered as `clip-mode`.
-    private func showClipSheet(_ summary: ClipSummary) {
-        guard let window, window.attachedSheet == nil else { return }
-        let choice = ClipSheetView.Choice(summary: summary, selected: core.config.clipMode)
-        let view = ClipSheetView(choice: choice, onSave: { [weak self] mode in
-            guard let self, clipSheet?.choice === choice else { return }
-            closeClipSheet()
-            if mode != core.config.clipMode {
-                do { try preferences.update(["clip-mode"]) { $0.clipMode = mode } } catch {
-                    showMessage("Cannot save settings: \(error)", duration: 4)
-                }
-            }
-            core.saveMarks(mode)
-        }, onCancel: { [weak self] in
-            guard let self, clipSheet?.choice === choice else { return }
-            closeClipSheet()
-        })
-        let panel = NSWindow(contentViewController: NSHostingController(rootView: view))
-        panel.styleMask = [.titled]
-        clipSheet = (panel, choice)
-        window.beginSheet(panel)
-    }
-
-    private func refreshClipSheet() {
-        guard let clipSheet else { return }
-        guard let summary = core.clipSummary() else { closeClipSheet(); return }
-        clipSheet.choice.update(summary)
-    }
-
-    private func closeClipSheet() {
-        guard let sheet = clipSheet else { return }
-        clipSheet = nil
-        sheet.panel.sheetParent?.endSheet(sheet.panel)
-    }
-
-    private var isFullScreen: Bool { window?.styleMask.contains(.fullScreen) ?? false }
+    var isFullScreen: Bool { window?.styleMask.contains(.fullScreen) ?? false }
 
     private func scrollSample(_ event: NSEvent) -> ScrollSample {
         ScrollSample(deltaX: Double(event.scrollingDeltaX), deltaY: Double(event.scrollingDeltaY),
@@ -3769,8 +4003,114 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                      rightButton: NSEvent.pressedMouseButtons & 0b10 != 0, phased: !event.phase.isEmpty)
     }
 
+    private var capturesPointerButtons: Bool {
+#if DEBUG
+        if lifecycleBench?.mode == .trackball { return canCaptureMouseScrub }
+#endif
+        return mouseMotionInput.isActive && canCaptureMouseScrub
+    }
+
     private var canCaptureMouseScrub: Bool {
-        playerInFront && core.index != nil && openingURL == nil && !keyHelp.isOpen && !isTerminating
+#if DEBUG
+        if lifecycleBench?.mode == .trackball { return !showsHome && core.index != nil && !(window?.firstResponder is NSText) }
+#endif
+        return playerInFront && core.index != nil && openingURL == nil && !keyHelp.isOpen && !isTerminating
+            && !(window?.firstResponder is NSText)
+    }
+
+    private func endRemoteSpeed() {
+        guard remoteSpeedHeld else { return }
+        remoteSpeedHeld = false
+        core.endHoldSpeed()
+        hud.hide()
+    }
+
+    func pointingCommand(_ request: String) {
+        if request == "speedHoldUp" { endRemoteSpeed(); return }
+        // Release must work even after a focus change or while a sheet is opening.
+        if request == "modifierUp" {
+            stopRingShuttle(released: canCaptureMouseScrub && motionAxes.held)
+            motionAxes.held = false
+            motionRate = PointingRate()
+            if mouseMotionInput.isActive { CGAssociateMouseAndMouseCursorPosition(0) }
+            return
+        }
+        let parts = request.split(separator: ":", maxSplits: 1)
+        guard let name = parts.first, let command = PointingCommand(rawValue: String(name)) else { return }
+        // The sheet releases raw ball capture. Keep discrete controls local to the
+        // visible review and never forward a ring turn to the underlying player.
+        if let grid = livingGrid, !grid.isHidden {
+            guard allowsHighlightsPictures, window?.attachedSheet == nil, !keyHelp.isOpen,
+                  !(window?.firstResponder is NSText), highlightsPopover?.isShown != true else { return }
+            if command == .volumeUp || command == .volumeDown {
+                let percent = parts.count == 2 ? Int(parts[1]) : nil
+                guard parts.count == 1 || (1...60).contains(percent ?? 0) else { return }
+                if let action = command.playback(speed: core.speed, percent: percent) { runInput(action, from: .mouse) }
+            } else { grid.handlePointing(command) }
+            return
+        }
+        guard canCaptureMouseScrub else { return }
+        capturedClick.drag()
+        if command == .speedHoldDown {
+            guard !remoteSpeedHeld, !ringShuttle.engaged else { return }
+            gestures.cancelScrubMomentum()
+            remoteSpeedHeld = true
+            beginSpeedHold()
+        } else if command == .volumeUp || command == .volumeDown || command == .correctionUp || command == .correctionDown {
+            let percent = parts.count == 2 ? Int(parts[1]) : nil
+            guard parts.count == 1 || (1...60).contains(percent ?? 0) else { return }
+            if let action = command.playback(speed: core.speed, percent: percent) { runInput(action, from: .mouse) }
+        } else if (command == .framePrevious || command == .frameNext), timedWheelAcceleration,
+           parts.count == 2, let t = NativeWheel.commandTimestamp(String(parts[1])) {
+            let frames = wheelRate.ring(forward: command == .frameNext, at: t, fps: core.info?.frameRate ?? 30)
+            guard frames != 0 else { return }
+            if abs(frames) == 1, let step = command.playback(speed: core.speed) { run(step) }
+            else { scrubFromDevice(frames, ticks: false, from: .mouse, fresh: false) }
+        } else if command == .modifierDown {
+            motionRate = PointingRate()
+            motionAxes.held = true
+        } else if command == .shuttleEarlier || command == .shuttleLater {
+            guard motionAxes.held else { return }
+            if !ringShuttle.engaged {
+                ringShuttle = RingShuttle(step: globalConfig.ringShuttleStep, keepPlaying: globalConfig.ringShuttleKeepPlaying)
+                endRemoteSpeed()
+                mouseScrubFlush?.cancel()
+                mouseScrubFlush = nil
+                mouseScrubFrames = 0
+                cancelSequentialScrub()
+                gestures.cancelScrubMomentum()
+            }
+            let previous = ringShuttle.rate
+            let rate = ringShuttle.turn(forward: command == .shuttleLater)
+            if rate != previous { core.ringShuttle(rate: rate) }
+            if previous == 0 || rate == 0 { showShuttleRelease() }
+        } else if command == .switchCamera {
+            runInput(.switchCamera, from: .mouse)
+        } else if let playback = command.playback(speed: core.speed) {
+            run(playback)
+        } else {
+            guard parts.count == 2 else { return }
+            motionSource = String(parts[1])
+            motionAxes = MotionScrubAxes()
+            toggleMouseScrub(remember: false)
+        }
+    }
+
+    private func showShuttleRelease() {
+        if ringShuttle.rate == 0 {
+            showMessage("Shuttle · Paused")
+        } else {
+            showMessage(ringShuttle.keepPlaying
+                ? "Continue on release · Right-click to pause on release"
+                : "Pause on release · Right-click to keep playing")
+        }
+    }
+
+    private func stopRingShuttle(released: Bool = false) {
+        guard ringShuttle.engaged else { return }
+        let keep = released && ringShuttle.keepPlaying && ringShuttle.rate != 0
+        ringShuttle = RingShuttle()
+        core.endRingShuttle(keepPlaying: keep)
     }
 
     private func toggleMouseScrub(remember: Bool) {
@@ -3790,9 +4130,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
+    private var timedWheelAcceleration: Bool {
+        mouseBridge?.pointingProfile.accelerateTimedWheel ?? globalConfig.legacyTimedWheelAcceleration
+    }
+
     private func refreshMouseScrub(announce: Bool = false) {
         guard mouseScrubRequested, canCaptureMouseScrub else {
-            if mouseMotionInput.isActive {
+            if mouseMotionInput.isActive || ((motionAxes.held || ringShuttle.engaged) && !canCaptureMouseScrub) {
                 suspendMouseScrub()
                 if announce { showMessage("Mouse Scrub off") }
             }
@@ -3801,40 +4145,68 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         guard !mouseMotionInput.isActive else { return }
         stopViewingCursorHide()
         showCursorAfterScrub()
-        let started = mouseMotionInput.start(onMove: { [weak self] dx, time in
-            self?.receiveMouseMotion(dx, at: time)
+        motionRate = PointingRate()
+        mouseMotionInput.profile = mouseBridge?.pointingProfile ?? .empty
+        let started = mouseMotionInput.start(sourceName: motionSource, onMove: { [weak self] sample in
+            self?.receiveMouseMotion(sample)
         }, onDisconnect: { [weak self] in
             self?.suspendMouseScrub()
             self?.mouseScrubRequested = false
             self?.showMessage("Mouse Scrub off · Mouse disconnected")
         })
         if started {
-            if announce || mouseScrubOpenToast { showMessage("Mouse Scrub on · Esc to leave") }
+            slots.hidePlaylistForCapture()
+            if announce || mouseScrubOpenToast {
+                let gain = globalConfig.mouseScrubSensitivity.formatted(.number.precision(.fractionLength(0...4)))
+                if let calibration = mouseMotionInput.calibration(for: motionSource, fallback: globalConfig.legacyMotionCalibration),
+                   calibration.sensitivity != nil {
+                    showMessage("Calibrated motion · \(calibration.secondsPerStroke.formatted()) s / stroke · Esc to leave")
+                } else {
+                    showMessage("Mouse Scrub · \(gain)× · Esc to leave")
+                }
+            }
         } else {
             mouseScrubRequested = false
+            refreshViewingCursor()
             showMessage("Mouse Scrub unavailable")
         }
         mouseScrubOpenToast = false
     }
 
     private func suspendMouseScrub() {
+        capturedClick = VideoClick()
+        fineScrub = false
+        endRemoteSpeed()
+        stopRingShuttle()
+        if mouseMotionInput.isActive { cancelSequentialScrub() }
+        let wasActive = mouseMotionInput.isActive
         mouseMotionInput.stop()
+        if wasActive { refreshViewingCursor() }
         mouseScrubFlush?.cancel()
         mouseScrubFlush = nil
         mouseScrubFrames = 0
         mouseScrubLastStep = nil
-        mouseMotionScrubber.reset()
+        motionAxes = MotionScrubAxes()
     }
 
-    private func receiveMouseMotion(_ dx: Double, at time: Double) {
+    private func receiveMouseMotion(_ sample: PointingMotionSample) {
         guard canCaptureMouseScrub else { suspendMouseScrub(); return }
-        let config = core.config
-        mouseMotionScrubber.settings = config.scrub
-        let frames = mouseMotionScrubber.preciseDelta(-dx * config.mouseScrubSensitivity, at: time, isMomentum: false)
+        applyMouseMotion(sample)
+    }
+
+    private func applyMouseMotion(_ sample: PointingMotionSample) {
+        guard !motionAxes.held, !remoteSpeedHeld else { return }
+        let motion = sample.scaled(fallback: globalConfig.legacyMotionCalibration,
+                                   defaultSensitivity: globalConfig.mouseScrubSensitivity,
+                                   fine: fineScrub, rate: &motionRate)
+        let travel = motionSource == nil && core.config.scrub.invert ? -motion.travel : motion.travel
+        let frames = motionAxes.frames(x: travel, fps: core.info?.frameRate ?? 30, sensitivity: motion.sensitivity)
+        let time = sample.time
         guard frames != 0 else { return }
+        capturedClick.drag()   // The parked pointer may never send a mouseDragged event.
         mouseScrubFrames += frames
         guard mouseScrubFlush == nil else { return }
-        // Use every sample for acceleration. Render the first step immediately and combine closely spaced steps.
+        // Account for every movement sample. Render the first step immediately and combine closely spaced steps.
         let interval = 0.008
         let elapsed = mouseScrubLastStep.map { time - $0 } ?? interval
         guard elapsed < interval else { flushMouseScrub(at: time); return }
@@ -3857,6 +4229,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// `source`: who the scroll's haptics answer to; nil, the wheel's (`.mouse`) or the trackpad's.
     private func handleScroll(_ event: NSEvent, source: MouseHaptics.Source? = nil) {
+        if conveyorView?.handleScroll(event) == true { return }
         var sample = scrollSample(event)
         let wheel = buttons.wheel(deltaX: sample.precise ? sample.deltaX : Double(event.deltaX),
                                   deltaY: sample.precise ? sample.deltaY : Double(event.deltaY),
@@ -3869,9 +4242,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         lastWheelTime = sample.time
         if event.phase.contains(.cancelled) || !event.momentumPhase.isDisjoint(with: [.ended, .cancelled]) {
             gestures.resetScroll()
+            if event.phase.contains(.cancelled) || event.momentumPhase.contains(.cancelled) { cancelSequentialScrub() }
             return
         }
         let overVideo = source == nil && !showsHome && openingURL == nil && core.index != nil
+        if overVideo, !sample.precise, sample.deltaY != 0,
+           let reports = NativeWheel.reportsPerStep(event.cgEvent) {
+            sample.timedWheelAcceleration = timedWheelAcceleration
+            sample.timedWheelReportsPerStep = reports
+        }
         let motionAllowed = !sample.momentum || (core.config.scrub.trackpadMomentum &&
             !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         let actions = gestures.route(sample, allowsScrubMomentum: overVideo && motionAllowed)
@@ -3896,7 +4275,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     /// `heldButton`: the button whose modifier the scroll's chord got, which owns a `scrub-edge` drag.
-    private func perform(_ actions: [GestureAction], from source: MouseHaptics.Source, fresh: Bool,
+    func perform(_ actions: [GestureAction], from source: MouseHaptics.Source, fresh: Bool,
                          heldButton: MouseButton? = nil) {
         for action in actions {
             switch action {
@@ -3904,11 +4283,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             case .scrubFrames where showsHome, .scrubEdge where showsHome:
                 continue   // the wheel over Home scrolls Home
             case let .scrubFrames(frames, ticks):
-                let origin = navigationPosition
-                positionWillMove(keepingTrackpadScrub: true)
-                core.inputIsFresh = fresh
-                haptics.from(source) { if !scrubVirtualCut(frames) { core.scrub(by: frames, ticks: ticks) } }
-                recordNavigation(from: origin)
+                scrubFromDevice(frames, ticks: ticks, from: source, fresh: fresh, keepingTrackpadScrub: true)
             case let .command(command): runInput(command, from: source, fresh: fresh)
             case let .scrubEdge(edge, frames): scrubEdge(edge, by: frames, heldButton: heldButton, from: source, fresh: fresh)
             case .zoomBy: break   // `handleMagnify` gives the continuous zoom's pinch to the view
@@ -3916,140 +4291,188 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
+    private func scrubFromDevice(_ frames: Int, ticks: Bool, from source: MouseHaptics.Source, fresh: Bool,
+                                 keepingTrackpadScrub: Bool = false) {
+        positionWillMove(keepingTrackpadScrub: keepingTrackpadScrub, keepingSequentialScrub: true)
+        if core.config.scrub.sequential, virtualCut == nil {
+            guard openingURL == nil, window?.occlusionState.contains(.visible) == true else {
+                cancelSequentialScrub()
+                return
+            }
+            // Keep at most 50 ms of nominal display slots beyond the picture already in flight.
+            let refreshRate = window?.screen?.maximumFramesPerSecond ?? 60
+            let slots = max(1, refreshRate / 20)
+            let input = SequentialScrubCoordinator.Input(source: source, ticks: ticks, fresh: fresh)
+            applySequentialScrub(sequentialScrub.offer(frames, limit: slots, input: input, ready: adjacentScrubFrameReady))
+        } else {
+            cancelSequentialScrub()
+            applyDeviceScrub(frames, ticks: ticks, from: source, fresh: fresh)
+        }
+    }
+
+    private func applyDeviceScrub(_ frames: Int, ticks: Bool, from source: MouseHaptics.Source, fresh: Bool,
+                                  exactPictureOnly: Bool = false) {
+        let origin = nonSeekNavigationOrigin()
+        core.inputIsFresh = fresh
+        haptics.from(source) {
+            if !scrubVirtualCut(frames) { core.scrub(by: frames, ticks: ticks, skippingUndecodable: !exactPictureOnly) }
+        }
+        recordNavigation(from: origin)
+    }
+
+    private func adjacentScrubFrameReady(_ offset: Int) -> Bool {
+        core.cache.hasReadyFrame(core.position + offset)
+    }
+
+    private func applySequentialScrub(_ move: SequentialScrubCoordinator.Move?) {
+        switch move {
+        case nil:
+            return
+        case let .jump(frames, input):
+            videoView.cancelScrubPresentation()
+            applyDeviceScrub(frames, ticks: input.ticks, from: input.source, fresh: input.fresh)
+        case let .present(direction, input):
+            let expected = core.position + direction
+            applyDeviceScrub(direction, ticks: input.ticks, from: input.source, fresh: input.fresh, exactPictureOnly: true)
+            guard core.position == expected, !core.cache.isUndecodable(expected) else {
+                cancelSequentialScrub()
+                return
+            }
+            videoView.waitForScrubPresentation(of: expected) { [weak self] result in
+                guard let self else { return }
+                guard core.isPaused, core.position == expected, !showsHome,
+                      window?.occlusionState.contains(.visible) == true else {
+                    cancelSequentialScrub()
+                    return
+                }
+#if DEBUG
+                if case .presented = result { windowBench.onBenchSequentialScrubPresented?(expected) }
+#endif
+                applySequentialScrub(sequentialScrub.complete(result, ready: adjacentScrubFrameReady))
+            }
+        }
+    }
+
+    private func cancelSequentialScrub() {
+        if sequentialScrub.cancel() { videoView.cancelScrubPresentation() }
+    }
+
     /// A `scrub-edge` wheel step (mouse spec §5.4): drags the mark edge while `heldButton` is down; its release
     /// (`buttons.onRelease`) makes the drag one ⌘Z step. The scroll's tail after the release moves nothing; bound
     /// without a held button (nothing would end the drag) it is a plain scrub.
     private func scrubEdge(_ edge: MarkEdge, by frames: Int, heldButton: MouseButton?, from source: MouseHaptics.Source,
                            fresh: Bool) {
-        if tourBoxEditsEdge { cancelTourBoxInput() }
-        if let heldButton, !buttons.held.contains(heldButton) || heldButton == edgeDragSuppressed { return }
+        guard heldButton.map(buttons.held.contains) ?? true else { return }
+        if virtualCut == nil, let heldButton, let editor = markEditing() {
+            haptics.from(source) { editor.scrubMouse(edge, by: frames, button: heldButton, fresh: fresh) }
+            return
+        }
+        if activeMarkEditing?.isEditingControllerEditing == true { cancelEditingControllerInput() }
         seekBar.cancelMarkDrag()
         positionWillMove()
         core.inputIsFresh = fresh
-        guard let heldButton else {
-            haptics.from(source) { if !scrubVirtualCut(frames) { core.scrub(by: frames) } }
-            return
-        }
-        haptics.from(source) {
-            if core.edgeDrag != nil, edgeDragOwner != heldButton { core.endEdgeDrag() }   // another button's drag
-            edgeDragOwner = heldButton
-            core.scrubEdge(edge, by: frames)
-        }
+        haptics.from(source) { if !scrubVirtualCut(frames) { core.scrub(by: frames) } }
     }
 
     /// Esc, focus loss, another file: a live edge drag puts the marks back.
-    private func cancelEdgeDrag() {
-        seekBar.cancelMarkDrag()
-        cancelTourBoxInput()
-        core.cancelEdgeDrag()
-        edgeDragOwner = nil
+    func cancelEdgeDrag(suppressingMouse: Bool = false) {
+        cancelEditingControllerInput()
+        if let activeMarkEditing {
+            activeMarkEditing.cancel(suppressingMouse: suppressingMouse)
+        } else {
+            // A pointer-down can precede the drag threshold and plugin creation.
+            seekBar.cancelMarkDrag()
+            core.cancelEdgeDrag()
+        }
+    }
+
+    private func configureMarkEditing() {
+        if canEditMarks {
+            seekBar.onMarkDragBegin = { [weak self] handle in self?.markEditing()?.beginTimelineDrag(handle) ?? false }
+            seekBar.onMarkDragMove = { [weak self] seconds in self?.activeMarkEditing?.moveTimelineDrag(seconds: seconds) }
+            seekBar.onMarkDragEnd = { [weak self] commit in self?.activeMarkEditing?.finishTimelineDrag(commit: commit) }
+        } else {
+            if activeMarkEditing != nil || seekBar.onMarkDragBegin != nil { cancelEdgeDrag() }
+            activeMarkEditing = nil
+            seekBar.onMarkDragBegin = nil
+            seekBar.onMarkDragMove = nil
+            seekBar.onMarkDragEnd = nil
+        }
+        seekBar.needsDisplay = true
     }
 
     /// Everything the mouse buttons have in flight: presses (and the button timer), the edge drag.
     private func cancelMouseInput() {
+        cancelSequentialScrub()
         buttons.cancelAll()
         gestures.resetScroll()
         homeButtons.cancelAll()
         cancelEdgeDrag()
-        edgeDragSuppressed = nil
+        activeMarkEditing?.resetMouse()
     }
 
-    // MARK: TourBox Console
+    // MARK: EditingController Console
 
-    private func setUpTourBox() {
-        tourBoxBridge.onBytes = { [weak self] bytes in self?.receiveTourBox(bytes) }
-        tourBoxBridge.onDisconnect = { [weak self] in self?.cancelTourBoxInput() }
-        tourBoxBridge.onError = { [weak self] message in self?.showMessage(message, duration: 5) }
-        updateTourBox()
+    private func setUpEditingController() {
+        editingControllerInput.acceptsInput = { [weak self] in self?.acceptsEditingController ?? false }
+        editingControllerInput.mode = { [weak self] in self?.core.config.mouseProfile == .editing ? .editing : .viewing }
+        editingControllerInput.onActions = { [weak self] actions in self?.performEditingController(actions) }
+        editingControllerInput.onDisconnect = { [weak self] in self?.cancelEditingControllerInput() }
+        editingControllerInput.onError = { [weak self] message in self?.showMessage(message, duration: 5) }
+        updateEditingController()
     }
 
-    private func updateTourBox() {
-        tourBoxRouter.framesPerPulse = core.config.tourBoxFramesPerPulse
-        tourBoxRouter.accelerates = core.config.tourBoxAccelerates
-        tourBoxRouter.accelerationStart = core.config.tourBoxAccelerationStart
-        tourBoxRouter.scrollPointsPerPulse = core.config.tourBoxScrollPoints
-        tourBoxRouter.invertsScroll = core.config.tourBoxInvertsScroll
-        tourBoxRouter.swapsKnobModifiers = core.config.tourBoxSwapsKnobModifiers
-        guard tourBoxEnabled != core.config.tourBox else { return }
-        tourBoxEnabled = core.config.tourBox
-        if tourBoxEnabled { tourBoxBridge.start() } else { tourBoxBridge.stop() }
+    private func updateEditingController() {
+        editingControllerInput.configure(framesPerPulse: core.config.editingControllerFramesPerPulse,
+                                         accelerates: core.config.editingControllerAccelerates,
+                                         accelerationStart: core.config.editingControllerAccelerationStart,
+                                         scrollPointsPerPulse: core.config.editingControllerScrollPoints,
+                                         invertsScroll: core.config.editingControllerInvertsScroll,
+                                         swapsKnobModifiers: core.config.editingControllerSwapsKnobModifiers)
+        guard editingControllerEnabled != core.config.editingController else { return }
+        editingControllerEnabled = core.config.editingController
+        if editingControllerEnabled { editingControllerInput.start() } else { editingControllerInput.stop() }
     }
 
-    private var acceptsTourBox: Bool {
+    private var acceptsEditingController: Bool {
         NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil && !showsHome && core.info != nil
             && !isTerminating && !keyHelp.isOpen
     }
 
-    private func receiveTourBox(_ bytes: [UInt8]) {
-        guard acceptsTourBox else { cancelTourBoxInput(); return }
-        let time = ProcessInfo.processInfo.systemUptime
-        // Commands can change the profile or file synchronously; read the current state again for every byte.
-        for byte in bytes {
-            guard acceptsTourBox else { cancelTourBoxInput(); break }
-            performTourBox(tourBoxRouter.receive([byte], at: time, profile: core.config.mouseProfile))
-        }
-        scheduleTourBoxTap()
-    }
-
-    private func scheduleTourBoxTap() {
-        tourBoxTap?.cancel(); tourBoxTap = nil
-        guard let deadline = tourBoxRouter.nextDeadline else { return }
-        let tap = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.tourBoxTap = nil
-            guard self.acceptsTourBox else { self.cancelTourBoxInput(); return }
-            self.performTourBox(self.tourBoxRouter.flush(at: ProcessInfo.processInfo.systemUptime))
-            self.scheduleTourBoxTap()
-        }
-        tourBoxTap = tap
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - ProcessInfo.processInfo.systemUptime), execute: tap)
-    }
-
-    private func cancelTourBoxInput() {
+    private func cancelEditingControllerInput() {
+        cancelSequentialScrub()
         seekBar.cancelFilmScroll()
-        tourBoxTap?.cancel(); tourBoxTap = nil
-        _ = tourBoxRouter.cancel()
-        if tourBoxHoldsSpeed { core.endHoldSpeed(); tourBoxHoldsSpeed = false; hud.hide() }
-        if tourBoxEditsEdge { core.cancelEdgeDrag(); tourBoxEditsEdge = false }
+        editingControllerInput.cancel()
+        keyboard.endEditingControllerHold()
+        activeMarkEditing?.finishEditingControllerEdit(commit: false)
     }
 
-    private func performTourBox(_ actions: [TourBoxAction]) {
+    private func performEditingController(_ actions: [EditingControllerAction]) {
         for action in actions {
-            // TourBox does not vibrate an unrelated Logitech mouse.
+            // External controller actions do not vibrate an unrelated pointer.
             haptics.from(.menu) {
                 switch action {
-                case let .command(command): runInput(command, from: .menu)
+                case let .command(command): runInput(command.frameScrubCommand, from: .menu)
                 case let .scrub(frames):
-                    let origin = navigationPosition
-                    positionWillMove(); core.inputIsFresh = true; if !scrubVirtualCut(frames) { core.scrub(by: frames) }
-                    recordNavigation(from: origin)
+                    scrubFromDevice(frames, ticks: false, from: .menu, fresh: true)
                 case let .edge(edge, frames):
-                    seekBar.cancelMarkDrag()
-                    if !tourBoxEditsEdge {
-                        core.cancelEdgeDrag(); edgeDragOwner = nil; edgeDragSuppressed = nil
-                        tourBoxEditsEdge = true
-                    }
-                    positionWillMove(); core.inputIsFresh = true; core.scrubEdge(edge, by: frames)
-                case .endEdge:
-                    if tourBoxEditsEdge { core.endEdgeDrag(); tourBoxEditsEdge = false }
-                case .cancelEdge:
-                    if tourBoxEditsEdge { core.cancelEdgeDrag(); tourBoxEditsEdge = false }
+                    if virtualCut == nil, let editor = markEditing() { editor.scrubEditingController(edge.frameScrubEdge, by: frames) }
+                    else { scrubFromDevice(frames, ticks: false, from: .menu, fresh: true) }
+                case .endEdge: activeMarkEditing?.finishEditingControllerEdit(commit: true)
+                case .cancelEdge: activeMarkEditing?.finishEditingControllerEdit(commit: false)
                 case .beginSpeedHold:
-                    guard holdKeyCode == nil, !tourBoxHoldsSpeed else { return }
-                    tourBoxHoldsSpeed = true
-                    core.beginHoldSpeed()
-                    showPlaybackFeedback(.speed(core.speed * Double(core.direction)), hold: true)
+                    if keyboard.beginEditingControllerHold() { beginSpeedHold() }
                 case .endSpeedHold:
-                    if tourBoxHoldsSpeed { core.endHoldSpeed(); tourBoxHoldsSpeed = false; hud.hide() }
+                    keyboard.endEditingControllerHold()
                 case let .colorStrength(set, delta):
-                    runColorOutcome(colorMemory.addStrength(delta, for: set, global: globalConfig))
+                    runColorOutcome(colorMemory.addStrength(delta, for: set.frameScrubColorSet, global: globalConfig))
                 case .toggleFilmstrip: toggleFilmstrip()
                 case .toggleAcceleration:
-                    let enabled = !core.config.tourBoxAccelerates
-                    do { try preferences.update(["tourbox-accel"]) { $0.tourBoxAccelerates = enabled } } catch {
+                    let enabled = !core.config.editingControllerAccelerates
+                    do { try preferences.update([LegacyPointingPreferences.editingAcceleration]) { $0.editingControllerAccelerates = enabled } } catch {
                         showMessage("Cannot save settings: \(error)", duration: 4)
                     }
-                    showMessage(enabled ? "TourBox: accelerated scrub" : "TourBox: linear scrub")
+                    showMessage(enabled ? "Controller: accelerated scrub" : "Controller: linear scrub")
                 case .reversePlayback: core.reversePlaybackDirection()
                 case let .filmScroll(points):
                     let compact = globalConfig.navigationFilmstrip && !seekBar.showsFilmstrip
@@ -4060,30 +4483,31 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
-    private func receiveD100H(_ input: D100HInput, at time: Double) {
-        guard input != .cancelled, acceptsD100H else {
-            _ = d100hProfile.receive(.cancelled, at: time)
-            d100hGestures.resetScroll()
-            d100hLastTurnTime = nil
+    private func receiveViewingControl(_ action: ViewingControlAction, at time: Double) {
+        guard action != .cancelled, acceptsViewingControl else {
+            cancelSequentialScrub()
+            mouseBridge?.resetViewingControl()
+            viewingControlGestures.resetScroll()
+            viewingControlLastTurnTime = nil
             return
         }
-        guard let action = d100hProfile.receive(input, at: time) else { return }
         switch action {
         case let .command(command):
-            runInput(command, from: .menu)
+            runInput(command.frameScrubCommand, from: .menu)
+        case .cancelled: break
         case let .edge(fromEnd):
-            let offset = core.config.d100hEdgeOffset / 100
+            let offset = core.config.viewingControllerEdgeOffset / 100
             let target = core.durationSeconds * (fromEnd ? 1 - offset : offset)
             runInput(.seek(target - core.currentSeconds, .byConfig), from: .menu)
         case let .scroll(step, fast):
-            d100hGestures.inputMap = inputMap
-            d100hGestures.scrubber.settings = core.config.scrub
-            d100hGestures.scrubber.videoFPS = core.info?.frameRate ?? 30
+            viewingControlGestures.inputMap = inputMap
+            viewingControlGestures.scrubber.settings = core.config.scrub
+            viewingControlGestures.scrubber.videoFPS = core.info?.frameRate ?? 30
             let sample = ScrollSample(deltaX: 0, deltaY: Double(step), precise: false, momentum: false,
                                       began: false, time: time, modifiers: [], rightButton: fast)
-            let fresh = EndBump.isFreshNotch(at: time, previous: d100hLastTurnTime)
-            d100hLastTurnTime = time
-            perform(d100hGestures.route(sample, allowsScrubMomentum: false), from: .menu, fresh: fresh)
+            let fresh = EndBump.isFreshNotch(at: time, previous: viewingControlLastTurnTime)
+            viewingControlLastTurnTime = time
+            perform(viewingControlGestures.route(sample, allowsScrubMomentum: false), from: .menu, fresh: fresh)
         }
     }
 
@@ -4110,30 +4534,34 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
         buttons.onRelease = { [weak self] button in
             guard let self else { return }
-            if edgeDragSuppressed == button { edgeDragSuppressed = nil }
-            guard button == edgeDragOwner else { return }
-            edgeDragOwner = nil
-            core.inputIsFresh = true
-            haptics.from(.mouse) { self.core.endEdgeDrag() }
+            haptics.from(.mouse) { self.activeMarkEditing?.releaseMouseButton(button) }
         }
     }
 
     /// The Logitech mouse, made by `AppDelegate` after the first window is up: its buttons go through the same
     /// filter and recogniser as AppKit's, its wheel mode sets the events a notch sends, and Precision Scroll follows
     /// `updatePrecisionWheel`.
-    func attach(_ bridge: LogiMouseBridge) {
+    func attach(_ bridge: PointerInputBridge) {
         mouseBridge = bridge
+        mouseMotionInput.profile = bridge.pointingProfile
+        bridge.onPointingProfile = { [weak self] profile in
+            guard let self else { return }
+            mouseMotionInput.profile = profile
+            motionRate = PointingRate()
+            wheelRate = PointingRate()
+            gestures.resetScroll()
+        }
         haptics.bridge = bridge
         buttons.heard = { [weak bridge] in bridge?.watching ?? [] }
         homeButtons.heard = { [weak bridge] in bridge?.watching ?? [] }
         bridge.onButton = { [weak self] button, pressed, time in self?.mouseButton(button, pressed: pressed, at: time) }
         bridge.onHighResolution = { [weak self] on in
-            self?.gestures.wheelEventsPerNotch = on ? GestureRouter.precisionEventsPerNotch : 1
+            self?.gestures.wheelEventsPerNotch = NativeWheel.reportsPerNotch(highResolution: on)
         }
-        gestures.wheelEventsPerNotch = bridge.isHighResolution ? GestureRouter.precisionEventsPerNotch : 1
+        gestures.wheelEventsPerNotch = NativeWheel.reportsPerNotch(highResolution: bridge.isHighResolution)
         bridge.apply(config: core.config, map: inputMap)   // a reload may have come since the bridge was made
         bridge.onWheelMode = { [weak self] mode, byButton in
-            // The user pressed the SmartShift button: the choice is theirs, so keep it for the next time. The package
+            // The user pressed the wheel mode control button: the choice is theirs, so keep it for the next time. The package
             // reports a press only while it holds a wanted mode and has adopted the press, so it is stored even if
             // "in front" lags (a sheet opening right after the press): otherwise the stored choice would differ from
             // the package's and the press would be written over later. The OSD only shows over the player.
@@ -4143,36 +4571,36 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             updatePrecisionWheel()
             if playerInFront { showMessage(mode == .freeSpin ? "Free spin · Precision Scroll" : "Ratchet") }
         }
-        bridge.onSmartShift = { [weak self] pressed, time in self?.smartShiftButton(pressed: pressed, at: time) }
-        bridge.onD100HInput = { [weak self] input, time in self?.receiveD100H(input, at: time) }
+        bridge.onModeControl = { [weak self] pressed, time in self?.modeControlButton(pressed: pressed, at: time) }
+        bridge.onViewingControl = { [weak self] input, time in self?.receiveViewingControl(input, at: time) }
         wheelWants = WheelWants(precision: false, freeSpin: true, playerInFront: false, overVideo: false)
         updatePrecisionWheel()
     }
 
-    /// The SmartShift button, taken over while FrameScrub sets the wheel: held 0.6 s it switches the mouse profile with
+    /// The wheel mode control button, taken over while FrameScrub sets the wheel: held 0.6 s it switches the mouse profile with
     /// a click felt at that moment; a shorter press switches the wheel between free spin and ratchet, as the mouse would.
-    private func smartShiftButton(pressed: Bool, at time: Double) {
-        smartShiftHold?.cancel()
-        smartShiftHold = nil
+    private func modeControlButton(pressed: Bool, at time: Double) {
+        modeControlPressHold?.cancel()
+        modeControlPressHold = nil
         guard pressed else {
-            guard NSApp.isActive else { smartShift.cancel(); return }
-            switch smartShift.release(at: time) {
+            guard NSApp.isActive else { modeControlPress.cancel(); return }
+            switch modeControlPress.release(at: time) {
             case .short: switchWheelMode()
-            case .long: smartShiftHeld()
+            case .long: modeControlPressHeld()
             case .none: break
             }
             return
         }
-        smartShift.press(at: time)
+        modeControlPress.press(at: time)
         let hold = DispatchWorkItem { [weak self] in
-            guard let self, smartShift.tick(at: ProcessInfo.processInfo.systemUptime) == .long else { return }
-            smartShiftHeld()
+            guard let self, modeControlPress.tick(at: ProcessInfo.processInfo.systemUptime) == .long else { return }
+            modeControlPressHeld()
         }
-        smartShiftHold = hold
-        DispatchQueue.main.asyncAfter(deadline: .now() + smartShift.threshold, execute: hold)
+        modeControlPressHold = hold
+        DispatchQueue.main.asyncAfter(deadline: .now() + modeControlPress.threshold, execute: hold)
     }
 
-    private func smartShiftHeld() {
+    private func modeControlPressHeld() {
         haptics.play(.toggle)
         switchMouseProfile()
     }
@@ -4223,7 +4651,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             }
         }
         let rightHeld = NSEvent.pressedMouseButtons & 0b10 != 0
-        let watched = core.config.mxSideButtons == .watch && button.sideCID != nil
+        let watched = core.config.mxSideButtons == .watch && button.sideControl != nil
         let underPointer = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
         let passed = buttons.mousePress(button, keys: Modifiers(NSEvent.modifierFlags), rightHeld: rightHeld, at: time,
                                         watched: watched,
@@ -4237,7 +4665,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         !showsHome && failureView.isHidden && (core.url != nil || virtualCut != nil)
     }
 
-    private func refreshRestingPlaybackControls() {
+    func refreshRestingPlaybackControls() {
         seekBar.keepsControlsWhenPaused = core.isPaused && !isFullScreen
         guard canShowPlaybackControls else { return }
         if seekBar.retainsPlaybackControls {
@@ -4247,13 +4675,19 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
-    private func showTimelineControls(animated: Bool) {
+    func showTimelineControls(animated: Bool) {
         if seekBar.alphaValue <= 0.01 { updateSeekBar() }
         seekBar.isHidden = false
         if seekBar.alphaValue != 1 {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = Chrome.Motion.duration(animated ? 0.15 : 0)
                 seekBar.animator().alphaValue = 1
+            } completionHandler: { [weak self] in
+                // The initial refresh can still observe the folded alpha.
+                Task { @MainActor in
+                    guard let bar = self?.seekBar, !bar.isHidden, bar.showsFilmstrip else { return }
+                    bar.refreshVisibility()
+                }
             }
         }
         seekBar.setPlaybackControlsVisible(true)
@@ -4261,9 +4695,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         refreshFeedbackClearance()
     }
 
-    private func applyVoiceOver(_ enabled: Bool) {
+    func applyVoiceOver(_ enabled: Bool) {
         seekBar.keepsControlsForVoiceOver = enabled
-        scheduleViewingCursorHide()
+        refreshViewingCursor()
         guard !showsHome, failureView.isHidden, core.url != nil || virtualCut != nil else { return }
         if enabled {
             hideSeekBarWork?.cancel()
@@ -4288,8 +4722,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
-    private func revealSeekBar(linger: Bool = true) {
-        guard canShowPlaybackControls else { return }
+    func revealSeekBar(linger: Bool = true) {
+        guard canShowPlaybackControls, !reviews.browsing else { return }
         navigationRibbon.showWithFullFilm(seekBar.showsFilmstrip)
         updateSeekBar()
         backButton.title = switch returnTab {
@@ -4302,8 +4736,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if linger { scheduleSeekBarHide(after: 1.5) }
     }
 
-    private func scheduleSeekBarHide(after delay: TimeInterval) {
-        guard !seekBar.keepsControlsForVoiceOver, exportRangePrompt?.isHidden != false else { return }
+    func scheduleSeekBarHide(after delay: TimeInterval) {
+        guard !seekBar.keepsControlsForVoiceOver, activeExports?.promptFrame == nil else { return }
         hideSeekBarWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -4315,6 +4749,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = Chrome.Motion.duration(0.2)
                     self.seekBar.animator().alphaValue = 0
+                } completionHandler: { [weak self] in
+                    Task { @MainActor in self?.refreshViewingCursor() }
                 }
             }
             refreshFeedbackClearance()
@@ -4337,25 +4773,20 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     /// The back button and the OSD at the top: 16 pt down, and below the full-screen title bar while it is in.
-    private func placeTopOverlays(animated: Bool = false) {
+    func placeTopOverlays(animated: Bool = false) {
         guard let window, let content = window.contentView else { return }
         let layoutTop = content.convert(window.contentLayoutRect, from: nil).maxY
         let covered = max(titlebarInset, max(0, content.bounds.maxY - layoutTop))
         let visibleTopInset = max(0, visibleEdges[2].constant)
         let clearance = max(0, covered - visibleTopInset)
+        livingGrid?.topClearance = clearance
         let back = 16 + clearance
         let available = visibleArea.frame
-        // The standard prompt takes up to 88 pt at 336 pt wide, plus 8 pt clearance on both sides.
-        let compactExport = exportRangePrompt?.isHidden == false && available.maxY - seekBar.frame.maxY < 104
-        exportRangePrompt?.setCompact(compactExport)
-        let promptWidth: CGFloat = compactExport ? 208 : 336
-        if let exportRangePromptWidth, exportRangePromptWidth.constant != promptWidth {
-            exportRangePromptWidth.constant = promptWidth
-        }
+        let compactExport = activeExports?.layoutPrompt(heightAboveTimeline: available.maxY - seekBar.frame.maxY) ?? false
         if seekBar.transport.isHidden != compactExport { seekBar.transport.isHidden = compactExport }
         let backRect = NSRect(x: available.minX + 16, y: available.maxY - back - BackButton.height,
                               width: backButton.frame.width, height: BackButton.height)
-        let promptCoversBack = exportRangePrompt.map { !$0.isHidden && $0.frame.intersects(backRect) } ?? false
+        let promptCoversBack = activeExports?.promptFrame?.intersects(backRect) == true
         let backObscured = isBackButtonShown && (compactExport || promptCoversBack
             || seekBar.overlapsPlaybackControls(content.convert(backRect, to: nil)))
         if backButton.isHidden != backObscured {
@@ -4405,7 +4836,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func updatePrecisionWheel() {
         refreshMouseScrub()
         guard let mouseBridge else { return }
-        mouseBridge.requestD100HInput(acceptsD100H, muteDetents: core.config.d100hMuteDetents)
+        mouseBridge.requestViewingControl(acceptsViewingControl, muteDetents: core.config.viewingControllerMuteDetents)
         let inFront = playerInFront
         let overVideo = !keyHelp.isOpen && isPointer(over: videoView) && !isPointer(over: seekBar)
             && !(slots?.isPointerOverShownSlot ?? false)
@@ -4416,7 +4847,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                                overVideo: overVideo)
         if wants != wheelWants {
             wheelWants = wants
-            mouseBridge.takeSmartShift(wants.wheelMode != nil)
+            mouseBridge.takeModeControl(wants.wheelMode != nil)
         }
         // As areas of this window: MouseService applies them while the pointer is over it, and rechecks the mouse
         // itself after a sleep or a reconnect. Sent on every call (the bridge drops an unchanged wish), so the video's
@@ -4426,9 +4857,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     /// The app is active and this window is key, with no sheet and no start screen: the one definition of "in front"
-    /// for the wheel (`updatePrecisionWheel`, the SmartShift button).
+    /// for the wheel (`updatePrecisionWheel`, the wheel mode control button).
     private var playerInFront: Bool {
-        NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil && !showsHome && failureView.isHidden
+        NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil && !showsHome
+            && failureView.isHidden && !reviews.browsing
     }
 
     private func isPointer(over view: NSView) -> Bool {
@@ -4446,78 +4878,120 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         return frame.contains(container.convert(point, from: nil))
     }
 
-    private var canHideViewingCursor: Bool {
-        playerInFront && window?.occlusionState.contains(.visible) == true && core.url != nil && openingURL == nil
-            && !isTerminating && !keyHelp.isOpen
-            && !seekBar.keepsControlsForVoiceOver && !mouseMotionInput.isActive && !cursorHiddenForScrub
+    var canHideViewingCursor: Bool {
+        var foreground = window?.isKeyWindow == true && NSApp.isActive && window?.occlusionState.contains(.visible) == true
+#if DEBUG
+        if windowBench.benchPointer != nil { foreground = true }
+#endif
+        return foreground && window?.attachedSheet == nil && !showsHome && failureView.isHidden
+            && core.url != nil && openingURL == nil && !isTerminating && !keyHelp.isOpen && trackingMenus.isEmpty
+            && !seekBar.keepsControlsForVoiceOver && !mouseMotionInput.isActive
     }
 
-    /// One pending deadline follows mouse activity, independently of whether the controls stay visible.
-    private func scheduleViewingCursorHide() {
-        guard canHideViewingCursor, isPointer(over: videoView) else { stopViewingCursorHide(); return }
+    private var viewingButtonsPressed: Bool {
+#if DEBUG
+        if let pointer = windowBench.benchPointer { return pointer.buttons != 0 }
+#endif
+        return NSEvent.pressedMouseButtons != 0
+    }
+
+    private func viewingPointerActivity(_ type: NSEvent.EventType) {
+        lastViewingPointerActivity = ProcessInfo.processInfo.systemUptime
+        if type != .scrollWheel { showCursorAfterScrub() }
         if viewingCursorHidden { stopViewingCursorHide() }
-        let deadline = Date(timeIntervalSinceNow: 1.5)
-        if let viewingCursorHideTimer {
-            viewingCursorHideTimer.fireDate = deadline
+        switch type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            stopViewingCursorHide()
+        default:
+            // Moving within the picture only changes the monotonic deadline. The pending timer
+            // reads it when it wakes, without a screen hit test on every mouse sample.
+            if viewingCursorHideTimer == nil { refreshViewingCursor() }
+        }
+    }
+
+    private func refreshViewingCursor() {
+        guard canHideViewingCursor, viewingPointerHitsVideo else {
+            showCursorAfterScrub()
+            stopViewingCursorHide()
             return
         }
-        let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.viewingCursorHideTimer = nil
-                self?.hideCursorOverVideo()
-            }
+        guard !cursorHiddenForScrub, !viewingButtonsPressed else {
+            stopViewingCursorHide()
+            return
         }
-        timer.tolerance = 0.1
-        viewingCursorHideTimer = timer
-        RunLoop.main.add(timer, forMode: .default)
+        guard !viewingCursorHidden else { return }
+        let remaining = 1.5 - (ProcessInfo.processInfo.systemUptime - lastViewingPointerActivity)
+        if remaining <= 0 {
+            hideViewingCursor()
+        } else if viewingCursorHideTimer == nil {
+            let timer = Timer(fire: Date(timeIntervalSinceNow: remaining), interval: 0, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.viewingCursorHideTimer = nil
+                    self?.refreshViewingCursor()
+                }
+            }
+            viewingCursorHideTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
     }
 
-    private func stopViewingCursorHide() {
+    func stopViewingCursorHide() {
         viewingCursorHideTimer?.invalidate()
         viewingCursorHideTimer = nil
         guard viewingCursorHidden else { return }
-        NSCursor.setHiddenUntilMouseMoves(false)
-        viewingCursorHidden = false
+        setViewingCursorHidden(false)
     }
 
-    /// AppKit restores the viewing cursor as soon as the mouse moves.
-    private func hideCursorOverVideo() {
-        guard !viewingCursorHidden, canHideViewingCursor, NSEvent.pressedMouseButtons == 0,
-              let window, let content = window.contentView, let parent = content.superview,
-              NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber else { return }
-        let point = parent.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        guard content.hitTest(point) === videoView else { return }
-        viewingCursorHidden = true
-        NSCursor.setHiddenUntilMouseMoves(true)
+    private var viewingPointerHitsVideo: Bool {
+        guard let window, let content = window.contentView, let parent = content.superview else { return false }
 #if DEBUG
-        benchDidHideViewingCursor?()
+        if let pointer = windowBench.benchPointer { return content.hitTest(parent.convert(pointer.point, from: nil)) === videoView }
+#endif
+        let point = parent.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return content.hitTest(point) === videoView &&
+            NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber
+    }
+
+    private func hideCursorOverVideo() {
+        guard !viewingCursorHidden, !cursorHiddenForScrub, canHideViewingCursor, !viewingButtonsPressed, viewingPointerHitsVideo else { return }
+        hideViewingCursor()
+    }
+
+    private func setViewingCursorHidden(_ hidden: Bool) {
+        viewingCursorHidden = hidden
+#if DEBUG
+        if windowBench.benchPointer != nil { return }
+#endif
+        NSCursor.setHiddenUntilMouseMoves(hidden)
+    }
+
+    private func hideViewingCursor() {
+        viewingCursorHideTimer?.invalidate()
+        viewingCursorHideTimer = nil
+        setViewingCursorHidden(true)
+#if DEBUG
+        windowBench.benchDidHideViewingCursor?()
 #endif
     }
 
     /// Hides the pointer for a scrub until it moves, leaves the video or the window stops being key. Not with
     /// `setHiddenUntilMouseMoves`: wheel events bring that pointer back, and hiding it again on the next scrub event
     /// made it flicker (~6 events a notch with Precision Scroll).
-    private func hideCursorForScrub() {
-        guard !mouseMotionInput.isActive, !cursorHiddenForScrub, pointerRestsOnVideo else { return }
+    func hideCursorForScrub() {
+        guard !cursorHiddenForScrub, canHideViewingCursor, viewingPointerHitsVideo else { return }
         stopViewingCursorHide()
         NSCursor.hide()
         cursorHiddenForScrub = true
     }
 
-    private func showCursorAfterScrub() {
+    func showCursorAfterScrub() {
         guard cursorHiddenForScrub else { return }
         NSCursor.unhide()
         cursorHiddenForScrub = false
     }
 
-    private var pointerRestsOnVideo: Bool {
-        guard let window, window.isKeyWindow, window.attachedSheet == nil, let content = window.contentView,
-              isPointer(over: content) else { return false }
-        return !(slots?.isPointerOverShownSlot ?? false)
-    }
-
     /// Hover pictures follow `preview`; the filmstrip has its own visibility and utility loader.
-    private func configurePreview(force: Bool = false) {
+    func configurePreview(force: Bool = false) {
         let scale = window?.backingScaleFactor ?? 2
         let key = PreviewKey(enabled: core.config.preview, width: CGFloat(core.config.previewWidth), url: core.url, scale: scale)
         if !force, key == previewKey { return }
@@ -4544,24 +5018,30 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         seekBar.samplesFilmstripByTime = storyboard != nil
         previewKey = key   // set before the provider exists: an unavailable file is not retried until the key changes
         let imagePool = PreviewImagePool(url: info.url, rotationClockwise: rotation)
+        core.attachPreviewImages(imagePool)
         if vr == nil { seekPreviewPool = imagePool }
         if core.config.preview, virtualCut == nil {
             let width = Int(core.config.previewWidth * scale)
             let provider = FrameScrubCore.PreviewProvider(url: info.url, index: index, rotationClockwise: rotation,
-                                           widthPixels: vr == nil ? width : max(width, 1024), readCache: core.readCache,
+                                           widthPixels: max(width, 1024), readCache: core.readCache,
                                            policy: core.networkPolicy, imagePool: vr == nil ? imagePool : nil, frameCache: core.cache,
-                                           retainsSourceFrame: vr != nil, foregroundNeedsFrame: core.previewShouldYield)
+                                           retainsSourceFrame: vr != nil, foregroundNeedsFrame: core.previewShouldYield,
+                                           exactIndexedTimes: true)
+            provider.onApproximation = { [weak self] in self?.offerSkimPicture($0) }
             provider.onImage = { [weak self] result in
                 guard let self else { return }
                 let start = PlaybackDiagnostics.enabled ? PlaybackDiagnostics.now() : 0
-                if vr == nil, seekBar.filmstripEnabled, !seekBar.samplesFilmstripByTime {
+                if vr == nil, seekBar.skimSeconds == nil, seekBar.filmstripEnabled, !seekBar.samplesFilmstripByTime {
                     seekBar.setFilmstripImage(result.image, seconds: result.frameSeconds)
                 }
-                guard previewSample?.seconds == result.requestedSeconds else { return }
+                guard previewSample?.seconds == result.requestedSeconds else {
+                    offerSkimPicture(result)
+                    return
+                }
                 hoverOriginal = result
                 renderHoverPicture()
 #if DEBUG
-                benchPreviewCallback?((PlaybackDiagnostics.now() - start) * 1000)
+                windowBench.benchPreviewCallback?((PlaybackDiagnostics.now() - start) * 1000)
 #endif
                 if PlaybackDiagnostics.enabled {
                     let report = PlaybackDiagnostics.shared
@@ -4605,7 +5085,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                                             exactSample: virtualCut != nil || (storyboard != nil && info.isHLS),
                                             storyboardSource: storyboard, shouldYield: core.previewShouldYield,
                                             renderThumbnail: renderThumbnail, canRenderReadyThumbnail: canRenderReadyThumbnail,
-                                            renderReadyThumbnail: renderReadyThumbnail)
+                                            renderReadyThumbnail: renderReadyThumbnail,
+                                            exactIndexedTimes: storyboard == nil && virtualCut == nil)
         loader.mayShowStoryboard = { [weak self] in
             guard let self else { return false }
             return permitsNavigationPictures || (seekBar.allowsVisibleFilmstripRequests && !showsHome && !isTerminating)
@@ -4616,14 +5097,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                 (virtualCut == nil && seekBar.allowsReadyFilmstripRequests && !showsHome && !isTerminating)
         }
         loader.mayRead = { [weak self] in
-            guard let self else { return false }
+            guard let self, !reviews.browsing else { return false }
             guard permitsNavigationPictures || (seekBar.allowsVisibleFilmstripRequests && !showsHome && !isTerminating)
             else { return false }
             return core.allowsBackgroundPreview && virtualCut?.playback.pending == nil && virtualCut?.warm?.preview == nil
         }
         loader.mayPrewarm = { [weak self] in
             guard let self else { return false }
-            return seekBar.filmstripEnabled && !seekBar.showsFilmstrip && !seekBar.isInteracting
+            return highlights == nil && seekBar.filmstripEnabled && !seekBar.showsFilmstrip && !seekBar.isInteracting
                 && previewFraction == nil && !showsHome && !core.isExporting && window?.inLiveResize == false
                 && window?.occlusionState.contains(.visible) == true && core.allowsBackgroundPreview
         }
@@ -4631,9 +5112,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             guard let self else { return }
             if let cut = virtualCut {
                 for time in cut.filmSamples[seconds] ?? [] { seekBar.setFilmstripImage(image, seconds: time) }
-            } else { seekBar.setFilmstripImage(image, seconds: seconds) }
+            } else {
+                seekBar.setFilmstripImage(image, seconds: seconds)
+                if seekBar.skimSeconds != nil, displayedSkim == nil { updatePreviewView() }
+            }
         }
         filmstripLoader = loader
+        if seekBar.showsFilmstrip { seekBar.filmstripSourceChanged() }
         prewarmFilmstrip()
         refreshNavigationRibbon()
     }
@@ -4678,7 +5163,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private func prewarmFilmstrip() {
-        guard virtualCut == nil, let loader = filmstripLoader, let index = core.index, index.isExact, seekBar.filmstripEnabled,
+        guard highlights == nil, virtualCut == nil, let loader = filmstripLoader, let index = core.index,
+              index.isExact, seekBar.filmstripEnabled,
               !seekBar.showsFilmstrip, !showsHome, window?.occlusionState.contains(.visible) == true else { return }
         seekBar.updateTimeline(index: core.index, duration: core.durationSeconds, paused: core.isPaused,
                                uprightSize: previewPictureSize, geometry: previewDisplayGeometry,
@@ -4795,7 +5281,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         return ByteSources.isRemote(url) ? .stream(url, title: window?.title) : .file(url, title: nil)
     }
 
-    private func folder(of url: URL) -> URL { url.standardizedFileURL.deletingLastPathComponent() }
+    func folder(of url: URL) -> URL { url.standardizedFileURL.deletingLastPathComponent() }
 
     /// Reads `url`'s folder in the background, then rebuilds the playlist; files added or removed since the last
     /// read show up then. An open starts it once its first picture is up (a failed one at once).
@@ -4816,7 +5302,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func folderReadFinished(_ result: FolderReadResult) {
         if folderRead?.result === result { folderRead = nil }
-        defer { if folderRead == nil { folderWait.readEnded()?() } }   // the command that waited, on the new listing
+        defer {
+            if folderRead == nil { folderWait.readEnded()?() }   // navigation takes priority on the new listing
+            if folderRead == nil { cameras.folderReady() }
+        }
         guard let listing = result.listing else { return }
         guard let anchor = playlistAnchor, folder(of: anchor) == listing.folder else { return }   // another folder by now
         let pending = positionPending == anchor
@@ -4830,11 +5319,20 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// Commands that need the whole folder (next or previous file, delete) run once a read still
     /// running is over (`FolderWait`), as if it had been made in the open; the window answers meanwhile.
-    private func whenFolderRead(_ action: @escaping () -> Void) {
+    func whenFolderRead(_ action: @escaping () -> Void) {
+        ensureFolderRead()
+        folderWait.take(reading: folderRead != nil, action)?()   // run once the wait is left: it opens a file
+    }
+
+    func whenDirectorFolderRead(_ action: @escaping () -> Void) {
+        ensureFolderRead()
+        cameras.discover(waitingForFolder: folderRead != nil, completion: action)
+    }
+
+    private func ensureFolderRead() {
         if folderRead == nil, let anchor = playlistAnchor, folderListing?.folder != folder(of: anchor) {
             readFolder(of: anchor)   // asked for before the first picture started it
         }
-        folderWait.take(reading: folderRead != nil, action)?()   // run once the wait is left: it opens a file
     }
 
     /// The file the playlist is built around (`FolderWait.anchor`).
@@ -5029,7 +5527,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// The frame the preview shows: where a scroll over the bar moved it, else under the pointer.
     private var previewFrame: Int? {
-        previewPin?.frame ?? previewFraction.map(frame(atBarFraction:))
+        if previewFraction != nil, let time = seekBar.skimSeconds { return core.index?.frameNumber(forSeconds: time) }
+        return previewPin?.frame ?? previewFraction.map(frame(atBarFraction:))
     }
 
     /// Lets the preview follow the pointer again once it has moved away from where the scroll left it.
@@ -5044,7 +5543,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.diagnosticSweep(step: step + 1) }
     }
 
-    private func hover(_ pointerFraction: Double?) {
+    func hover(_ pointerFraction: Double?) {
         if let pointerFraction, virtualCut != nil {
             let enteredTimeline = cutHoverFraction == nil
             cutHoverFraction = pointerFraction
@@ -5065,6 +5564,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let enteredTimeline = previewFraction == nil
         previewFraction = fraction
         guard let fraction, let index = core.index else {
+            displayedSkim = nil
+            hoverRenderer.cancel()
+            skimOverlay.displayPicture(nil)
+            previewProvider?.cancelPending()
             previewHoverWork?.cancel()
             previewHoverWork = nil
             previewPin = nil
@@ -5077,7 +5580,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             return
         }
         releasePin(ifPointerAt: fraction)
-        if enteredTimeline {
+        if seekBar.skimSeconds != nil {
+            previewPin = nil
+            previewHoverWork?.cancel()
+            previewHoverWork = nil
+            requestPreview(index)
+        } else if enteredTimeline {
             // Brief crossings on the way to the controls should not flash a preview.
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
@@ -5111,13 +5619,17 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     private func requestPreview(_ index: FrameIndex) {
         guard let frame = previewFrame else { return }
-        // The timecode tracks the pointer continuously. The image only needs a new keyframe.
-        let seconds = index.seconds(forFrame: index.keyframe(atOrBefore: frame))
+        // Only the folded rail uses keyframes for its preview.
+        let skimming = seekBar.skimSeconds != nil
+        if !skimming { displayedSkim = nil }
+        let exact = index.isExact && (skimming || seekBar.overviewHoverFraction != nil)
+        let seconds = index.seconds(forFrame: exact ? frame : index.keyframe(atOrBefore: frame))
         if let previewProvider, previewSample?.seconds != seconds || previewSample?.exact != index.isExact {
             hoverOriginal = nil
+            previewImage = nil
             hoverRenderGeneration += 1
             previewSample = (seconds, index.isExact)
-            previewProvider.request(seconds: seconds)
+            previewProvider.request(seconds: seconds, progressive: skimming)
         }
         updatePreviewView()
     }
@@ -5141,7 +5653,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         revealSeekBar()
     }
 
-    private func renderHoverPicture() {
+    /// Only advance toward the live target. The timecode and click always use the requested frame.
+    private func offerSkimPicture(_ sample: PreviewImage) {
+        guard let target = seekBar.skimSeconds, previewFraction != nil, previewImage == nil,
+              displayedSkim.map({ abs($0.seconds - target) > abs(sample.frameSeconds - target) }) ?? true else { return }
+        hoverOriginal = sample
+        renderHoverPicture()
+    }
+
+    func renderHoverPicture() {
         guard let original = hoverOriginal else { return }
         hoverRenderGeneration += 1
         let generation = hoverRenderGeneration
@@ -5150,13 +5670,21 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let view = vrViewing.snapshot(size: VRPreviewPicture.size(width: width), seconds: original.frameSeconds)
         let deliver: @MainActor @Sendable (CGImage) -> Void = { [weak self] image in
             guard let self, self.hoverRenderGeneration == generation else { return }
-            self.previewImage = image
+            if self.seekBar.skimSeconds != nil {
+                self.displayedSkim = (image, original.frameSeconds)
+                if self.previewSample?.seconds == original.requestedSeconds &&
+                    (self.previewSample?.exact == false || original.frameSeconds == original.requestedSeconds) {
+                    self.previewImage = image
+                }
+            } else {
+                self.previewImage = image
+            }
             self.updatePreviewView()
             if PlaybackDiagnostics.enabled {
                 let elapsed = (PlaybackDiagnostics.now() - requestedAt) * 1000
                 PlaybackDiagnostics.shared.record("request_to_ui_ready_ms", elapsed, group: "preview.ui")
 #if DEBUG
-                self.benchPreviewReady?(elapsed)
+                self.windowBench.benchPreviewReady?(elapsed)
 #endif
             }
         }
@@ -5164,8 +5692,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             hoverRenderer.submit(HoverPictureRender(image: original.image, geometry: .identity, view: view,
                 frame: original.sourceFrame, orientationReader: vrViewing.orientationReader(), seconds: original.frameSeconds,
                 deliver: deliver))
-        } else if geometry == .identity {
-            deliver(original.image)
         } else {
             hoverRenderer.submit(HoverPictureRender(image: original.image, geometry: geometry, deliver: deliver))
         }
@@ -5185,8 +5711,31 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             }
         } ?? ""
         seekBar.previewFrame = frame
-        previewView.show(image: previewImage, scale: window?.backingScaleFactor ?? 2,
-                         time: "\(FrameNaming.timecode(index.seconds(forFrame: frame)))  f\(frame)" + (lens.map { "  " + $0.label } ?? "") + fragment,
+        let skimming = seekBar.skimSeconds != nil
+        let inWindow = skimming && !seekBar.previewAboveFilm
+        let seconds = index.seconds(forFrame: frame)
+        if skimming, displayedSkim == nil, previewImage == nil, previewProvider != nil,
+           previewDisplayGeometry == .identity, let fallback = seekBar.skimFallback(at: seconds) {
+            displayedSkim = fallback
+        }
+        let picture = previewImage ?? (skimming ? displayedSkim?.image : nil)
+        skimOverlay.displayPicture(inWindow ? picture : nil)
+        let approximate = skimming && picture != nil && (previewImage == nil || hoverOriginal.map {
+            index.frameNumber(forSeconds: $0.frameSeconds) != frame
+        } == true)
+        let frameLabel = seekBar.refinementOffset.map { offset in
+            "Frame \(frame) (\(offset > 0 ? "+" : "")\(offset))"
+        } ?? "f\(frame)"
+        var scale = window?.backingScaleFactor ?? 2
+        if let picture, let container = window?.contentView {
+            let maxWidth = max(1, container.bounds.width - 32)
+            let maxHeight = max(1, container.bounds.height - seekBar.frame.maxY - 64)
+            let desired = skimming ? CGFloat(picture.height) / seekBar.previewHeight
+                : CGFloat(max(picture.width, picture.height)) / core.config.previewWidth
+            scale = max(desired, CGFloat(picture.width) / maxWidth, CGFloat(picture.height) / maxHeight)
+        }
+        previewView.show(image: inWindow ? nil : picture, scale: scale,
+                         time: (approximate ? "≈ " : "") + "\(FrameNaming.timecode(seconds))  \(frameLabel)" + (lens.map { "  " + $0.label } ?? "") + fragment,
                          lens: lens, playhead: core.position)
         let fraction = core.durationSeconds > 0 ? index.seconds(forFrame: frame) / core.durationSeconds : 0
         placeTimelinePreview(at: fraction)
@@ -5202,8 +5751,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         previewLeading.constant = min(max(trackX - width / 2, 8), maxLeading)
     }
 
-    private func updateSeekBar() {
+    func updateSeekBar() {
+#if DEBUG
+        let measured = seekBar.timelineWorkBench
+        let started = measured.map { _ in StartupTrace.threadCPU() } ?? 0
+        defer { measured?.updateCPU.append(StartupTrace.threadCPU() - started) }
+#endif
         if let session = virtualCut {
+            setPendingTimelinePicture(nil)
             let state = session.playback
             let span = state.pending?.location.spanIndex ?? state.failure?.location.spanIndex ?? state.activeSpan ?? 0
             seekBar.updateVirtualCut(time: state.position, span: span, paused: core.isPaused,
@@ -5211,31 +5766,91 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             updateTransport()
             return
         }
+        let position = core.position
+        if core.isPaused, core.index != nil, let delivered = core.displayedFrame,
+           delivered != position || seekBar.pendingPicture == position,
+           !core.cache.isUndecodable(position), !showsHome {
+            setPendingTimelinePicture(position)
+        } else {
+            setPendingTimelinePicture(nil)
+        }
         seekBar.showSourceSegments(core.segments?.ranges ?? [], locked: core.segmentsLocked)
-        let marks = core.marks
-        // What each clip gets before its mark from the keyframe it starts on (exact index only).
-        let leadIns = core.index.map { index in
-            index.isExact ? marks.segments.compactMap { segment -> ClosedRange<Int>? in
-                let keyframe = index.keyframe(atOrBefore: segment.start)
-                return keyframe < segment.start ? keyframe...(segment.start - 1) : nil
-            } : []
-        } ?? []
+#if DEBUG
+        let mappingStarted = measured.map { _ in StartupTrace.threadCPU() } ?? 0
+#endif
+        let marks = markProjection()
+#if DEBUG
+        measured?.markMapping.append(StartupTrace.threadCPU() - mappingStarted)
+#endif
         seekBar.updateTimeline(index: core.index, duration: core.durationSeconds, paused: core.isPaused,
                                uprightSize: previewPictureSize, geometry: previewDisplayGeometry,
                                previewSettle: core.previewSettle)
-        seekBar.update(frameCount: core.frameCount, position: core.position, cached: core.cache.cachedRanges(),
-                       loopA: core.loopA, loopB: core.loopB, marks: marks.segments.map { $0.start...$0.end },
-                       leadIns: leadIns, openMark: marks.open, text: "\(core.progressText)   frame \(core.position)")
+#if DEBUG
+        let cached: [ClosedRange<Int>]
+        if let measured {
+            let result = core.cache.measureCachedRanges()
+            cached = result.ranges
+            measured.recordCache(wait: result.wait, work: result.work, rebuilt: result.rebuilt,
+                                 residentFrames: result.residentFrames)
+        } else {
+            cached = core.cache.cachedRanges()
+        }
+#else
+        let cached = core.cache.cachedRanges()
+#endif
+        seekBar.update(frameCount: core.frameCount, position: core.position, cached: cached,
+                       loopA: core.loopA, loopB: core.loopB, marks: marks.ranges,
+                       leadIns: marks.leadIns, openMark: marks.openMark, text: "\(core.progressText)   frame \(core.position)")
         updateTransport()
     }
 
+    private func markProjection() -> TimelineMarks {
+        let revision = core.timelineMarkRevision
+        if let timelineMarks, timelineMarks.revision == revision { return timelineMarks }
+
+        let marks = core.marks
+        // What each clip gets before its mark from the keyframe it starts on (exact index only).
+        var leadIns: [ClosedRange<Int>] = []
+        if let index = core.index, index.isExact {
+            leadIns = marks.segments.compactMap { segment in
+                let keyframe = index.keyframe(atOrBefore: segment.start)
+                return keyframe < segment.start ? keyframe...(segment.start - 1) : nil
+            }
+        }
+        let projection = TimelineMarks(revision: revision, ranges: marks.segments.map { $0.start...$0.end },
+                                       leadIns: leadIns, openMark: marks.open)
+        timelineMarks = projection
+        return projection
+    }
+
+    func setPendingTimelinePicture(_ frame: Int?) {
+        guard seekBar.pendingPicture != frame else { return }
+        videoView.timelinePresentationTarget = frame
+        seekBar.setPendingPicture(frame)
+    }
+
     /// Refresh only the controls whose values changed; file navigation belongs to the playlist slot.
-    private func updateTransport() {
+    func updateTransport() {
         seekBar.transport.update(volume: core.volume, muted: core.isMuted, paused: core.isPaused, speed: core.speed)
     }
 
     private var fullNavigationFilmVisible: Bool {
         seekBar.showsFilmstrip && !seekBar.isHidden && seekBar.alphaValue > 0.01
+    }
+
+    /// Restrict automatic reveals only. A manually visible timeline still tracks every move.
+    private var seekOnlyRibbon: Bool {
+        globalConfig.navigationFilmstripSeeksOnly && !miniFilmstripPinned && !fullNavigationFilmVisible
+    }
+
+    private func dismissSeekOnlyRibbon() {
+        if seekOnlyRibbon, navigationRibbon.journey != nil { navigationRibbon.clear() }
+    }
+
+    private func nonSeekNavigationOrigin() -> Double? {
+        guard seekOnlyRibbon else { return navigationPosition }
+        dismissSeekOnlyRibbon()
+        return nil
     }
 
     private var navigationPosition: Double? {
@@ -5310,6 +5925,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         let offset = timelineHeight > 0 && miniHeight > 0 && !seekBar.showsFilmstrip ? miniHeight + 4 : 0
         if seekBarBottom.constant != -8 - offset { seekBarBottom.constant = -8 - offset }
         hud.bottomClearance = 16 + max(timelineHeight + offset, miniHeight)
+        subtitles.clearance = hud.bottomClearance
     }
 
     /// A click on a seek bar control: the command as its key runs it, silently (the bar plays no haptics), and the
@@ -5323,12 +5939,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     // MARK: Slots and plugin pages
 
     private func buildSlots(in container: ContainerView) {
-        pluginPolicy = PluginPolicy(openAllowedText: globalConfig.pluginOpenAllowed)
-        for entry in globalConfig.plugins { pluginPolicy.trust(entry.url) }
+        resetPluginPolicy(globalConfig, link: nil)
         slots = SlotsController(container: container, above: failureView, config: globalConfig, playlistView: playlistPanel)
         slots.makeArtifactFilterPanel = { [weak self] in
             let panel = ArtifactFilterPanelView()
-            panel.settings = { [weak self] in self?.preferences.config.artifactFilters ?? .init() }
+            panel.settings = { [weak self] in self?.globalConfig.artifactFilters ?? .init() }
+            panel.currentSwitch = { [weak self] in self?.artifactFilterSwitch }
+            panel.toggleEnabled = { [weak self] in self?.runCommand(.toggleArtifactFilters) }
             panel.update = { [weak self] keys, edit in
                 guard let self else { return }
                 do { try preferences.update(keys) { edit(&$0.artifactFilters) } }
@@ -5338,19 +5955,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             return panel
         }
         slots.configurePage = { [weak self] in self?.configurePluginPage($0) }
-        slots.makeSubjectFocusPanel = { [weak self] in
-            let panel = SubjectFocusPanelView()
-            panel.currentStyle = { [weak self] in self?.videoView.subjectFocus }
-            panel.setStyle = { [weak self] in self?.setSubjectFocus($0) }
-            panel.lastStyle = { Self.subjectFocusStyle }
-            self?.subjectFocusPanel = panel
-            return panel
-        }
+        configureSubjectFocus()
         slots.onLayout = { [weak self] video, visible in self?.slotsLaidOut(video: video, visible: visible) }
         slots.onPersist = { [weak self] edge, setting in self?.persistSlot(edge, setting) }
         slots.onMessage = { [weak self] in self?.showMessage($0) }
         slots.onPagesChanged = { [weak self] in
             guard let self else { return }
+            refreshViewingCursor()
             rebuildInputMap()   // a page's keys count while it is in a slot
             dispatchPanelInfo()
             pushPluginState(force: true)
@@ -5362,6 +5973,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
         slots.onPageDropped = { [weak self] page in
             guard let self else { return }
+            if pluginGrabber != nil, !slots.pages.contains(where: { $0 !== page }) {
+                pluginGrabber?.stop()
+                pluginGrabber = nil
+            }
             clearPluginActions(of: page.token)
             removePluginCatalog(page.token)
             clearPluginAnalysisPage(page.token)
@@ -5385,7 +6000,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         applyPluginStash(globalConfig, to: page)
         page.onMessage = { [weak self] in self?.pluginMessage($0, from: $1) }
         page.onFocusChange = { [weak self, weak page] focused in
-            self?.endHoldSpeed()   // the key-up may go elsewhere
+            self?.keyboard.cancelKeyboardHold()   // the key-up may go elsewhere
             page?.dispatch(focused ? .focus : .blur)
             self?.dispatchPanelInfo()
             self?.pushPluginState(force: true)
@@ -5397,11 +6012,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             if event.keyCode == 53, !event.isARepeat, let page, slots.escape(in: page) { return }
             handleKey(event, stillDown: stillDown)
         }
-        page.onKeyUp = { [weak self] in
-            if $0.keyCode == self?.holdKeyCode { self?.endHoldSpeed() }
-        }
+        page.onKeyUp = { [weak self] in self?.keyboard.release($0) }
         page.onPageReplaced = { [weak self, weak page] in
             guard let self, let page else { return }
+            if pluginGrabber != nil, !slots.pages.contains(where: { $0 !== page }) {
+                pluginGrabber?.stop()
+                pluginGrabber = nil
+            }
             clearPluginActions(of: page.token)
             removePluginCatalog(page.token)
             clearPluginAnalysisPage(page.token)
@@ -5433,9 +6050,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     private func applyPluginTrust() {
         for page in slots.pages { page.trusted = pluginPolicy.trusted }
         let configured = Set(globalConfig.plugins.compactMap { PluginOrigin(url: $0.url) })
-        for (token, catalog) in pluginCatalogs where !configured.contains(catalog.origin) {
-            removePluginCatalog(token)
-        }
+        activeCatalogs?.removeUnconfigured(configured)
         if let owner = pluginAnalysisOwner, !configured.contains(owner.origin) {
             clearPluginAnalysisPage(owner.page)
         }
@@ -5444,15 +6059,25 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// The slots moved: the video takes its rect (only a pinned slot changes it), the seek bar, OSD and stats the part
     /// of it no overlay slot covers.
-    private func slotsLaidOut(video: CGRect, visible: CGRect) {
+    func slotsLaidOut(video: CGRect, visible: CGRect) {
         guard let container = window?.contentView else { return }
         let bounds = container.bounds
         func set(_ edges: [NSLayoutConstraint], _ rect: CGRect) {
             let constants = [rect.minX - bounds.minX, rect.maxX - bounds.maxX, bounds.maxY - rect.maxY, bounds.minY - rect.minY]
             for (edge, constant) in zip(edges, constants) where edge.constant != constant { edge.constant = constant }
         }
-        set(videoEdges, video)
+        slotVideoRect = video
+        let visibleConveyor = conveyorView.flatMap { $0.isHidden ? nil : $0 }
+        let center = visibleConveyor != nil && visible.width >= 700
+            ? visible.insetBy(dx: floor(visible.width * 0.235), dy: 0) : video
+        set(videoEdges, center)
+        if let visibleConveyor {
+            visibleConveyor.centerFrame = CGRect(x: center.minX - visible.minX, y: visible.maxY - center.maxY,
+                                                  width: center.width, height: center.height)
+        }
         set(visibleEdges, visible)
+        osd.fit(in: visible.width)
+        webStatus.fit(in: visible.width)
         visibleVideoRect = visible
         statsPanel.place()
     }
@@ -5479,9 +6104,16 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     /// Settings changed: which origins may open files, and the plugin list (a slot whose plugin changed loads it).
-    private func applyPluginConfig(_ config: Config, previous: Config) {
-        pluginPolicy.openAllowed = PluginPolicy(openAllowedText: config.pluginOpenAllowed).openAllowed
+    private func resetPluginPolicy(_ config: Config, link: URL?) {
+        // Rebuild trust so a removed page cannot keep its bridge through a later reload.
+        pluginPolicy = PluginPolicy(openAllowedText: config.pluginOpenAllowed)
+        guard config.pluginStartup != .disabled else { return }
         for entry in config.plugins { pluginPolicy.trust(entry.url) }
+        if let link { pluginPolicy.trust(link) }
+    }
+
+    private func applyPluginConfig(_ config: Config) {
+        resetPluginPolicy(config, link: slots.linkPluginURL)
         applyPluginTrust()
         for page in slots.pages { applyPluginStash(config, to: page) }
         slots.configChanged(config)
@@ -5505,11 +6137,17 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// A link's `plugin=` page; one the link may not load (a `file:` page) is refused with a notice.
     private func registerLinkPlugin(_ url: URL) {
-        pluginPolicy.trust(url)
-        applyPluginTrust()
-        if !slots.registerLinkPage(url) {
-            showMessage("Cannot load the plugin page: \(url.absoluteString)", duration: 4)
+        guard globalConfig.pluginStartup != .disabled else {
+            showMessage("Plugin pages are disabled in Settings › Advanced")
+            return
         }
+        guard PluginPageSource.link.accepts(url) else {
+            showMessage("Cannot load the plugin page: \(url.absoluteString)", duration: 4)
+            return
+        }
+        resetPluginPolicy(globalConfig, link: url)
+        applyPluginTrust()
+        slots.registerLinkPage(url)
     }
 
     /// An event for every page, shown or not.
@@ -5517,7 +6155,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         for page in slots.pages { page.dispatch(event) }
     }
 
-    private func pluginMessage(_ request: PluginRequest, from origin: PluginOrigin) {
+    func pluginMessage(_ request: PluginRequest, from origin: PluginOrigin) {
+        guard globalConfig.pluginStartup != .disabled else {
+            pluginFailed(request, "Plugin pages are disabled.")
+            return
+        }
         let page = request.page.flatMap { slots.page(withToken: $0) }
         switch request.message {
         case let .analysisSourceVersion(sourceID):
@@ -5555,46 +6197,17 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             updatePluginAnalysisPolling()
             if !hadOwner, snapshot != nil { revealSeekBar() }
         case let .cutCatalog(descriptor):
-            guard let page, page.pageSource == .settings else { pluginFailed(request, "catalog requires a configured page"); return }
-            if let descriptor {
-                let configured = Set(globalConfig.plugins.compactMap { PluginOrigin(url: $0.url) })
-                guard descriptor.allowed(from: origin, configured: configured) else {
-                    pluginFailed(request, "catalog endpoint must have the configured page's origin")
-                    return
-                }
-                let catalog = PluginCatalogSource(descriptor: descriptor, origin: origin, page: page.token)
-                guard pluginCatalogs.count < 16 || pluginCatalogs[page.token] != nil,
-                      !pluginCatalogs.values.contains(where: { $0.page != page.token && $0.locationID == catalog.locationID }) else {
-                    pluginFailed(request, "catalog already registered or too many catalogs")
-                    return
-                }
-                if pluginCatalogs[page.token]?.descriptor != descriptor {
-                    pluginCatalogs[page.token]?.stop()
-                    pluginCatalogs[page.token] = catalog
-                    refreshPluginCatalogs()
-                }
-            } else { removePluginCatalog(page.token) }
-        case let .openOriginalFragment(rangeID):
-            openVirtualCutOriginal(rangeID: rangeID, request: request, origin: origin)
-            return
-        case let .returnToVirtualCut(revision):
-            returnToVirtualCut(revision: revision, request: request, origin: origin)
-            return
-        case let .cutEditRange(edges):
-            guard let context = virtualCutReturn, context.originalReady, virtualCut == nil, !showsHome,
-                  let catalog = catalogForCut(context.catalog.source), catalog.page == request.page, catalog.origin == origin else {
-                pluginFailed(request, "Fragment handles require the owning editor's original context.")
+            if let failure = registerExternalCatalog(descriptor, from: origin, page: page) {
+                pluginFailed(request, failure)
                 return
             }
-            if let edges {
-                guard context.session.cut.ranges.contains(where: { $0.id == edges.rangeID && $0.source == context.source }),
-                      edges.start < core.durationSeconds else {
-                    pluginFailed(request, "The fragment is not in this original source.")
-                    return
-                }
+        case .openOriginalFragment, .returnToVirtualCut, .cutEditRange:
+            guard let editor = editor() else {
+                pluginFailed(request, "The virtual cut editor is disabled or unavailable.")
+                return
             }
-            seekBar.setCutEdges(edges)
-            if edges != nil { revealSeekBar() }
+            editor.handle(request, from: origin)
+            return
         case let .seek(t):
             seekBar.cancelFilmScroll()
             if !seekVirtualCut(to: t) { core.seek(toSeconds: t) }
@@ -5833,7 +6446,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         alert.addButton(withTitle: "Allow")
         alert.addButton(withTitle: "Don't Allow")
         let decide = { [weak self] (response: NSApplication.ModalResponse) in
-            guard let self else { return }
+            guard let self, globalConfig.pluginStartup != .disabled else { return }
+            guard pluginPolicy.isTrusted(origin) else { return }
+            if let token = request.page, slots.page(withToken: token) == nil { return }
             guard response == .alertFirstButtonReturn else { pluginFailed(request, "\(verb): not allowed by the user"); return }
             pluginPolicy.allowOpening(from: origin)
             let text = pluginPolicy.openAllowedText
@@ -5882,7 +6497,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     private var analysisViewingVisible: Bool {
-        isVirtualCutBench || (!isTerminating && !showsHome && window?.isVisible == true
+        windowBench.isVirtualCutBench || (!isTerminating && !showsHome && window?.isVisible == true
             && window?.isMiniaturized == false && window?.occlusionState.contains(.visible) == true)
     }
 
@@ -5927,7 +6542,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     /// The player's state for the pages: at once on a state change, else ten times a second while frames show for a page
     /// whose slot is on screen and four times a second for one whose slot is hidden (see `PluginPushPacing`).
     private func pushPluginState(force: Bool) {
-        guard let slots, !slots.pages.isEmpty else { return }
+        guard !core.isHighlightReview, let slots, !slots.pages.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let shownDue = pushPacing.due(shown: true, now: now, force: force)
         let hiddenDue = pushPacing.due(shown: false, now: now, force: force)
@@ -6012,12 +6627,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         panel.onShownChange = { [weak self] shown in
             if shown { self?.refreshStats() }
             self?.updateStatsTimer()
+            self?.refreshViewingCursor()
             self?.updatePrecisionWheel()   // the panel may come or go under the pointer
         }
         container.onLayout = { [weak panel, weak self] in
             self?.placeTopOverlays()
             self?.slots?.containerDidLayout()
             panel?.place()
+            self?.refreshViewingCursor()
         }
         statsPanel = panel
     }
@@ -6074,7 +6691,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
 
-    private func dismissMiniFilmstrip(animated: Bool = true) {
+    func dismissMiniFilmstrip(animated: Bool = true) {
         guard miniFilmstripPinned else { return }
         UserDefaults.standard.set(false, forKey: Self.miniPinKey)
         miniFilmstripPinned = false
@@ -6102,86 +6719,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
 
     /// For the ticks of Playback › Colour: the open file's colour over framescrub.conf.
     var colorConfig: Config { core.config }
-
-    // MARK: Subject Focus (spike)
-
-    /// The style `H` and the menu last chose, shared by the windows (kept, as the panel's settings are).
-    private static var subjectFocusStyle = UserDefaults.standard.string(forKey: "SubjectFocus.style")
-        .flatMap(SubjectFocusStyle.init(rawValue:)) ?? .studio {
-        didSet { UserDefaults.standard.set(subjectFocusStyle.rawValue, forKey: "SubjectFocus.style") }
-    }
-    /// The panel in a slot's tab (⌥H), once made.
-    private weak var subjectFocusPanel: SubjectFocusPanelView?
-    private static var focusFromEnvironmentDone = false
-
-    /// Bench (`FRAMESCRUB_FOCUS_PANEL=bench`): the main thread's CPU time (`CLOCK_THREAD_CPUTIME_ID`) for ⌥H showing
-    /// the panel's tab (the first time builds it), a slider step and ⌥H hiding it, 5 rounds, logged.
-    private func benchSubjectFocusPanel(round: Int = 1) {
-        guard round <= 5 else { return }
-        func cpu() -> Double { var t = timespec(); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return Double(t.tv_sec) * 1e3 + Double(t.tv_nsec) / 1e6 }
-        var t = cpu()
-        slots.toggleSubjectFocusPanel()
-        let shown = cpu() - t
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            guard let self, let panel = subjectFocusPanel else { return }
-            var slides: [Double] = []
-            for k in 0..<10 { t = cpu(); panel.benchSlide(to: -1 + Double(k) * 0.2); slides.append(cpu() - t) }
-            t = cpu()
-            slots.toggleSubjectFocusPanel()
-            NSLog("subject focus panel bench: round %d, show %.2f ms, slider step %.2f ms (max %.2f), hide %.2f ms", round,
-                  shown, slides.reduce(0, +) / Double(slides.count), slides.max()!, cpu() - t)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.benchSubjectFocusPanel(round: round + 1) }
-        }
-    }
-
-    /// Bench: `FRAMESCRUB_FOCUS_SCRUB=<frames a step>,<steps a second>` pauses and scrubs like the wheel, 40 steps
-    /// forward and 20 back, round, for a minute (Subject Focus's scrub masks, `FRAMESCRUB_FOCUS_LOG=1`).
-    private var scrubBenchStep = 0
-    private func startScrubBench() {
-        let parts = (ProcessInfo.processInfo.environment["FRAMESCRUB_FOCUS_SCRUB"] ?? "").split(separator: ",").compactMap { Int($0) }
-        guard parts.count == 2, parts[1] > 0 else { return }
-        let step = parts[0], interval = 1 / Double(parts[1])
-        let requestedDuration = ProcessInfo.processInfo.environment["FRAMESCRUB_FOCUS_SCRUB_SECONDS"].flatMap(Double.init)
-        let duration = requestedDuration.flatMap { $0.isFinite && (1...60).contains($0) ? $0 : nil } ?? 60
-        scrubBenchStep = 0
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            guard let self else { return }
-            if !core.isPaused { core.pause() }
-            Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
-                let keepGoing = MainActor.assumeIsolated {
-                    guard let self, self.scrubBenchStep < Int(duration / interval) else { return false }
-                    self.core.scrub(by: self.scrubBenchStep % 60 < 40 ? step : -step, ticks: false)
-                    self.scrubBenchStep += 1
-                    return true
-                }
-                if !keepGoing { timer.invalidate() }
-            }
-        }
-    }
-    /// The style on screen; nil: off.
-    var subjectFocus: SubjectFocusStyle? { videoView.vrActive ? nil : videoView.subjectFocus }
-
-    /// On in `style`, or off (nil), with its OSD line.
-    func setSubjectFocus(_ style: SubjectFocusStyle?) {
-        guard !videoView.vrActive else { showMessage("Subject Focus is available in Ordinary View"); return }
-        if let style { Self.subjectFocusStyle = style }
-        videoView.setSubjectFocus(style)
-        subjectFocusPanel?.refresh()
-        let settings = SubjectFocusSettings.shared
-        showMessage(style.map { "Subject Focus: \(settings.title(of: settings.choice(for: $0)))" } ?? "Subject Focus: off")
-    }
-
-    /// View › Subject Focus › Subject: All People / Main People, for every window.
-    func setSubjectMainPeople(_ on: Bool) {
-        SubjectFocusSettings.shared.mainPeople = on
-        showMessage(on ? "Subject Focus: main people" : "Subject Focus: all people")
-    }
-
-    /// View › Subject Focus › Mask: RVM (the user's models) or Vision, for every window.
-    func setSubjectMatting(_ rvm: Bool) {
-        SubjectFocusSettings.shared.matting = rvm
-        showMessage(rvm ? "Subject Focus mask: RVM" : "Subject Focus mask: Vision")
-    }
 
     /// For Playback › Colour › Reset File / Folder Colour: whether there is anything to reset.
     func hasOwnColor(_ level: ColorLevel) -> Bool { colorMemory.hasOwn(level) }
@@ -6219,7 +6756,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
                                                          interval: core.config.autoColorInterval,
                                                          autoDelta: autoColorDelta, saved: core.config.saveColor,
                                                          origin: colorOrigin),
-            sceneSearch: sceneSearch?.statusText)
+            sceneSearch: sceneNavigation.statusText, deinterlacing: videoView.deinterlacingStatus)
         var stash: StashDetailsState?
         if case let .stash(sceneID, _) = origin, let details = stashSession?.details, details.sceneID == sceneID {
             stash = details.state
@@ -6254,17 +6791,17 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func player(_ player: PlayerCore, display frame: DecodedFrame) {
         if let cut = virtualCut {
             guard cut.playback.pending == nil, cut.playback.failure == nil else { return }
-            if isVirtualCutBench, let active = cut.playback.activeSpan, let index = core.index {
+            if windowBench.isVirtualCutBench, let active = cut.playback.activeSpan, let index = core.index {
                 let span = cut.playback.timeline.spans[active]
                 let time = index.seconds(forPTS: frame.pts)
                 let frameDuration = 1 / max(1, core.info?.frameRate ?? 30)
                 let nextTime = index.isExact && frame.number + 1 < index.frameCount
                     ? index.seconds(forFrame: frame.number + 1) : time + frameDuration
                 if nextTime <= span.sourceStart || time >= span.sourceEnd {
-                    if cutBenchOutsideFrames == 0 {
+                    if windowBench.cutBenchOutsideFrames == 0 {
                         print("virtual-cut: outside frame span=\(active) pts=\(time) next=\(nextTime) bounds=\(span.sourceStart)..<\(span.sourceEnd)")
                     }
-                    cutBenchOutsideFrames += 1
+                    windowBench.cutBenchOutsideFrames += 1
                 }
             }
             if cut.awaitingPicture != nil {
@@ -6274,30 +6811,26 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             }
             videoView.geometry = core.displayGeometry
         }
-        // FRAMESCRUB_FOCUS=<style>: Subject Focus on with the first frame (self-tests and benches)
-        if !Self.focusFromEnvironmentDone, let name = ProcessInfo.processInfo.environment["FRAMESCRUB_FOCUS"] {
-            Self.focusFromEnvironmentDone = true
-            if let style = SubjectFocusStyle(rawValue: name) { setSubjectFocus(style) }
-            startScrubBench()
-            switch ProcessInfo.processInfo.environment["FRAMESCRUB_FOCUS_PANEL"] {   // benches, screenshots
-            case "1": slots.toggleSubjectFocusPanel()
-            case "bench": DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.benchSubjectFocusPanel() }
-            default: break
+        if canUseSubjectFocus, !videoView.vrActive, let name = SubjectFocusRegistration.launchStyle {
+            SubjectFocusRegistration.launchStyle = nil
+            subjectFocus()?.startDiagnostics(core: core, style: SubjectFocusStyle(rawValue: name)) { [weak self] in
+                guard let self, canUseSubjectFocus else { return }
+                slots.toggleSubjectFocusPanel()
             }
         }
-        if isVirtualCutBench, cutBenchRequest > cutBenchPresented, frame.number == core.position,
+        if windowBench.isVirtualCutBench, windowBench.cutBenchRequest > windowBench.cutBenchPresented, frame.number == core.position,
            let cut = virtualCut, cut.playback.pending == nil, let span = cut.playback.activeSpan {
-            let request = cutBenchRequest, start = cutBenchStarted
+            let request = windowBench.cutBenchRequest, start = windowBench.cutBenchStarted
             videoView.onBenchPresented = { [weak self] time in
-                guard let self, cutBenchRequest == request, cutBenchPresented < request else { return }
-                cutBenchPresented = request
+                guard let self, windowBench.cutBenchRequest == request, windowBench.cutBenchPresented < request else { return }
+                windowBench.cutBenchPresented = request
                 let stats = core.readCache?.stats
                 print("virtual-cut: picture request=\(request) span=\(span) ms=\((time - start) * 1000) bytes=\(stats?.bytesFromFile ?? 0) hits=\(stats?.hits ?? 0)/\(stats?.requests ?? 0) reused-index=\(core.indexStatus == .reused)")
             }
         }
-        if isVirtualCutBench, let active = virtualCut?.playback.activeSpan, cutBenchDecodedSpans.insert(active).inserted {
+        if windowBench.isVirtualCutBench, let active = virtualCut?.playback.activeSpan, windowBench.cutBenchDecodedSpans.insert(active).inserted {
             let bytes = core.readCache?.stats.bytesFromFile ?? 0
-            print("virtual-cut: decoded span=\(active) ms=\((CACurrentMediaTime() - cutBenchStarted) * 1000) bytes=\(bytes) reused-index=\(core.indexStatus == .reused)")
+            print("virtual-cut: decoded span=\(active) ms=\((CACurrentMediaTime() - windowBench.cutBenchStarted) * 1000) bytes=\(bytes) reused-index=\(core.indexStatus == .reused)")
         }
         videoView.show(frame, playing: !core.isPaused)
         if let cut = virtualCut, cut.waitingForFirstPicture {
@@ -6324,22 +6857,97 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if filmstripPrewarmFrames.contains(frame.number) {
             prewarmFilmstrip()
         }
+        previewProvider?.resumeAfterPlayback()
         filmstripLoader?.resume()
+        if lastFrame == nil { offerOpeningCrop(frame) }
         lastFrame = frame
+        if highlights != nil || activityAnalysis != nil { reviewDidDisplay(frame) }
         if let index = core.index { vrViewing.requestMotion(at: index.seconds(forPTS: frame.pts)) }
         refreshLowLatency()
         checkSceneCut(frame)
+        signalControlPosition()
         pushPluginState(force: false)
         recomputeAutoColorIfDue(frame)
+        if pendingHomeSheet != nil { presentHomeSheetIfReady() }
+    }
+
+    func releaseSheetPreview(at timestamp: TimeInterval) {
+        guard let press = sheetPress else { return }
+        let id = peekID
+        sheetPress = nil
+        if timestamp - press < 0.32, showsHome, let browser = home?.browser,
+           let entry = browser.selectedEntry, entry.id == id {
+            openHomeContactSheet(entry.url, in: browser.location)
+        }
+    }
+
+    func returnFromSheet() {
+        if let tab = openingSheet ?? sheetReturnTab { showHome(tab: tab) }
+        else if pendingHomeSheet != nil { showHome(tab: folderReturn == nil ? .recent : .folders) }
+    }
+
+    func stepHomeSheet(_ direction: Int) {
+        guard sheetReturnTab != nil, let browser = home?.browser, let url = core.url else { return }
+        let entries = browser.pilotEntries
+        guard let current = entries.firstIndex(where: { $0.url == url }) else { return }
+        var i = current + direction
+        while entries.indices.contains(i) {
+            if homeSource?.canShowContactSheet(entries[i], in: browser.location) == true {
+                openHomeContactSheet(entries[i].url, in: browser.location)
+                return
+            }
+            i += direction
+        }
+        NSSound.beep()
+    }
+
+    private func openHomeContactSheet(_ url: URL, in location: BrowserLocation) {
+        sheetOrigin = showsHome ? home?.browser.selectedEntry.flatMap { home?.browser.previewRect($0.id) } : nil
+        let folder = FileViewClipboard.folder(in: location)
+        open(url, landing: LinkTarget(paused: true), homeFolder: folder,
+             homeFileTabID: folder == nil ? nil : home?.selectedFileTabID) { [weak self] outcome in
+            guard let self else { return }
+            openingSheet = nil
+            guard case .opened = outcome, !showsHome, core.url == url else { return }
+            pendingHomeSheet = url
+            if core.index?.isExact != true { showMessage("Preparing contact sheet…") }
+            presentHomeSheetIfReady()
+        }
+        if openingURL == url { openingSheet = folder == nil ? .recent : .folders }
+    }
+
+    private func presentHomeSheetIfReady() {
+        guard let url = pendingHomeSheet, core.url == url else { return }
+        if core.indexStatus == .failed {
+            pendingHomeSheet = nil
+            showMessage("Contact sheet unavailable without an exact frame index")
+            return
+        }
+        guard lastFrame != nil, core.index?.isExact == true else { return }
+        pendingHomeSheet = nil
+        openLivingGrid()
+        if let grid = livingGrid, !grid.isHidden {
+            sheetReturnTab = folderReturn == nil ? .recent : .folders
+            grid.onStepVideo = { [weak self] step in self?.stepHomeSheet(step) }
+            if let sheetOrigin { grid.reveal(from: sheetOrigin) }
+        }
+        sheetOrigin = nil
     }
 
     func playerStateDidChange(_ player: PlayerCore) {
-        refreshExportRangePrompt()
-        if let frames = exportSheet?.review.summary.frames,
-           core.loopA != frames.lowerBound || core.loopB != frames.upperBound {
-            refreshExportSheet()
+        if pendingHomeSheet != nil { presentHomeSheetIfReady() }
+        if let landing = highlightsLanding, core.cache.isUndecodable(landing.frame) {
+            setPendingTimelinePicture(nil)
+            completeHighlightsLanding(shown: false)
         }
+        if highlights != nil { refreshHighlightsWork() }
+        if core.isPaused { activityAnalysis?.resumeIfPossible() }
+        else { activityAnalysis?.suspend() }
+        if let frame = videoView.awaitingScrubFrame,
+           !core.isPaused || core.position != frame || core.cache.isUndecodable(frame) { cancelSequentialScrub() }
+        activeExports?.rangeChanged()
         virtualCut?.playback.update(sourceTime: core.currentSeconds)
+        signalControlPosition()
         maybeWarmVirtualCut()
         if core.edgeDrag == nil, seekBar.isDraggingMark { seekBar.cancelMarkDrag() }
         videoView.updateFilmSeekPreview(position: core.position, paused: core.isPaused,
@@ -6347,14 +6955,16 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         if core.isPaused != wasPaused || (core.isPaused && pausedFilmstripPrewarmPosition != core.position) {
             prewarmFilmstrip()
         }
+        previewProvider?.resumeAfterPlayback()
         filmstripLoader?.resume()
         videoView.diagnosticPlaybackChanged(playing: !core.isPaused)
         videoView.setVRTransportPlaying(!core.isPaused)
+        if core.isPaused && !wasPaused { videoView.refinePausedFields(at: core.position) }
         refreshLowLatency()
         pushPluginState(force: virtualCut == nil || core.isPaused != wasPaused)
         if core.isPaused != wasPaused {
             wasPaused = core.isPaused
-            if wasPaused, virtualCut == nil { stashSession?.saveProgress() }
+            if wasPaused, virtualCut == nil, !core.isHighlightReview { stashSession?.saveProgress() }
             refreshRestingPlaybackControls()
         }
         if seekBar.alphaValue > 0 { updateSeekBar() }
@@ -6401,7 +7011,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     func player(_ player: PlayerCore, copyImage data: Data, frame: Int, note: String?) {
-        if let onVRBenchCopy { onVRBenchCopy(data, frame); return }
+        if let copy = windowBench.onBenchFrameCopy { copy(data, frame); return }
         let board = NSPasteboard.general
         board.clearContents()
         guard board.setData(data, forType: .png) else { showMessage("Copy failed"); return }
@@ -6410,7 +7020,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     }
 
     func playerDidReachEnd(_ player: PlayerCore) {
-        if virtualCut != nil { return }
+        if virtualCut != nil || core.isHighlightReview { return }
         guard core.config.playlistAutoadvance else { return }
         if let listPlaylist {
             if listPlaylist.next != nil {
@@ -6439,9 +7049,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
             LLPresentation.canInterpolate(frame: frame.number, next: $0.number, start: start, end: end,
                                           playing: !core.isPaused, speed: core.speed, direction: core.direction)
         } ?? false
-        var settings = core.config.lowLatency.forPlayback(playing: !core.isPaused)
+        // LL consumes raw buffers and would replace the corrected picture with a combed one.
+        let correctingFields = core.config.deinterlace && core.info?.interlacedFields != nil
+        var settings = correctingFields ? LowLatencyVideoSettings() : core.config.lowLatency.forPlayback(playing: !core.isPaused)
         if core.config.videoSync == .displayResample { settings.intermediateFrames = 0 }
-        videoView.lowLatency.noiseOnPause = core.config.lowLatency.noiseActive && !settings.noiseActive
+        videoView.lowLatency.noiseOnPause = !correctingFields && core.config.lowLatency.noiseActive && !settings.noiseActive
         var noiseReferences: [TemporalNoiseReference] = []
         if settings.noiseActive {
             // M4 Max/macOS27.2 TNF query: one previous, two next frames. At most three retained references.
@@ -6470,13 +7082,25 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
     }
 
-    func windowDidChangeScreen(_ notification: Notification) { updateScreenPixelSize(); refreshExportSheet() }
-    func windowDidMove(_ notification: Notification) { rememberFrame() }
-    func windowDidResignKey(_ notification: Notification) {
+    func windowDidChangeScreen(_ notification: Notification) { updateScreenPixelSize(); activeExports?.refreshExportSheet() }
+    func windowDidMove(_ notification: Notification) {
+        rememberFrame()
+        refreshViewingCursor()
+    }
+    func windowWillBeginSheet(_ notification: Notification) {
+        showCursorAfterScrub()
         stopViewingCursorHide()
-        helpTransitionKey = nil
+    }
+    func windowDidResignKey(_ notification: Notification) {
+        storyboards.peek(false)
+        sheetPress = nil
+        suspendMouseScrub()
+        if !measuresHighlightsInVisibleWindow {
+            reviews.resignFocus()
+        }
+        stopViewingCursorHide()
         videoView.cancelTrackpadGestures()
-        endHoldSpeed()   // the key-up goes elsewhere
+        keyboard.cancelKeyboardHold(resigningWindow: true)
         videoView.cancelFilmSeekPreview()
         seekBar.cancelInteraction()
         cancelMouseInput()   // and so may a button's release
@@ -6484,19 +7108,45 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         updatePrecisionWheel()
     }
     private func updateViewingVisibility() {
-        homeSource?.setWatchingVisible(showsHome && window?.isVisible == true && window?.isMiniaturized == false
-                                      && window?.occlusionState.contains(.visible) == true)
+        let homeVisible = showsHome && window?.isVisible == true && window?.isMiniaturized == false
+            && window?.occlusionState.contains(.visible) == true
+        if !homeVisible { storyboards.cancelAction() }
+        homeSource?.setWatchingVisible(homeVisible)
         let visible = !isTerminating && !showsHome && failureView.isHidden && window?.isVisible == true
             && window?.isMiniaturized == false && window?.occlusionState.contains(.visible) == true
         core.setViewingVisible(visible)
+        if highlights != nil { refreshHighlightsWork(); refreshConveyorWork() }
         updatePluginAnalysisPolling()
         if visible {
+            resumeInstantReplayIfNeeded()
+            if let review = highlights?.review, let landing = reviewLanding, review.playback.pending == landing.request,
+               seekBar.pendingPicture == nil {
+                moveHighlights(review, request: landing.request)
+            }
+            activityAnalysis?.resumeIfPossible()
+            refreshViewingCursor()
             if !hasShownHome { scheduleHomePreparation() }
             refreshLowLatency()
             prewarmFilmstrip()
             showKeptMiniPosition()
+            previewProvider?.resumeAfterPlayback()
             filmstripLoader?.resume()
         } else {
+            if highlights?.instantReplay != nil { suspendInstantReplay() }
+            else if directorChecking { closeDirector() }
+            else if cameraMosaic != nil { cancelMosaicLanding() }
+            else { cameras.cancelPreparation() }
+            if let review = highlights?.review {
+                review.playback.wantsPlayback = false
+                core.pause()
+                updateHighlightsStatus()
+            }
+            activityRail?.closePreview()
+            activityAnalysis?.suspend()
+            if highlightsLanding != nil { completeHighlightsLanding(shown: false, reportsFailure: false) }
+            cancelSequentialScrub()
+            setPendingTimelinePicture(nil)
+            showCursorAfterScrub()
             stopViewingCursorHide()
             navigationRibbon.clear()
             filmstripLoader?.cancelVisible()
@@ -6506,9 +7156,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
         }
     }
     func windowDidBecomeKey(_ notification: Notification) {
+        if let window, window.attachedSheet == nil, window.firstResponder == nil || window.firstResponder === window,
+           playerInFront, core.index != nil { focusVideo() }
         updatePrecisionWheel()
         updateViewingVisibility()
-        scheduleViewingCursorHide()
+        refreshViewingCursor()
     }
     func windowDidChangeOcclusionState(_ notification: Notification) {
         updateStatsTimer()
@@ -6521,22 +7173,28 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func windowDidEnterFullScreen(_ notification: Notification) {
         seekBar.transport.updateFullscreen(true)
         followFullScreenTitlebar(true)
+        reconcileHomeToolbar()
+        refreshViewingCursor()
         refreshRestingPlaybackControls()
         updatePrecisionWheel()
     }
     func windowWillExitFullScreen(_ notification: Notification) { followFullScreenTitlebar(false) }
     func windowDidExitFullScreen(_ notification: Notification) {
         seekBar.transport.updateFullscreen(false)
+        defer { refreshViewingCursor() }
         // Home shown, full screen, back to the video, out of full screen: the video's window has its title bar again,
         // and its content (the back button, the OSD, the slots' tops) must start below it, not under it.
-        if !showsHome { window?.styleMask.remove(.fullSizeContentView) }
+        if !showsHome {
+            window?.toolbar = nil
+            window?.styleMask.remove(.fullSizeContentView)
+        } else { reconcileHomeToolbar() }
         refreshRestingPlaybackControls()
         updatePrecisionWheel()
     }
     func windowDidResize(_ notification: Notification) {
         rememberFrame()
         if window?.inLiveResize != true { updatePrecisionWheel() }   // the video's rect (a live resize: at its end)
-        if exportSheet != nil { refreshExportSheet() }
+        activeExports?.refreshExportSheet()
     }
     func windowDidEndLiveResize(_ notification: Notification) {
         updatePrecisionWheel()
@@ -6550,7 +7208,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, Player
     func windowDidChangeBackingProperties(_ notification: Notification) {
         updateScreenPixelSize()
         configurePreview()
-        refreshExportSheet()
+        activeExports?.refreshExportSheet()
     }
 
     /// `save-scale=fit` / `export-scale=fit` fit frames into the physical pixels of the window's screen.
@@ -6572,9 +7230,50 @@ extension Modifiers {
 }
 
 private final class PlaybackControlsWindow: NSWindow {
+    var onRemoteInput: ((NSEvent) -> Bool)?
+    private var remoteButtons: Set<Int> = []
+    var onPointerActivity: ((NSEvent.EventType) -> Void)?
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            remoteButtons.remove(event.buttonNumber)
+            if onRemoteInput?(event) == true { remoteButtons.insert(event.buttonNumber); return }
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            if remoteButtons.remove(event.buttonNumber) != nil {
+                if event.type == .leftMouseUp { _ = onRemoteInput?(event) }
+                return
+            }
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            if remoteButtons.contains(event.buttonNumber) { return }
+        case .scrollWheel:
+            if onRemoteInput?(event) == true { return }
+        default: break
+        }
+        let tracksRelease: Bool
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            tracksRelease = NSEvent.pressedMouseButtons != 0
+        case .mouseMoved, .scrollWheel, .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            tracksRelease = false
+        default:
+            super.sendEvent(event)
+            return
+        }
+        onPointerActivity?(event.type)
+        super.sendEvent(event)
+        // AppKit controls and window dragging can consume mouse-up inside a nested tracking loop.
+        if tracksRelease, NSEvent.pressedMouseButtons == 0 { onPointerActivity?(.leftMouseUp) }
+    }
+
+    weak var homeRoot: NSView?
     var onFirstResponderChange: ((NSResponder?, NSResponder?) -> Void)?
 
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        // A delayed browser reload or filter completion can still request focus after
+        // the grid was parked. Preserve the active editor, controls or video instead.
+        if let homeRoot, homeRoot.isHidden, let view = responder as? NSView,
+           view === homeRoot || view.isDescendant(of: homeRoot) { return false }
         let previous = firstResponder
         let accepted = super.makeFirstResponder(responder)
         if previous !== firstResponder { onFirstResponderChange?(previous, firstResponder) }
@@ -6617,9 +7316,9 @@ private final class FolderReadResult: @unchecked Sendable {
 }
 
 extension PlayerWindowController {
-    private func startVirtualCut(_ cut: VirtualCut, timeline: VirtualCutTimeline, key: String,
+    func startVirtualCut(_ cut: VirtualCut, timeline: VirtualCutTimeline, key: String,
                                  catalog: (source: String, card: String)) {
-        virtualCutReturn = nil
+        activeEditor?.forgetOriginal()
         leaveVirtualCut()
         stashOpens += 1
         queueGate.cancel()
@@ -6628,44 +7327,31 @@ extension PlayerWindowController {
         let session = VirtualCutSession(key: key, cut: cut, timeline: timeline)
         session.waitingForFirstPicture = showsHome
         resetPluginAnalysisSource()
-        virtualCut = session
-        virtualCutCatalogLocation = catalog
+        cuts.activate(session, catalog: catalog)
         aspectMode = .noCrop
         videoView.zoomPan.reset()
         seekBar.setCutTimeline(timeline)
         pushPluginState(force: true)
         if showsHome { showMessage("Opening virtual cut…") }
-        let anchor = isVirtualCutBench ? nil : virtualCutAnchors[key]
-        let time = anchor.map { timeline.resume(at: $0) } ?? 0
+        let time = windowBench.isVirtualCutBench ? 0 : cuts.resumeTime(for: session)
         if let request = session.playback.seek(time, playing: true) { moveVirtualCut(session, request) }
     }
 
     private func rememberVirtualCut() {
-        guard !isVirtualCutBench, let session = virtualCut,
-              let anchor = session.playback.timeline.anchor(at: session.playback.position),
-              virtualCutAnchors[session.key] != anchor else { return }
-        if virtualCutAnchors[session.key] == nil, virtualCutAnchors.count >= 128,
-           let victim = virtualCutAnchors.keys.first { virtualCutAnchors.removeValue(forKey: victim) }
-        virtualCutAnchors[session.key] = anchor
-        if let data = try? JSONEncoder().encode(virtualCutAnchors) {
-            UserDefaults.standard.set(data, forKey: "virtual-cut.resume")
-        }
+        if !windowBench.isVirtualCutBench { cuts.remember() }
     }
 
     private func leaveVirtualCut() {
         guard virtualCut != nil else { return }
         navigationRibbon.clear()
         rememberVirtualCut()
-        virtualCut?.scrubOpen?.cancel()
-        virtualCut?.stopWarming()
-        virtualCut = nil
-        virtualCutCatalogLocation = nil
+        cuts.leave()
         seekBar.setCutTimeline(nil)
         stashOpens += 1
         abandonOpening()
     }
 
-    @discardableResult private func seekVirtualCut(to time: Double, continuous: Bool = false) -> Bool {
+    @discardableResult func seekVirtualCut(to time: Double, continuous: Bool = false) -> Bool {
         guard let session = virtualCut else { return false }
         if let request = session.playback.seek(time, playing: session.playback.wantsPlayback) {
             let source = session.playback.timeline.spans[request.location.spanIndex].source
@@ -6673,19 +7359,12 @@ extension PlayerWindowController {
             if session.playback.shouldDeferOpen(request, continuous: continuous,
                                                 loaded: session.loadedSource, opening: session.openingSource) {
                 cancelVirtualSourceOpen(session)
-                session.scrubOpen?.cancel()
-                session.deferredScrub = request
-                core.pause()   // keep play intent, but don't let the old source reach a join
-                updateSeekBar()
-                let work = DispatchWorkItem { [weak self, weak session] in
-                    guard let self, let session, virtualCut === session,
-                          session.deferredScrub == request else { return }
+                session.deferScrub(request) { [weak self, weak session] in
+                    guard let self, let session, virtualCut === session else { return }
                     flushVirtualScrubOpen()
                 }
-                session.scrubOpen = work
-                // A 12 ms cross-join burst used to open once per pulse on the 4K SMB bench.
-                // Give a continuous gesture two 60 Hz frame periods; pointer-up flushes immediately.
-                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(33), execute: work)
+                core.pause()   // keep play intent, but don't let the old source reach a join
+                updateSeekBar()
             } else {
                 moveVirtualCut(session, request)
             }
@@ -6693,16 +7372,14 @@ extension PlayerWindowController {
         return true
     }
 
-    private func flushVirtualScrubOpen() {
+    func flushVirtualScrubOpen() {
         guard !showsHome, let session = virtualCut, let request = session.deferredScrub,
               session.playback.pending == request else { return }
         moveVirtualCut(session, request)
     }
 
     private func cancelVirtualSourceOpen(_ session: VirtualCutSession) {
-        guard session.openingSource != nil else { return }
-        session.openingSource = nil
-        session.openTicket = nil
+        guard session.cancelOpen() else { return }
         stashOpens += 1
         abandonOpening()
     }
@@ -6722,14 +7399,10 @@ extension PlayerWindowController {
     }
 
     private func moveVirtualCut(_ session: VirtualCutSession, _ request: VirtualCutPlayback.Request) {
-        session.scrubOpen?.cancel()
-        session.scrubOpen = nil
-        session.deferredScrub = nil
-        session.awaitingPicture = nil
-        session.retryPictureAfterIndex = nil
-        if isVirtualCutBench {
-            cutBenchRequest += 1
-            cutBenchStarted = CACurrentMediaTime()
+        session.resetMove()
+        if windowBench.isVirtualCutBench {
+            windowBench.cutBenchRequest += 1
+            windowBench.cutBenchStarted = CACurrentMediaTime()
             videoView.onBenchPresented = nil
         }
         let span = session.playback.timeline.spans[request.location.spanIndex]
@@ -6739,24 +7412,22 @@ extension PlayerWindowController {
             finishVirtualCutMove(session, request)
             return
         }
-        session.openingSource = span.source
+        let ticket = session.beginOpen(span.source)
         session.direction = core.direction
         core.pause()
         stashSession?.leave()
         if !session.waitingForFirstPicture { hideHome() }
-        let ticket = UUID()
-        session.openTicket = ticket
         let open: (URL, FileOrigin, PreparedOpen?, DecodedFrame?) -> Void = { [weak self, weak session] url, origin, prepared, landingFrame in
-            guard let self, let session, virtualCut === session, session.openTicket == ticket,
-                  let target = session.playback.pending else { return }
+            guard let self, let session, virtualCut === session,
+                  let target = session.target(for: ticket) else { return }
             let targetSpan = session.playback.timeline.spans[target.location.spanIndex]
             session.loadedSource = nil
             openFile(url, origin: origin, landing: LinkTarget(time: target.location.sourceTime),
                      virtualSource: span.source, virtualBounds: targetSpan.sourceStart..<targetSpan.sourceEnd,
                      warmed: prepared) { [weak self, weak session] outcome in
-                guard let self, let session, virtualCut === session, session.openTicket == ticket,
-                      let latest = session.playback.pending else { return }
-                session.openingSource = nil
+                guard let self, let session, virtualCut === session,
+                      let latest = session.target(for: ticket) else { return }
+                session.cancelOpen()
                 switch outcome {
                 case .opened:
                     session.loadedSource = span.source
@@ -6771,7 +7442,7 @@ extension PlayerWindowController {
            let url = warm.url, let origin = warm.origin {
             warm.preview?.stop()
             session.warm = nil
-            if isVirtualCutBench { cutBenchWarmReused += 1 }
+            if windowBench.isVirtualCutBench { windowBench.cutBenchWarmReused += 1 }
             open(url, origin, prepared, warm.landingFrame)
             return
         }
@@ -6788,8 +7459,8 @@ extension PlayerWindowController {
             }
             let scene = StashScene(id: span.source.locator, paths: [])
             stash.resolve(scene) { [weak self, weak session] result in
-                guard let self, let session, virtualCut === session, session.openTicket == ticket,
-                      let latest = session.playback.pending else { return }
+                guard let self, let session, virtualCut === session,
+                      let latest = session.target(for: ticket) else { return }
                 switch result {
                 case let .file(url), let .stream(url):
                     stashScene = scene
@@ -6818,7 +7489,7 @@ extension PlayerWindowController {
         let frame = min(index.frameNumber(forSeconds: request.location.sourceTime), index.frameNumber(before: span.sourceEnd))
         if let landingFrame, index.isExact, landingFrame.number == frame, landingFrame.pts == index.pts(forFrame: frame) {
             core.cache.insert(landingFrame)
-            if isVirtualCutBench { cutBenchLandingHits += 1 }
+            if windowBench.isVirtualCutBench { windowBench.cutBenchLandingHits += 1 }
         }
         core.seek(toFrame: frame)
         seekBar.filmstripSourceChanged()
@@ -6831,7 +7502,7 @@ extension PlayerWindowController {
         guard session.playback.failed(request) else { return }
         session.awaitingPicture = nil
         session.retryPictureAfterIndex = nil
-        session.openingSource = nil
+        session.cancelOpen()
         session.loadedSource = nil
         core.pause()
         let number = request.location.spanIndex + 1
@@ -6841,7 +7512,7 @@ extension PlayerWindowController {
             window?.title = session.cut.title + " — Virtual Cut"
             osd.show("Fragment \(number) unavailable. \(reason) Return to retry, › to skip.", duration: nil)
         }
-        if isVirtualCutBench { print("virtual-cut: fragment \(number) unavailable: \(reason)") }
+        if windowBench.isVirtualCutBench { print("virtual-cut: fragment \(number) unavailable: \(reason)") }
         updateSeekBar()
     }
 
@@ -6903,63 +7574,75 @@ extension PlayerWindowController {
 }
 
 extension PlayerWindowController {
-    private func removePluginCatalog(_ page: Int) {
-        guard let old = pluginCatalogs.removeValue(forKey: page) else { return }
-        if virtualCutReturn?.catalog.source == old.locationID { seekBar.setCutEdges(nil) }
-        old.stop()
-        refreshPluginCatalogs()
+    private func externalCatalogs() -> (any ExternalCatalogs)? {
+        if let activeCatalogs { return activeCatalogs }
+        guard let make = ExternalCatalogRegistration.make else { return nil }
+        let catalogs = make(self, canShowExternalCatalogs)
+        activeCatalogs = catalogs
+        return catalogs
     }
 
-    private func refreshPluginCatalogs() {
-        homeSource?.catalogs = Dictionary(uniqueKeysWithValues: pluginCatalogs.values.map { ($0.locationID, $0) })
-        if let browser = home?.browser, case let .source(id) = browser.location, id.hasPrefix("plugin-cut:") {
-            if homeSource?.catalogs[id] == nil { browser.show(.source(HomeRecent.source), selecting: nil) }
-            else if showsHome { browser.reload() }
+    private func registerExternalCatalog(_ descriptor: PluginCutCatalog?, from origin: PluginOrigin,
+                                         page: PluginPanel?) -> String? {
+        guard let page, page.pageSource == .settings else { return "catalog requires a configured page" }
+        guard let descriptor else {
+            removePluginCatalog(page.token)
+            return nil
         }
-        homeSource?.refreshSidebar()
+        let configured = Set(globalConfig.plugins.compactMap { PluginOrigin(url: $0.url) })
+        guard descriptor.allowed(from: origin, configured: configured) else {
+            return "catalog endpoint must have the configured page's origin"
+        }
+        guard let catalogs = externalCatalogs() else { return "External catalogs are unavailable." }
+        if let failure = catalogs.register(descriptor, from: origin, page: page.token) { return failure }
+        return canShowExternalCatalogs ? nil : "External catalogs are disabled."
     }
 
-    private func chooseCatalogCut(_ catalog: PluginCatalogSource, id: String, edit: Bool) {
-        catalogOpen?.cancel()
+    private func applyExternalCatalogAvailability() {
+        guard let activeCatalogs else { return }
+        let configured = Set(globalConfig.plugins.compactMap { PluginOrigin(url: $0.url) })
+        activeCatalogs.setEnabled(canShowExternalCatalogs) { token, origin in
+            guard configured.contains(origin), let page = slots.page(withToken: token) else { return false }
+            return page.pageSource == .settings && page.catalogOrigin == origin
+        }
+    }
+
+    private func shutdownExternalCatalogs() {
+        activeCatalogs?.shutdown()
+        activeCatalogs = nil
+        homeSource?.catalogs.removeAll()
+    }
+
+    func removePluginCatalog(_ page: Int) {
+        activeCatalogs?.remove(page: page)
+    }
+
+    private func cancelCatalogRequests() {
+        activeEditor?.cancelReload()
+        activeCatalogs?.cancelOpen()
+    }
+
+    private func invalidateEditor() {
+        seekBar.setCutEdges(nil)
+        activeEditor?.forgetOriginal()
+        activeEditor = nil
+        if let editorOpen, fileOpening.cancellation === editorOpen {
+            abandonOpening()
+            if core.url == nil && !isTerminating { showHome() }
+        }
+    }
+
+    func chooseCatalogCut(_ catalog: PluginCatalogSource, id: String, edit: Bool) {
         guard pluginCatalogs[catalog.page] === catalog else { return }
-        if edit {
-            guard let page = slots.page(withToken: catalog.page) else { return }
-            virtualCutReturn = nil
-            if virtualCut != nil {
-                leaveVirtualCut()
-                closeCore()
-                videoView.clear(blank: true)
-            }
-            hideHome()
-            slots.focus(page: page)
-            page.dispatch(.editVirtualCut(id: id))
-            return
-        }
-        catalogOpen = Task { [weak self, weak catalog] in
-            guard let catalog else { return }
-            do {
-                let (cut, timeline) = try await catalog.cut(id)
-                try Task.checkCancellation()
-                guard let self, pluginCatalogs[catalog.page] === catalog, showsHome,
-                      home?.browser.location == .source(catalog.locationID) else { return }
-                if let reason = catalogCutRefusal(cut, catalog: catalog) {
-                    showMessage(reason, duration: 5)
-                    return
-                }
-                if let page = slots.page(withToken: catalog.page) { slots.hide(page: page) }
-                startVirtualCut(cut, timeline: timeline, key: catalog.locationID + "/" + id, catalog: (catalog.locationID, id))
-            } catch {
-                guard !Task.isCancelled, let self, showsHome else { return }
-                showMessage(error.localizedDescription, duration: 5)
-            }
-        }
+        activeEditor?.cancelReload()
+        activeCatalogs?.choose(catalog, id: id, edit: edit)
     }
 
     private func catalogForCut(_ location: String) -> PluginCatalogSource? {
         pluginCatalogs.values.first { $0.locationID == location }
     }
 
-    private func catalogCutRefusal(_ cut: VirtualCut, catalog: PluginCatalogSource) -> String? {
+    func catalogCutRefusal(_ cut: VirtualCut, catalog: PluginCatalogSource) -> String? {
         let files = cut.ranges.filter { $0.source.kind == .file }.map { URL(filePath: $0.source.locator) }
         if !files.isEmpty, pluginPolicy.decision(forOpening: files, from: catalog.origin) != .allowed {
             return "Allow this plugin to open local videos before playing this cut."
@@ -6972,145 +7655,173 @@ extension PlayerWindowController {
         return nil
     }
 
-    private func selectVirtualCutFragment(_ span: Int) {
-        guard let session = virtualCut, let location = virtualCutCatalogLocation,
-              let catalog = catalogForCut(location.source), let page = slots.page(withToken: catalog.page),
-              let anchor = session.playback.timeline.editAnchor(span: span, currentTime: session.playback.position) else {
+    private func configureCutEditing() {
+        homeSource?.canEditCuts = canEditCuts
+        guard canEditCuts else {
+            seekBar.onEditFragment = nil
+            invalidateEditor()
+            return
+        }
+        seekBar.onEditFragment = { [weak self] span in self?.editor()?.select(span: span) }
+    }
+}
+
+extension PlayerWindowController: ExportToolsHost {
+    func exportCameraOrientation() -> (@Sendable (Double) -> SIMD4<Float>?)? {
+        vrViewing.orientationReader()
+    }
+}
+
+extension PlayerWindowController: MarkEditingHost {
+    var canDragTimelineMarks: Bool { virtualCut == nil }
+    func prepareMarkPositionChange() { positionWillMove() }
+    func cancelDeviceInputForMarkEdit() { cancelEditingControllerInput() }
+}
+
+extension PlayerWindowController: ExternalCatalogHost {
+    func externalCatalogRetired(_ catalog: PluginCatalogSource) {
+        if activeEditor?.original?.catalog.source == catalog.locationID { invalidateEditor() }
+    }
+
+    func externalCatalogSourcesChanged(_ sources: [String: PluginCatalogSource]) {
+        guard let source = homeSource else { return }
+        let previous = source.catalogs
+        source.catalogs = sources
+        if let browser = home?.browser, case let .source(id) = browser.location,
+           let previousCatalog = previous[id], previousCatalog !== sources[id] {
+            if sources[id] == nil { browser.show(.source(HomeRecent.source), selecting: nil) }
+            else if showsHome { browser.reload() }
+        }
+        source.refreshSidebar()
+    }
+
+    func isBrowsingExternalCatalog(_ catalog: PluginCatalogSource) -> Bool {
+        showsHome && home?.browser.location == .source(catalog.locationID)
+    }
+
+    func playExternalCatalogCut(_ cut: VirtualCut, timeline: VirtualCutTimeline,
+                                id: String, catalog: PluginCatalogSource) {
+        if let reason = catalogCutRefusal(cut, catalog: catalog) {
+            showMessage(reason, duration: 5)
+            return
+        }
+        if let page = slots.page(withToken: catalog.page) { slots.hide(page: page) }
+        startVirtualCut(cut, timeline: timeline, key: catalog.locationID + "/" + id, catalog: (catalog.locationID, id))
+    }
+
+    func editExternalCatalogCut(_ catalog: PluginCatalogSource, id: String) {
+        guard editor() != nil else { showMessage("The cut editor is unavailable."); return }
+        guard let page = slots.page(withToken: catalog.page) else { return }
+        activeEditor?.forgetOriginal()
+        seekBar.setCutEdges(nil)
+        if virtualCut != nil {
+            leaveVirtualCut()
+            closeCore()
+            videoView.clear(blank: true)
+        }
+        hideHome()
+        slots.focus(page: page)
+        page.dispatch(.editVirtualCut(id: id))
+    }
+}
+
+extension PlayerWindowController: CutEditorHost {
+    var editingCatalog: VirtualCutLifecycle.Catalog? { cuts.catalog }
+    var editableDuration: Double? { virtualCut == nil && !showsHome ? core.durationSeconds : nil }
+
+    func owningCatalog(_ location: String, request: PluginRequest, origin: PluginOrigin) -> PluginCatalogSource? {
+        guard canEditCuts, let catalog = catalogForCut(location),
+              catalog.page == request.page, catalog.origin == origin else { return nil }
+        return catalog
+    }
+
+    func answerEditor(_ request: PluginRequest, failure: String?) {
+        if let failure { pluginFailed(request, failure) } else { pluginDone(request) }
+    }
+
+    func showEditEdges(_ edges: VirtualCutFragmentEdges?) {
+        seekBar.setCutEdges(edges)
+        if edges != nil { revealSeekBar() }
+    }
+
+    func editFragment(_ range: String, in location: VirtualCutLifecycle.Catalog) {
+        guard let session = virtualCut, let catalog = catalogForCut(location.source),
+              let page = slots.page(withToken: catalog.page) else {
             showMessage("The cut editor is unavailable.")
             return
         }
         session.playback.wantsPlayback = false
         core.pause()
         slots.focus(page: page)
-        page.dispatch(.editVirtualCut(id: location.card, rangeID: anchor.rangeID))
+        page.dispatch(.editVirtualCut(id: location.card, rangeID: range))
     }
 
-    private func openVirtualCutOriginal(rangeID: String?, request: PluginRequest, origin: PluginOrigin) {
-        let previous = virtualCutReturn
-        guard let session = virtualCut ?? previous?.session,
-              let location = virtualCutCatalogLocation ?? previous?.catalog,
-              let catalog = catalogForCut(location.source), catalog.page == request.page, catalog.origin == origin,
-              session.playback.pending == nil else {
-            pluginFailed(request, "No cut from this editor is available.")
-            return
-        }
-        let timeline = session.playback.timeline
-        let time = previous?.time ?? session.playback.position
-        let anchor = rangeID.map { timeline.editAnchor(rangeID: $0, currentTime: time) } ?? timeline.anchor(at: time)
-        guard let anchor, let range = session.cut.ranges.first(where: { $0.id == anchor.rangeID }) else {
-            pluginFailed(request, "This fragment is no longer in the open cut.")
-            return
-        }
-        let context = CutEditContext(session: session, catalog: location, anchor: anchor,
-                                     source: range.source, time: timeline.resume(at: anchor))
+    func openOriginal(_ context: CutEditContext, completion: @escaping (String?) -> Void) {
         leaveVirtualCut()
         seekBar.setCutEdges(nil)
         core.pause()
-        virtualCutReturn = context
-        catalogOpen?.cancel()
+        activeCatalogs?.cancelOpen()
         stashOpens += 1
         abandonOpening()
         let open: (URL, FileOrigin) -> Void = { [weak self] url, origin in
             guard let self else { return }
-            guard virtualCutReturn?.token == context.token else {
-                pluginFailed(request, "Opening the original was superseded.")
+            guard activeEditor?.original?.token == context.token else {
+                completion("Opening the original was superseded.")
                 return
             }
-            openFile(url, origin: origin, landing: LinkTarget(time: anchor.sourceTime),
-                     contextVersion: range.source.version) { [weak self] outcome in
+            openFile(url, origin: origin, landing: LinkTarget(time: context.anchor.sourceTime),
+                     contextVersion: context.source.version) { [weak self] outcome in
                 guard let self else { return }
-                if outcome == .opened, virtualCutReturn?.token == context.token {
+                if outcome == .opened, activeEditor?.original?.token == context.token {
                     core.pause()
-                    virtualCutReturn?.originalReady = true
-                    pluginDone(request)
+                    completion(nil)
                 } else if case let .failed(failure) = outcome {
-                    pluginFailed(request, failure.reason)
+                    completion(failure.reason)
                 } else {
-                    pluginFailed(request, "Opening the original was superseded.")
+                    completion("Opening the original was superseded.")
                 }
             }
         }
-        switch range.source.kind {
+        switch context.source.kind {
         case .file:
-            open(URL(filePath: range.source.locator), .plain)
+            open(URL(filePath: context.source.locator), .plain)
         case .stream:
-            if let url = URL(string: range.source.locator) { open(url, .plain) }
-            else { pluginFailed(request, "The original stream URL is invalid.") }
+            if let url = URL(string: context.source.locator) { open(url, .plain) }
+            else { completion("The original stream URL is invalid.") }
         case .scene:
             guard let stash = makeStashSession() else {
-                pluginFailed(request, "Configure the scene server in Settings.")
+                completion("Configure the scene server in Settings.")
                 return
             }
-            let scene = StashScene(id: range.source.locator, paths: [])
+            let scene = StashScene(id: context.source.locator, paths: [])
             stash.resolve(scene) { [weak self] result in
                 guard let self else { return }
                 switch result {
                 case let .file(url), let .stream(url):
-                    if virtualCutReturn?.token == context.token { stashScene = scene }
+                    if activeEditor?.original?.token == context.token { stashScene = scene }
                     open(url, .stash(sceneID: scene.id, hasQueue: false))
                 case let .failed(failure):
-                    pluginFailed(request, failure.reason)
+                    completion(failure.reason)
                 }
             }
         }
     }
 
-    private func returnToVirtualCut(revision: String?, request: PluginRequest, origin: PluginOrigin) {
-        guard virtualCut == nil, let context = virtualCutReturn,
-              let catalog = catalogForCut(context.catalog.source), catalog.page == request.page, catalog.origin == origin else {
-            pluginFailed(request, "There is no original context to return from.")
-            return
-        }
-        guard let revision, revision != context.session.cut.revision else {
-            restoreVirtualCut(context.session, context: context)
-            pluginDone(request)
-            return
-        }
-        catalogOpen?.cancel()
-        catalogOpen = Task { [weak self, weak catalog] in
-            guard let self, let catalog else { return }
-            do {
-                let (cut, timeline) = try await catalog.cut(context.catalog.card)
-                try Task.checkCancellation()
-                guard virtualCutReturn?.token == context.token, pluginCatalogs[catalog.page] === catalog else {
-                    pluginFailed(request, "Returning to the cut was superseded.")
-                    return
-                }
-                guard cut.revision == revision else {
-                    pluginFailed(request, "The cut changed again. Reload the editor and try returning.")
-                    return
-                }
-                if let reason = catalogCutRefusal(cut, catalog: catalog) {
-                    pluginFailed(request, reason)
-                    return
-                }
-                let session = VirtualCutSession(key: context.session.key, cut: cut, timeline: timeline)
-                session.playback.loops = context.session.playback.loops
-                restoreVirtualCut(session, context: context)
-                pluginDone(request)
-            } catch {
-                pluginFailed(request, Task.isCancelled ? "Returning to the cut was superseded." : error.localizedDescription)
-            }
-        }
-    }
-
-    private func restoreVirtualCut(_ session: VirtualCutSession, context: CutEditContext) {
+    func restoreVirtualCut(_ session: VirtualCutSession, context: CutEditContext) {
         seekBar.setCutEdges(nil)
-        virtualCutReturn = nil
+        activeEditor?.forgetOriginal()
         if let catalog = catalogForCut(context.catalog.source), let page = slots.page(withToken: catalog.page) {
             slots.hide(page: page)
         }
         session.loadedSource = nil
-        virtualCutCatalogLocation = context.catalog
         resetPluginAnalysisSource()
-        virtualCut = session
+        cuts.activate(session, catalog: context.catalog)
         aspectMode = .noCrop
         videoView.zoomPan.reset()
         seekBar.setCutTimeline(session.playback.timeline)
         pushPluginState(force: true)
         let timeline = session.playback.timeline
-        let sameSource = session.cut.ranges.contains { $0.id == context.anchor.rangeID && $0.source == context.source }
-        let time = sameSource ? timeline.resume(at: context.anchor, fallback: context.time) : min(context.time, timeline.duration)
+        let time = timeline.resume(at: context.anchor, source: context.source, fallback: context.time)
         if let request = session.playback.seek(time, playing: false) { moveVirtualCut(session, request) }
     }
 }
@@ -7164,7 +7875,7 @@ extension PlayerWindowController {
         guard let url = warm.url, !warm.preparationStarted, !showsHome, core.allowsBackgroundPreview,
               window?.occlusionState.contains(.visible) == true else { return }
         warm.preparationStarted = true
-        if isVirtualCutBench { cutBenchWarmStarts += 1 }
+        if windowBench.isVirtualCutBench { windowBench.cutBenchWarmStarts += 1 }
         let read = core.preparation(for: url, cancellation: warm.cancellation, expectedVersion: warm.source.version)
         Task { [weak self, weak session, weak warm] in
             let prepared: PreparedOpen? = await withCheckedContinuation { continuation in
@@ -7203,6 +7914,7 @@ extension PlayerWindowController {
             guard let self, let warm, virtualCut?.warm === warm else { return }
             warm.preview?.stop()
             warm.preview = nil
+            previewProvider?.resumeAfterPlayback()
             filmstripLoader?.resume()
         }
         let seconds: Double
@@ -7212,1646 +7924,55 @@ extension PlayerWindowController {
     }
 }
 
+
+// Window probes exercise production paths while keeping mutable implementation details private.
 extension PlayerWindowController {
-    static func runVRPlaybackBench() -> Never {
-        setbuf(stdout, nil)
-        guard let flag = CommandLine.arguments.firstIndex(of: "--fixture"),
-              CommandLine.arguments.indices.contains(flag + 1) else { exit(EXIT_FAILURE) }
-        let path = CommandLine.arguments[flag + 1]
-        let url = URL(string: path).flatMap { $0.scheme == "http" || $0.scheme == "https" ? $0 : nil }
-            ?? URL(fileURLWithPath: path)
-        let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
-        app.finishLaunching()
-        var config = Config()
-        config.autoplay = false
-        config.volume = 0
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let competitionMode = CommandLine.arguments.firstIndex(of: "--vr-competition").flatMap {
-            CommandLine.arguments.dropFirst($0 + 1).first
-        }
-        let exportDirectory = temporary.appendingPathExtension("frames")
-        let checkCaptures = CommandLine.arguments.contains("--check-vr-capture")
-        let checkRecovery = CommandLine.arguments.contains("--check-vr-presentation-recovery")
-        let checkControls = CommandLine.arguments.contains("--check-vr-controls")
-        let expectedProjection = CommandLine.arguments.firstIndex(of: "--expect-vr-projection").flatMap {
-            CommandLine.arguments.dropFirst($0 + 1).first
-        }
-        if checkCaptures {
-            config.frameDirectory = exportDirectory.path
-            config.frameFormat = .png
-        }
-        if let competitionMode {
-            guard ["foreground", "preview", "export", "both"].contains(competitionMode) else {
-                fputs("Expected foreground, preview, export or both for --vr-competition\n", stderr)
-                exit(EXIT_FAILURE)
-            }
-            config.frameDirectory = exportDirectory.path
-            config.frameFormat = .png
-            config.exportScale = .width(3840)
-            config.navigationFilmstrip = false
-        }
-        let controller = PlayerWindowController(config: config, inputMap: InputMap(),
-            preferences: PreferencesStore(config: config, url: temporary.appendingPathExtension("conf")),
-            folderColors: FolderColors(url: nil), folderSorts: FolderSorts(url: nil), unreadable: UnreadableFiles(),
-            resumeStore: ResumeStore(url: temporary))
-        controller.showWindow(nil)
-        guard let window = controller.window else { exit(EXIT_FAILURE) }
-        window.level = .floating
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        window.orderFrontRegardless()
-        app.activate(ignoringOtherApps: true)
-
-        Task { @MainActor in
-            @MainActor func wait(for condition: @MainActor () -> Bool) async -> Bool {
-                let deadline = ProcessInfo.processInfo.systemUptime + 8
-                repeat {
-                    if condition() { return true }
-                    try? await Task.sleep(for: .milliseconds(5))
-                } while ProcessInfo.processInfo.systemUptime < deadline
-                return false
-            }
-            func require(_ condition: Bool, _ message: String) {
-                guard condition else { fputs("VR playback bench: \(message)\n", stderr); exit(EXIT_FAILURE) }
-            }
-            let view = controller.videoView
-            let began = ProcessInfo.processInfo.systemUptime
-            view.benchDropNextVRPresentation = checkRecovery
-            controller.open(url)
-            let decoded = await wait { controller.core.index?.isExact == true && controller.lastFrame != nil }
-            require(decoded, "VR fixture did not decode")
-            if checkControls {
-                // Exercise post-first-picture recognition and the AppKit controls even on a locked display.
-                controller.vrViewing.pictureShown()
-                let recognized = await wait {
-                    guard let projection = controller.vrViewing.source?.format.projection else { return false }
-                    return view.vrActive && (expectedProjection == nil || projection.rawValue == expectedProjection)
-                }
-                require(recognized, "automatic recognition chose the wrong projection")
-                let transport = controller.seekBar.transport
-                let point = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-                func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat? = nil, modifiers: NSEvent.ModifierFlags = .option) -> NSEvent {
-                    NSEvent.mouseEvent(with: type, location: .init(x: x, y: y ?? point.y), modifierFlags: modifiers,
-                                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                      context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-                }
-                func press(_ key: String, code: UInt16) {
-                    let event = NSEvent.keyEvent(with: .keyDown, location: point, modifierFlags: [.command, .control],
-                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-                        characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
-                    view.keyDown(with: event)
-                }
-                let looking = VRViewpoint(yaw: 30, pitch: -15, verticalFOV: 42)
-                controller.vrViewing.restore(looking)
-                view.mouseDown(with: mouse(.leftMouseDown, x: point.x))
-                view.mouseDragged(with: mouse(.leftMouseDragged, x: point.x + 35))
-                view.mouseUp(with: mouse(.leftMouseUp, x: point.x + 35))
-                let tilted = controller.vrViewing.state.viewpoint
-                require(tilted.roll > 0 && tilted.yaw == looking.yaw && tilted.pitch == looking.pitch,
-                        "Option drag did not tilt the horizon independently")
-                var menuTimes: [Double] = []
-                for _ in 0..<5 {
-                    let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-                    guard let menu = transport.makeVRMenu?() as? VRMenu else { exit(EXIT_FAILURE) }
-                    menu.menuNeedsUpdate(menu)
-                    menuTimes.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1_000_000)
-                    require(menu.items.contains { $0.attributedTitle?.string.contains("⌃⌘6") == true },
-                            "the transport's VR menu did not show the level shortcut")
-                }
-                press("6", code: 22)
-                require(controller.vrViewing.state.viewpoint == looking, "level changed more than horizon tilt")
-                view.mouseDown(with: mouse(.leftMouseDown, x: point.x, modifiers: .shift))
-                view.mouseDragged(with: mouse(.leftMouseDragged, x: point.x, y: point.y + 35, modifiers: .shift))
-                view.mouseUp(with: mouse(.leftMouseUp, x: point.x, y: point.y + 35, modifiers: .shift))
-                var raised = controller.vrViewing.state.viewpoint
-                require(raised.viewerHeight > 0, "Shift drag up did not raise the viewer")
-                let draggedHeight = raised.viewerHeight
-                raised.viewerHeight = 0
-                require(raised == looking, "Shift drag changed the orientation or zoom")
-                press("8", code: 28)
-                require(abs(controller.vrViewing.state.viewpoint.viewerHeight - draggedHeight + VRViewpoint.heightStep) < 1e-9,
-                        "Lower viewer shortcut did not move by one step")
-                press("7", code: 26)
-                require(abs(controller.vrViewing.state.viewpoint.viewerHeight - draggedHeight) < 1e-9,
-                        "Raise viewer shortcut did not move by one step")
-                guard let heightMenu = transport.makeVRMenu?() as? VRMenu else { exit(EXIT_FAILURE) }
-                heightMenu.menuNeedsUpdate(heightMenu)
-                guard let resetHeight = heightMenu.items.first(where: { $0.title.hasPrefix("Viewer Height (") })?
-                        .submenu?.item(withTitle: "Reset Height"), resetHeight.isEnabled,
-                      let resetAction = resetHeight.action else {
-                    require(false, "transport did not expose the height reset")
-                    return
-                }
-                require(NSApp.sendAction(resetAction, to: resetHeight.target, from: resetHeight), "height reset menu action failed")
-                require(controller.vrViewing.state.viewpoint == looking, "height reset changed the orientation or zoom")
-                let initialProjection = controller.vrViewing.source?.format.projection
-                _ = transport.fittingWidth(490)
-                let controls = transport.keyboardButtons
-                require(controls.contains { $0.title == "180°" } && controls.contains { $0.title == "360°" },
-                        "wide transport did not expose both VR projections")
-                controls.first { $0.accessibilityLabel() == "Reset VR view" }?.performClick(nil)
-                require(controller.vrViewing.state.viewpoint == VRViewpoint(), "transport reset did not recenter the view")
-                if controller.vrViewing.source?.format.stereoLayout != .mono {
-                    let eye = controller.vrViewing.state.eye
-                    controls.first { $0.accessibilityLabel()?.hasPrefix("Switch VR eye") == true }?.performClick(nil)
-                    require(controller.vrViewing.state.eye != eye, "transport did not switch to the other eye")
-                }
-                let alternate: VRProjection = initialProjection == .equirectangular180 ? .equirectangular360 : .equirectangular180
-                controls.first { $0.title == (alternate == .equirectangular180 ? "180°" : "360°") }?.performClick(nil)
-                require(controller.vrViewing.source?.format.projection == alternate, "transport did not switch projection")
-                press("0", code: 29)
-                require(controller.vrViewing.source?.format.projection == initialProjection, "Auto did not return to the detected projection")
-                controller.vrViewing.restore(looking)
-                _ = transport.fittingWidth(300)
-                require(transport.keyboardButtons.contains { $0.accessibilityLabel() == "VR viewing options" }
-                        && !transport.keyboardButtons.contains { $0.title == "180°" }, "compact transport did not preserve its VR menu")
-                press("3", code: 20)
-                require(!view.vrActive && transport.keyboardButtons.contains { $0.accessibilityLabel() == "VR viewing options" },
-                        "ordinary view kept VR active or made its menu unreachable")
-                press("0", code: 29)
-                require(view.vrActive && controller.vrViewing.state.viewpoint == looking, "Auto did not restore the VR view")
-                print("VR format and controls passed. Menu update CPU ms (first, returns): \(menuTimes.map { String(format: "%.3f", $0) }.joined(separator: ", "))")
-                controller.shutdown()
-                exit(EXIT_SUCCESS)
-            }
-            if let flag = CommandLine.arguments.firstIndex(of: "--cut-fixture"),
-               CommandLine.arguments.indices.contains(flag + 1), url.isFileURL {
-                let flatURL = URL(fileURLWithPath: CommandLine.arguments[flag + 1])
-                let sources = try? await Task.detached(priority: .utility) {
-                    try [url, flatURL].map { source in
-                        let cache = try ReadCache(url: source, budgetBytes: 0)
-                        defer { cache.close() }
-                        return VirtualCutSource(kind: .file, locator: source.path, version: try VirtualCutMediaVersion.read(from: cache))
-                    }
-                }.value
-                guard let sources else { exit(EXIT_FAILURE) }
-                let cut = VirtualCut(id: "vr-check", title: "VR check", revision: "1", ranges: [
-                    .init(id: "first", source: sources[0], start: 0, end: 1),
-                    .init(id: "middle", source: sources[1], start: 0, end: 1),
-                    .init(id: "last", source: sources[0], start: 1.25, end: 2.5),
-                ])
-                guard let timeline = cut.timeline else { exit(EXIT_FAILURE) }
-                controller.isVirtualCutBench = true
-                controller.startVirtualCut(cut, timeline: timeline, key: cut.id, catalog: ("bench", cut.id))
-                let first = await wait { controller.virtualCut?.playback.activeSpan == 0 && view.presentedVRView != nil }
-                require(first, "initial VR cut source did not activate")
-                controller.runInput(.cyclePause, from: .menu)
-                controller.vrViewing.restore(.init(yaw: 30, pitch: -12, verticalFOV: 42))
-                let cutView = controller.vrViewing.state.viewpoint
-                let previousPresentation = controller.cutBenchPresented
-                _ = controller.seekVirtualCut(to: 1.2)
-                let middle = await wait {
-                    controller.virtualCut?.playback.activeSpan == 1 && !view.vrActive
-                        && controller.cutBenchPresented > previousPresentation
-                }
-                require(middle, "ordinary cut source did not switch out of VR")
-                _ = controller.seekVirtualCut(to: 2.2)
-                let last = await wait {
-                    controller.virtualCut?.playback.activeSpan == 2 && view.vrActive
-                        && view.presentedVRView?.view.viewpoint == cutView
-                }
-                require(last, "returning to the VR source in a cut lost its view")
-                _ = controller.seekVirtualCut(to: 1.2)
-                _ = controller.seekVirtualCut(to: 2.2)
-                let rapid = await wait {
-                    controller.virtualCut?.playback.activeSpan == 2 && view.presentedVRView?.view.viewpoint == cutView
-                }
-                require(rapid, "superseded cut source replaced the latest view")
-                print("VR → ordinary → VR cut restored and presented the first source's view after sequential and rapid switches.")
-                controller.shutdown()
-                exit(EXIT_SUCCESS)
-            }
-            window.makeKeyAndOrderFront(nil)
-            window.orderFrontRegardless()
-            app.activate(ignoringOtherApps: true)
-            let opened = await wait {
-                guard let presented = view.presentedVRView else { return false }
-                return expectedProjection == nil || expectedProjection == presented.view.source.format.projection.rawValue
-            }
-            require(opened, "VR fixture did not present (active \(view.vrActive), occlusion \(window.occlusionState), viewport \(view.viewportPixels), link idle \(view.vrLinkIsIdle))")
-            if CommandLine.arguments.contains("--camera-motion") {
-                let stabilized = await wait {
-                    view.presentedVRView?.view.source.format.projection == .mesh && view.presentedVRView?.view.cameraOrientation != nil
-                }
-                require(stabilized, "presented mesh frame did not use camera motion")
-            }
-            let idle = await wait { view.vrLinkIsIdle }
-            require(idle, "paused VR display link did not settle")
-            let firstReady = (ProcessInfo.processInfo.systemUptime - began) * 1000
-            // Exact-index promotion may replace the provisional frame even after its drawable presents.
-            // Measure the drag against the buffer the exact timeline is actually retaining.
-            let retained = await wait {
-                guard controller.core.isPaused, controller.core.displayedFrame == controller.core.position,
-                      let cached = controller.core.cache.frame(controller.core.position),
-                      let delivered = controller.lastFrame, let presented = view.presentedCapture else { return false }
-                return delivered.pixelBuffer === cached.pixelBuffer && presented.frame.pixelBuffer === cached.pixelBuffer
-            }
-            require(retained, "exact-index picture did not settle before dragging")
-            guard let original = controller.lastFrame else { exit(EXIT_FAILURE) }
-            let point = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-            func event(_ type: NSEvent.EventType, at point: CGPoint) -> NSEvent {
-                NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
-                                   pressure: 1)!
-            }
-            if checkRecovery {
-                require(!view.benchDropNextVRPresentation, "first projection was not dropped")
-                let previous = controller.vrViewing.state
-                let hasSecondEye = view.presentedVRView?.view.source.format.stereoLayout != .mono
-                if hasSecondEye { controller.vrViewing.chooseEye(.right) }
-                let turned = VRViewpoint(yaw: 30, pitch: -15)
-                controller.vrViewing.restore(turned)
-                let gesture = event(.leftMouseUp, at: point)
-                view.smartMagnify(with: gesture)
-                let closer = controller.vrViewing.state.viewpoint
-                require(closer.yaw == turned.yaw && closer.pitch == turned.pitch && closer.verticalFOV < turned.verticalFOV,
-                        "Smart Zoom moved the viewing direction")
-                view.smartMagnify(with: gesture)
-                let standard = controller.vrViewing.state.viewpoint
-                require(standard.yaw == turned.yaw && standard.pitch == turned.pitch && abs(standard.verticalFOV - turned.verticalFOV) < 1e-6,
-                        "second Smart Zoom did not restore standard FOV")
-                let scaleMode = view.scaleMode
-                view.scaleMode = .lanczos
-                controller.vrViewing.restore(.init(verticalFOV: 20))
-                let upscaled = await wait { view.presentedVRView?.view.viewpoint.verticalFOV == 20 && view.vrLinkIsIdle }
-                require(upscaled && view.scalerText.contains("Lanczos"), "VR zoom did not use the configured 2D upscaler")
-                view.scaleMode = .bilinear
-                let bilinear = await wait { view.scalerText == "VR · Bilinear projection" && view.vrLinkIsIdle }
-                require(bilinear, "changing to bilinear did not redraw the paused VR view")
-                view.scaleMode = scaleMode
-                controller.runInput(.zoomReset, from: .menu)
-                require(controller.vrViewing.state.viewpoint == VRViewpoint(), "Command-0 did not restore the forward view")
-                require(!hasSecondEye || controller.vrViewing.state.eye == .right, "zoom changed the selected eye")
-                let stable = await wait { view.presentedVRView?.view.viewpoint == VRViewpoint() && view.vrLinkIsIdle }
-                require(stable, "zoom reset did not present and settle")
-                view.benchDropNextVRPresentation = true
-                controller.vrViewing.restore(turned)
-                let retried = await wait { !view.benchDropNextVRPresentation && view.presentedVRView?.view.viewpoint == turned && view.vrLinkIsIdle }
-                require(retried, "visible paused draw did not recover from a dropped presentation")
-                window.orderOut(nil)
-                let hidden = await wait { !window.occlusionState.contains(.visible) && view.vrLinkIsIdle }
-                require(hidden, "window did not become occluded")
-                controller.vrViewing.chooseEye(previous.eye)
-                controller.vrViewing.restore(previous.viewpoint)
-                require(view.vrLinkIsIdle, "pending render woke an occluded paused window")
-                window.orderFrontRegardless()
-                let revealed = await wait {
-                    view.presentedVRView?.view.viewpoint == previous.viewpoint && view.vrLinkIsIdle
-                }
-                require(revealed && controller.lastFrame?.pixelBuffer === original.pixelBuffer,
-                        "revealing the window did not redraw and park the retained frame")
-                print("Smart Zoom, Command-0, dropped paused presentation, occlusion recovery and idle link passed.")
-            }
-            if checkCaptures {
-                let captured = await controller.checkPresentedVRCaptures(wait: wait)
-                require(captured, "Save/Copy did not reproduce the presented PTS, framing and camera orientation")
-                print("Save/Copy matched the confirmed N and N+1 PTS, view and rendered pixels.")
-                controller.shutdown()
-                exit(EXIT_SUCCESS)
-            }
-            var cpu: [Double] = []
-            var wall: [Double] = []
-            for round in 0..<30 {
-                let dx: CGFloat = round.isMultiple(of: 2) ? 48 : -48
-                let moved = CGPoint(x: point.x + dx, y: point.y + 12)
-                let previous = controller.vrViewing.state.viewpoint
-                let down = event(.leftMouseDown, at: point)
-                let drag = event(.leftMouseDragged, at: moved)
-                let up = event(.leftMouseUp, at: moved)
-                let start = ProcessInfo.processInfo.systemUptime
-                let cpuStart = StartupTrace.threadCPU()
-                view.mouseDown(with: down)
-                view.mouseDragged(with: drag)
-                view.mouseUp(with: up)
-                cpu.append(StartupTrace.threadCPU() - cpuStart)
-                let current = controller.vrViewing.state.viewpoint
-                require(current != previous, "drag did not move the view")
-                let displayed = await wait { view.presentedVRView?.view.viewpoint == current }
-                require(displayed, "drag did not redraw the paused frame")
-                wall.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
-                require(controller.lastFrame?.pixelBuffer === original.pixelBuffer, "drag replaced the decoded picture")
-            }
-            let viewpoint = controller.vrViewing.state.viewpoint
-            controller.runInput(.frameStep, from: .menu)
-            let stepped = await wait { view.presentedVRView?.pts != original.pts && view.presentedVRView != nil }
-            require(stepped && view.presentedVRView?.view.viewpoint == viewpoint, "frame step lost the viewing angle")
-            let playbackStart = controller.core.position
-            let skipStart = view.skippedFrames
-            let sampleCount = CommandLine.arguments.contains("--playback-sample") ? 60 : 3
-            let playbackBegan = ProcessInfo.processInfo.systemUptime
-            controller.core.play()
-            let played = await wait { controller.core.position >= playbackStart + sampleCount }
-            require(played, "playback did not wake the paused display link")
-            controller.core.pause()
-            let playbackDuration = ProcessInfo.processInfo.systemUptime - playbackBegan
-            if sampleCount > 3 {
-                print(String(format: "VR playback advanced %d frames in %.3f s, %d decoded deliveries superseded before drawing",
-                             controller.core.position - playbackStart, playbackDuration, view.skippedFrames - skipStart))
-            }
-            let settled = await wait { view.vrLinkIsIdle }
-            require(settled, "display link kept running after re-pausing")
-            let pixelSize = view.viewportPixels
-            require(controller.captureVRView(seconds: controller.core.currentSeconds)?.pixelSize == pixelSize,
-                    "capture does not use the viewport backing size")
-
-            if let competitionMode {
-                guard let index = controller.core.index else { exit(EXIT_FAILURE) }
-                let player = controller.core
-                let preview = competitionMode == "preview" || competitionMode == "both"
-                let exporting = competitionMode == "export" || competitionMode == "both"
-                controller.filmstripLoader?.stop()
-                controller.filmstripLoader = nil
-                player.seek(toFrame: 0)
-                let ready = await wait { view.presentedVRView?.pts == index.pts(forFrame: 0) }
-                require(ready, "competition start frame did not present")
-                if preview {
-                    controller.hover(0.1)
-                    let available = await wait { controller.previewImage != nil && controller.hoverOriginal != nil }
-                    require(available, "competition hover unavailable")
-                }
-                // Hold the sampled timeline image while the synthetic look events run. The OS pointer
-                // can be over another window, which would otherwise dismiss a simulated hover.
-                let hoverSample = preview ? controller.hoverOriginal : nil
-                let end = min(89, index.frameCount - 1)
-                let start = ProcessInfo.processInfo.systemUptime
-                if exporting {
-                    player.setLoop(seconds: 0...index.seconds(forFrame: end))
-                    player.startExport(selection: .all, view: controller.captureVRView(seconds: 0),
-                                       cameraOrientation: controller.vrViewing.orientationReader())
-                    require(player.isExporting, "competition export did not start")
-                }
-                var latencies: [Double] = []
-                var previewUpdates = 0, overlappingRotations = 0
-                let skips = view.skippedFrames
-                var previousFrame = 0, presentationGaps = 0
-                view.onBenchVRPresentation = { pts in
-                    let frame = index.frameNumber(forPTS: pts)
-                    if frame > previousFrame { presentationGaps += frame - previousFrame - 1 }
-                    previousFrame = frame
-                }
-                var lastImage = controller.previewImage
-                var finishedExportAt: Double?
-                player.play()
-                for i in 0..<24 {
-                    let changedAt = ProcessInfo.processInfo.systemUptime
-                    if player.isExporting { overlappingRotations += 1 }
-                    else if exporting && finishedExportAt == nil { finishedExportAt = changedAt }
-                    var target = viewpoint
-                    target.yaw += i.isMultiple(of: 2) ? 8 : -8
-                    if let hoverSample { controller.hoverOriginal = hoverSample }
-                    controller.vrViewing.restore(target)
-                    let targetView = controller.vrViewing.state.viewpoint
-                    let presented = await wait { view.presentedVRView?.view.viewpoint == targetView }
-                    require(presented, "competition rotation did not present")
-                    latencies.append((ProcessInfo.processInfo.systemUptime - changedAt) * 1000)
-                    if lastImage !== controller.previewImage { previewUpdates += 1; lastImage = controller.previewImage }
-                }
-                player.pause()
-                view.onBenchVRPresentation = nil
-                let sampleSeconds = ProcessInfo.processInfo.systemUptime - start
-                require(!preview || previewUpdates > 0, "no completed hover projections during rotation")
-                require(!exporting || overlappingRotations > 0, "export finished before sampling began")
-                let sorted = latencies.sorted()
-                print(String(format: "VR competition %@: %d frame positions in %.3f s, look-to-present p50/p95 %.2f/%.2f ms, %d superseded, %d gaps between presented frames, %d observed hover updates, %d/24 rotations overlapping export",
-                             competitionMode, player.position, sampleSeconds, sorted[11], sorted[22],
-                             view.skippedFrames - skips, presentationGaps, previewUpdates, overlappingRotations))
-                if exporting {
-                    let deadline = start + 60
-                    while player.isExporting && ProcessInfo.processInfo.systemUptime < deadline {
-                        try? await Task.sleep(for: .milliseconds(20))
-                    }
-                    require(!player.isExporting, "competition export did not finish")
-                    let elapsed = (finishedExportAt ?? ProcessInfo.processInfo.systemUptime) - start
-                    let (count, width) = await Task.detached(priority: .utility) {
-                        let files = (try? FileManager.default.contentsOfDirectory(at: exportDirectory,
-                            includingPropertiesForKeys: nil)) ?? []
-                        let first = files.first.flatMap { CGImageSourceCreateWithURL($0 as CFURL, nil) }
-                        let properties = first.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
-                        try? FileManager.default.removeItem(at: exportDirectory)
-                        return (files.count, properties?[kCGImagePropertyPixelWidth] as? Int ?? 0)
-                    }.value
-                    require(count == end + 1 && width == 3840, "unexpected competition export: \(count) files, width \(width)")
-                    print(String(format: "VR competition export: %d files in %.3f s (%.1f frames/s)", count, elapsed, Double(count) / elapsed))
-                }
-                controller.shutdown()
-                exit(EXIT_SUCCESS)
-            }
-            let fullscreenRequested = CommandLine.arguments.contains("--fullscreen")
-            if fullscreenRequested {
-                window.level = .normal
-                window.collectionBehavior = [.fullScreenPrimary]
-                window.toggleFullScreen(nil)
-                let entered = await wait {
-                    controller.isFullScreen && controller.seekBar.transport.keyboardButtons.last?.toolTip == "Exit Full Screen"
-                        && view.presentedVRView?.view.pixelSize == view.viewportPixels
-                }
-                require(entered && view.presentedVRView?.view.viewpoint == viewpoint, "fullscreen lost the viewing angle")
-                window.toggleFullScreen(nil)
-                let returned = await wait {
-                    !controller.isFullScreen && controller.seekBar.transport.keyboardButtons.last?.toolTip == "Enter Full Screen"
-                }
-                require(returned, "fullscreen did not exit")
-            }
-
-            controller.closeFile()
-            controller.open(url)
-            let resumed = await wait { view.presentedVRView?.view.viewpoint == viewpoint }
-            require(resumed, "reopening did not restore the viewing angle")
-            func percentile(_ samples: [Double], _ fraction: Double) -> Double {
-                samples.sorted()[Int((Double(samples.count - 1) * fraction).rounded(.up))]
-            }
-            print(String(format: "VR window %.0f×%.0f, first ready %.1f ms, drag CPU p50 %.3f p95 %.3f ms, presented wall p50 %.2f p95 %.2f ms",
-                pixelSize.width, pixelSize.height, firstReady, percentile(cpu, 0.5), percentile(cpu, 0.95),
-                percentile(wall, 0.5), percentile(wall, 0.95)))
-            print("VR playback checks passed, including paused drag, frame step, capture size, resume\(fullscreenRequested ? ", fullscreen" : "").")
-            controller.shutdown()
-            exit(EXIT_SUCCESS)
-        }
-        app.run()
-        exit(EXIT_FAILURE)
+    func openBenchFile(_ url: URL, then done: ((OpenOutcome) -> Void)? = nil) { openFile(url, then: done) }
+    var benchOSD: String? { osd.visibleText }
+    var benchWebStatus: String? { webStatus.visibleText }
+    var benchFailureHidden: Bool { failureView.isHidden }
+    var benchSeekBarHidePending: Bool { hideSeekBarWork != nil }
+    var benchFilmstripDecodes: Int { filmstripLoader?.decodeCount ?? -1 }
+    func stopBenchFilmstrip() {
+        filmstripLoader?.stop()
+        filmstripLoader = nil
     }
-
-    private func checkPresentedVRCaptures(wait: (@MainActor () -> Bool) async -> Bool) async -> Bool {
-        guard let index = core.index, let url = core.url, index.frameCount > 10 else { return false }
-        let checkMotion = CommandLine.arguments.contains("--camera-motion")
-        let naming = FrameNaming(directoryTemplate: core.config.frameDirectory, fileTemplate: core.config.frameTemplate)
-        let rotation = core.info?.rotationClockwise ?? 0
-        var copies: [(data: Data, frame: Int)] = []
-        onVRBenchCopy = { copies.append(($0, $1)) }
-        defer {
-            videoView.benchHoldVRPresentation = false
-            onVRBenchCopy = nil
-        }
-        core.seek(toFrame: 8)
-        guard await wait({
-            videoView.presentedVRView?.pts == index.pts(forFrame: 8)
-                && (!checkMotion || videoView.presentedVRView?.view.cameraOrientation != nil)
-        }) else { return false }
-
-        for number in 8...9 {
-            guard let presented = videoView.presentedCapture, let view = presented.view,
-                  presented.frame.pts == index.pts(forFrame: number) else { return false }
-            if number == 8 {
-                videoView.benchHoldVRPresentation = true
-                core.seek(toFrame: 9)
-                guard await wait({ lastFrame?.pts == index.pts(forFrame: 9) }),
-                      videoView.presentedVRView?.pts == presented.frame.pts else { return false }
-            }
-            let count = copies.count + 1
-            core.play()
-            guard !core.isPaused else { return false }
-            core.perform(.screenshot)
-            core.perform(.copyFrame)
-            core.pause()
-            // Change the viewport before the queued captures finish. Both must keep the view at the command.
-            vrViewing.restore(.init(yaw: Double(number) * 3, pitch: -10, verticalFOV: 45))
-            videoView.benchHoldVRPresentation = false
-            videoView.refreshVRView()
-            guard await wait({ copies.count == count && core.savedCount == count }),
-                  let copy = copies.last, copy.frame == number, let saved = core.lastSavedURL,
-                  saved.lastPathComponent == naming.fileName(forVideo: url, frame: number,
-                    seconds: index.seconds(forPTS: presented.frame.pts), format: .png) else { return false }
-
-            let matches = await Task.detached(priority: .utility) {
-                let renderer = FrameImageRenderer()
-                let reference = saved.deletingLastPathComponent().appendingPathComponent("reference.png")
-                defer { try? FileManager.default.removeItem(at: reference) }
-                do {
-                    let png = try renderer.pngData(presented.frame, rotationClockwise: rotation, view: view).data
-                    try renderer.write(presented.frame, rotationClockwise: rotation, format: .png,
-                                       quality: 95, view: view, to: reference)
-                    let expected = try Data(contentsOf: reference)
-                    return try copy.data == png && Data(contentsOf: saved) == expected
-                } catch { return false }
-            }.value
-            guard matches else { return false }
-            print("VR capture frame \(number) PTS \(presented.frame.pts), orientation \(String(describing: view.cameraOrientation)), \(view.viewpoint)")
-            if number == 8 {
-                guard await wait({
-                    videoView.presentedVRView?.pts == index.pts(forFrame: 9)
-                        && (!checkMotion || videoView.presentedVRView?.view.cameraOrientation != nil)
-                }) else { return false }
-            }
-        }
-        return true
-    }
-
-    static func runNavigationRibbonBench() -> Never {
-        setbuf(stdout, nil)
-        guard let flag = CommandLine.arguments.firstIndex(of: "--fixture"),
-              CommandLine.arguments.indices.contains(flag + 1) else { exit(EXIT_FAILURE) }
-        let url = URL(fileURLWithPath: CommandLine.arguments[flag + 1])
-        let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
-        app.finishLaunching()
-        var config = Config()
-        config.autoplay = false
-        config.volume = 0
-        config.preview = false
-        config.ontop = true
-        config.networkMode = CommandLine.arguments.contains("--network") ? .yes : .no
-        let state = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let preferences = PreferencesStore(config: config, url: state.appendingPathExtension("conf"))
-        let controller = PlayerWindowController(config: config, inputMap: InputMap(),
-            preferences: preferences,
-            folderColors: FolderColors(url: nil), folderSorts: FolderSorts(url: nil),
-            unreadable: UnreadableFiles(), resumeStore: ResumeStore(url: state))
-        preferences.addObserver { [weak controller] in controller?.applyConfig($0) }
-        controller.showWindow(nil)
-        controller.window?.level = .floating
-        controller.window?.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        controller.window?.center()
-        controller.window?.makeKeyAndOrderFront(nil)
-        controller.window?.orderFrontRegardless()
-        app.activate()
-        Task { @MainActor in
-            controller.openFile(url)
-            @MainActor func wait(_ seconds: TimeInterval, for condition: @MainActor () -> Bool) async -> Bool {
-                let end = ProcessInfo.processInfo.systemUptime + seconds
-                repeat {
-                    if condition() { return true }
-                    try? await Task.sleep(for: .milliseconds(5))
-                } while ProcessInfo.processInfo.systemUptime < end
-                return condition()
-            }
-            let decoded = await wait(8, for: { controller.core.index?.isExact == true && controller.lastFrame != nil })
-            // Opening a video can move and relevel its window. Raise the settled window for the AppKit checks.
-            controller.window?.center()
-            controller.window?.makeKeyAndOrderFront(nil)
-            controller.window?.orderFrontRegardless()
-            app.activate(ignoringOtherApps: true)
-            if CommandLine.arguments.contains("--verify-voiceover-visibility") {
-                precondition(decoded, "The fixture must be decoded before checking the timeline")
-                let bar = controller.seekBar
-                controller.core.pause()
-                controller.applyVoiceOver(true)
-                controller.scheduleSeekBarHide(after: 0)
-                precondition(controller.hideSeekBarWork == nil && bar.playbackVisible && !bar.isHidden)
-                let visible = await wait(1, for: { bar.alphaValue == 1 && bar.transport.alphaValue == 1 })
-                precondition(visible)
-                controller.applyVoiceOver(false)
-                controller.scheduleSeekBarHide(after: 1)
-                precondition(controller.hideSeekBarWork != nil)
-                controller.showHome()
-                controller.applyVoiceOver(true)
-                precondition(controller.showsHome && bar.isHidden)
-                controller.hideHome()
-                precondition(!controller.showsHome && !bar.isHidden && bar.playbackVisible)
-                controller.showFailure(OpenFailure(reason: "Fixture error", detail: ""), url: url, facts: nil)
-                controller.applyVoiceOver(false)
-                controller.applyVoiceOver(true)
-                precondition(!controller.failureView.isHidden && bar.isHidden)
-                print("timeline VoiceOver: paused playback, automatic hiding, Home, return and failure passed")
-                exit(EXIT_SUCCESS)
-            }
-            guard decoded, await wait(3, for: { controller.window?.occlusionState.contains(.visible) == true }) else {
-                print("navigation-ribbon: fixture not ready (index=\(controller.core.index?.isExact == true), decoded=\(controller.lastFrame != nil), visible=\(controller.window?.occlusionState.contains(.visible) == true))")
-                exit(EXIT_FAILURE)
-            }
-            if CommandLine.arguments.contains("--verify-window-playback-controls"), let window = controller.window {
-                let bar = controller.seekBar
-                let defaults = UserDefaults.standard
-                let saved = defaults.object(forKey: "timeline-controls-always")
-                controller.applyVoiceOver(false)
-                controller.setAlwaysShowPlaybackControls(false)
-                controller.focusVideo()
-                controller.core.pause()
-                precondition(bar.keepsControlsWhenPaused && bar.playbackVisible)
-                controller.core.play()
-                precondition(!bar.keepsControlsWhenPaused)
-                bar.setPlaybackControlsVisible(false)
-                let tab = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                    windowNumber: window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
-                    isARepeat: false, keyCode: 48)!
-                precondition(controller.handleWindowKey(tab) && bar.playbackVisible && bar.hasKeyboardFocus)
-                controller.focusVideo()
-                precondition(window.firstResponder === controller.videoView)
-                controller.core.pause()
-                window.level = .normal
-                window.collectionBehavior = [.fullScreenPrimary]
-                window.toggleFullScreen(nil)
-                let entered = await wait(5, for: { controller.isFullScreen && !bar.keepsControlsWhenPaused })
-                precondition(entered && controller.core.isPaused, "Pausing must not hold playback controls in fullscreen")
-                bar.setPlaybackControlsVisible(false)
-                precondition(!bar.playbackVisible)
-                controller.setAlwaysShowPlaybackControls(true)
-                precondition(bar.playbackVisible, "Always Show applies in fullscreen")
-                controller.setAlwaysShowPlaybackControls(false)
-                window.toggleFullScreen(nil)
-                let returned = await wait(5, for: { !controller.isFullScreen && bar.keepsControlsWhenPaused })
-                precondition(returned && bar.playbackVisible, "Returning to a paused window must restore the controls")
-                window.setContentSize(NSSize(width: 512, height: 136))
-                bar.setFilmRevealed(true, force: true)
-                controller.showExportRangePrompt()
-                window.layoutIfNeeded()
-                controller.placeTopOverlays()
-                window.layoutIfNeeded()
-                let pictures = NSRect(x: bar.frame.minX, y: bar.frame.minY, width: bar.frame.width, height: bar.visibleFilmHeight)
-                precondition(bar.transport.isHidden && controller.exportRangePrompt?.frame.intersects(pictures) == false,
-                             "The compact export prompt must leave the filmstrip and its seek rail usable")
-                controller.dismissExportRangePrompt()
-                precondition(!bar.transport.isHidden, "Dismissing the export prompt must restore transport controls")
-                defaults.set(saved, forKey: "timeline-controls-always")
-                print("window playback controls: pause, play, Tab, fullscreen, override, return and compact export passed")
-                exit(EXIT_SUCCESS)
-            }
-            controller.core.play()
-            controller.seekBar.setFilmRevealed(false, force: true)
-            controller.configurePreview(force: true)
-            let started = ProcessInfo.processInfo.systemUptime
-            controller.runInput(.seek(9, .exact), from: .menu)
-            guard let target = controller.navigationRibbon.journey?.target, controller.navigationRibbon.isPresenting else {
-                print("navigation-ribbon: compact strip did not open")
-                exit(EXIT_FAILURE)
-            }
-            func nearbyCount() -> Int {
-                let projection = controller.seekBar.navigationProjection(near: target)
-                let center = projection.pictures.count / 2
-                return projection.pictures[(center - 1)...(center + 2)].compactMap { $0 }.count
-            }
-            let initial = nearbyCount()
-            let arrived = await wait(0.85, for: { nearbyCount() >= 2 })
-            let elapsed = (ProcessInfo.processInfo.systemUptime - started) * 1000
-            print(String(format: "navigation-ribbon: %d → %d destination pictures in %.1f ms, %d side decodes",
-                         initial, nearbyCount(), elapsed, controller.filmstripLoader?.decodeCount ?? -1))
-            if CommandLine.arguments.contains("--verify-mini-keys") {
-                controller.core.pause()
-                let defaults = UserDefaults.standard
-                let savedMini = defaults.object(forKey: miniPinKey)
-                let savedFull = defaults.object(forKey: "timeline-film-pinned")
-                defer {
-                    defaults.set(savedMini, forKey: miniPinKey)
-                    defaults.set(savedFull, forKey: "timeline-film-pinned")
-                }
-                controller.dismissMiniFilmstrip()
-                controller.seekBar.foldForMiniFilmstrip()
-                AppDelegate.withFilmstripBenchMenu(for: controller) { menu in
-                    func press(_ flags: NSEvent.ModifierFlags) -> Bool {
-                        let text = flags.contains(.shift) ? "L" : "l"
-                        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
-                            windowNumber: controller.window?.windowNumber ?? 0, context: nil,
-                            characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: 37)!
-                        return menu.performKeyEquivalent(with: event)
-                    }
-                    precondition(press([.option, .command]) && !preferences.config.navigationFilmstrip &&
-                                 !controller.navigationRibbon.isPresenting && !controller.miniFilmstripSaved,
-                                 "Option-Command-L should disable automatic mini strip reveals and dismiss the current one")
-                    precondition(controller.osd.visibleText == "Mini Filmstrip auto-show off")
-                    controller.runInput(.seek(-1, .exact), from: .menu)
-                    precondition(!controller.navigationRibbon.isPresenting, "Navigation should respect disabled auto-show")
-                    precondition(press([.command]) && controller.filmstripShown && !preferences.config.navigationFilmstrip,
-                                 "Command-L should open the full strip independently of auto-show")
-                    precondition(press([.option, .command]) && preferences.config.navigationFilmstrip &&
-                                 controller.filmstripShown && !controller.navigationRibbon.isPresenting,
-                                 "Turning auto-show on should leave the full strip open")
-                    precondition(controller.osd.visibleText == "Mini Filmstrip auto-show on")
-                    precondition(press([.command]) && !controller.filmstripShown &&
-                                 preferences.config.navigationFilmstrip && !controller.navigationRibbon.isPresenting,
-                                 "Command-L should fold the full strip without changing auto-show or revealing the mini strip")
-                    controller.runInput(.seek(1, .exact), from: .menu)
-                    precondition(controller.navigationRibbon.isPresenting,
-                                 "The next navigation should reveal the mini strip after auto-show was enabled")
-                    precondition(press([.command]) && controller.filmstripShown && !controller.navigationRibbon.isPresenting,
-                                 "Command-L should give the full strip precedence over an active mini strip")
-                    precondition(press([.command]) && !controller.filmstripShown && !controller.navigationRibbon.isPresenting,
-                                 "Folding the full strip should not bring back the previous automatic reveal")
-                    precondition(press([.shift, .option, .command]) && controller.miniFilmstripSaved &&
-                                 defaults.bool(forKey: miniPinKey),
-                                 "Shift-Option-Command-L should remember the mini strip")
-                    controller.openFile(url)
-                }
-                let restored = await wait(8, for: {
-                    controller.lastFrame != nil && controller.navigationRibbon.isPresenting && controller.miniFilmstripSaved
-                })
-                precondition(restored, "The pin should restore the mini strip after opening another video")
-                var config = controller.globalConfig
-                config.navigationFilmstripWidth = 75
-                controller.applyConfig(config)
-                controller.window?.contentView?.layoutSubtreeIfNeeded()
-                let width = controller.navigationRibbon.frame.width
-                let available = controller.visibleArea.frame.width - 24
-                precondition(abs(width - available * 0.75) < 1, "The chosen percentage should size the real mini strip")
-                try? await Task.sleep(for: .milliseconds(200))
-                AppDelegate.withFilmstripBenchMenu(for: controller) { menu in
-                    let full = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
-                        timestamp: 0, windowNumber: controller.window?.windowNumber ?? 0, context: nil,
-                        characters: "l", charactersIgnoringModifiers: "l", isARepeat: false, keyCode: 37)!
-                    precondition(menu.performKeyEquivalent(with: full) && controller.filmstripShown &&
-                                 controller.miniFilmstripSaved && !controller.navigationRibbon.isPresenting,
-                                 "Command-L should temporarily hide a pinned mini strip without forgetting its pin")
-                    precondition(controller.seekBar.alphaValue == 1 && !controller.seekBar.subviews.contains {
-                        $0.layer?.animation(forKey: "film-reveal") != nil
-                    }, "Replacing a visible mini strip must keep the new playhead fully visible")
-                    if Chrome.Motion.duration(0.18) > 0 {
-                        precondition(controller.seekBar.subviews.contains {
-                            $0.layer?.mask?.animation(forKey: "filmstrip-handoff-width") != nil
-                        }, "Full film pictures must expand from the mini strip's width")
-                    }
-                    let previousTarget = controller.navigationRibbon.journey?.target
-                    controller.core.goTo(.frame(96))
-                    let currentTime = controller.core.currentSeconds
-                    precondition(previousTarget != currentTime, "Move while the full filmstrip is open")
-                    controller.window?.displayIfNeeded()
-                    precondition(menu.performKeyEquivalent(with: full) && !controller.filmstripShown &&
-                                 controller.miniFilmstripSaved && controller.navigationRibbon.isPresenting &&
-                                 controller.navigationRibbon.journey?.target == currentTime,
-                                 "Folding the full strip should restore the pinned mini strip at the current position")
-                    precondition(controller.navigationRibbon.alphaValue == 1 &&
-                                 controller.navigationRibbon.layer?.animation(forKey: "strip-reveal-opacity") == nil,
-                                 "Restoring the mini strip must keep its playhead and caption visible")
-                    if Chrome.Motion.duration(0.18) > 0 {
-                        precondition(controller.navigationRibbon.subviews.contains {
-                            $0.layer?.animation(forKey: "filmstrip-handoff-opacity") != nil
-                        }, "Mini pictures must fade in independently of the playhead")
-                        precondition(controller.seekBar.subviews.contains {
-                            !$0.isHidden && $0.layer?.mask?.animation(forKey: "filmstrip-handoff-width") != nil &&
-                                $0.layer?.animation(forKey: "film-fold-opacity") != nil
-                        }, "Folding must keep the old pictures visible while their width contracts")
-                    }
-                    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.shift, .command],
-                        timestamp: 0, windowNumber: controller.window?.windowNumber ?? 0, context: nil,
-                        characters: "L", charactersIgnoringModifiers: "L", isARepeat: false, keyCode: 37)!
-                    precondition(menu.performKeyEquivalent(with: event) && controller.filmstripPinned &&
-                                 !controller.miniFilmstripSaved && !defaults.bool(forKey: miniPinKey),
-                                 "Shift-Command-L should switch from a mini pin to the full strip pin")
-                    precondition(controller.navigationRibbon.alphaValue == 0 && !controller.seekBar.subviews.contains {
-                        $0.layer?.animation(forKey: "film-reveal") != nil
-                    }, "Switching the pin must transfer the playhead without fading both strips")
-                }
-                print("mini-shortcuts: auto-show, full strip independence, persisted pin and percentage width passed")
-                if CommandLine.arguments.contains("--demo-filmstrip-handoff"), let window = controller.window {
-                    var config = controller.globalConfig
-                    config.navigationFilmstripWidth = Config().navigationFilmstripWidth
-                    controller.applyConfig(config)
-                    window.setContentSize(NSSize(width: 1180, height: 664))
-                    window.center()
-                    controller.pinMiniFilmstrip()
-                    controller.core.goTo(.frame(255))
-                    print("filmstrip-handoff-window: \(window.windowNumber)")
-                    try? await Task.sleep(for: .seconds(2))
-                    controller.toggleFilmstrip()
-                    try? await Task.sleep(for: .milliseconds(750))
-                    controller.core.goTo(.frame(380))
-                    try? await Task.sleep(for: .milliseconds(750))
-                    controller.toggleFilmstrip()
-                    try? await Task.sleep(for: .seconds(2))
-                }
-            }
-            exit(arrived ? EXIT_SUCCESS : EXIT_FAILURE)
-        }
-        app.run()
-        exit(EXIT_FAILURE)
-    }
-
-    /// Run with a configured provider and a short cut containing at least two different sources.
-    func runVirtualCutBench(card: String) {
-        Task { @MainActor [weak self] in
-            guard let self else { exit(1) }
-            @MainActor func wait(timeout: TimeInterval = 20, _ condition: @MainActor () -> Bool) async -> Bool {
-                let deadline = ProcessInfo.processInfo.systemUptime + timeout
-                while ProcessInfo.processInfo.systemUptime < deadline {
-                    if condition() { return true }
-                    try? await Task.sleep(for: .milliseconds(25))
-                }
-                return false
-            }
-            func fail(_ message: String) -> Never {
-                print("virtual-cut: \(message)")
-                exit(1)
-            }
-            func clickAnalysisMarker(at time: Double, id: String? = nil) {
-                guard let window, let view = seekBar.superview, let point = seekBar.analysisMarkerPoint(at: time, id: id),
-                      seekBar.hitTest(view.convert(point, from: nil)) === seekBar,
-                      let click = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
-                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                          context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
-                    fail("analysis marker missing")
-                }
-                seekBar.mouseDown(with: click)
-            }
-            isVirtualCutBench = true
-            window?.orderFrontRegardless()
-            if ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"] == "whole-cut" {
-                NSApp.activate()
-                window?.makeKeyAndOrderFront(nil)
-            }
-            if ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"] == "analysis-provider" {
-                guard await wait(timeout: 150, {
-                    seekBar.analysisTimeline?.fragments.contains(where: { !$0.refined }) == true
-                }), let timeline = seekBar.analysisTimeline,
-                   let first = timeline.fragments.first(where: { !$0.refined && $0.range.lowerBound < core.durationSeconds }) else {
-                    fail("provider did not publish a provisional marker")
-                }
-                revealSeekBar()
-                guard await wait({ seekBar.alphaValue > 0.01 }) else { fail("analysis timeline did not become visible") }
-                window?.layoutIfNeeded()
-                let end = min(first.range.upperBound, core.durationSeconds)
-                clickAnalysisMarker(at: first.range.lowerBound + (end - first.range.lowerBound) / 2, id: first.id)
-                guard await wait({
-                    core.isPaused && abs(core.currentSeconds - first.range.lowerBound) < 0.15 &&
-                    core.displayedFrame == core.position
-                }) else { fail("provider provisional marker did not land on the displayed source frame") }
-                print("analysis-provider: provisional marker landed at \(core.currentSeconds)")
-                guard await wait(timeout: 150, {
-                    guard let current = seekBar.analysisTimeline, current.jobID == timeline.jobID,
-                          !current.fragments.isEmpty else { return false }
-                    return current.fragments.allSatisfy(\.refined)
-                }) else { fail("provider did not replace the provisional results with refined markers") }
-                print("analysis-provider: refined publication reached the real timeline")
-                exit(0)
-            }
-            if ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"] == "analysis-timeline" {
-                guard await wait({ pluginAnalysisSourceID != nil && slots.pages.contains { $0.pageSource == .settings } }),
-                      let sourceID = pluginAnalysisSourceID, let page = slots.pages.first(where: { $0.pageSource == .settings }),
-                      let url = page.url, let origin = PluginOrigin(url: url), let window, core.durationSeconds >= 5 else {
-                    fail("analysis benchmark requires a configured plugin and a local video at least five seconds long")
-                }
-                func publish(_ id: String, snapshot: [String: Any]?, from publisher: PluginOrigin? = nil) {
-                    let message = PluginMessage(json: ["cmd": "analysisTimeline", "sourceID": id,
-                                                       "snapshot": snapshot as Any? ?? NSNull()])!
-                    pluginMessage(PluginRequest(page: page.token, message: message), from: publisher ?? origin)
-                }
-                let snapshot: [String: Any] = [
-                    "jobID": "benchmark", "covered": [[0, 1.5], [2.5, 4.5]],
-                    "fragments": [["id": "first", "start": 1, "end": 2, "refined": false],
-                                  ["id": "second", "start": 3, "end": 4, "refined": true]],
-                ]
-                revealSeekBar()
-                publish("old-source", snapshot: snapshot)
-                publish(sourceID, snapshot: snapshot, from: PluginOrigin(string: "https://unconfigured.invalid")!)
-                guard seekBar.analysisMarkerPoint(at: 1.5) == nil else { fail("stale analysis was shown") }
-                for id in 1...2 {
-                    let request = PluginRequest(id: id, page: page.token, message: .analysisSourceVersion(sourceID: sourceID))
-                    pluginMessage(request, from: origin)
-                }
-                guard pluginAnalysisVersionInFlight, pluginAnalysisVersionWaiters.count == 2,
-                      await wait({ pluginAnalysisVersion != nil }),
-                      pluginAnalysisVersion?.utf8.count == 16, pluginAnalysisVersionWaiters.isEmpty else {
-                    fail("analysis version requests did not share a successful read")
-                }
-                let oldSegments = core.segmentsSeconds
-                let originalCallback = seekBar.onAnalysisFragment
-                var clicked: [String] = []
-                seekBar.onAnalysisFragment = { fragment in
-                    clicked.append(fragment.id)
-                    originalCallback?(fragment)
-                }
-                for round in 1...3 {
-                    seekBar.setFilmRevealed(round != 1, force: true)
-                    let cpu = StartupTrace.threadCPU()
-                    publish(sourceID, snapshot: snapshot)
-                    window.layoutIfNeeded()
-                    window.displayIfNeeded()
-                    print("analysis-timeline: publish round \(round) CPU \(StartupTrace.threadCPU() - cpu) ms")
-                    for time in [1.5, 3.5] { clickAnalysisMarker(at: time) }
-                    guard clicked.suffix(2).elementsEqual(["first", "second"]), core.segmentsSeconds == oldSegments else {
-                        fail("analysis marker click or segment independence failed")
-                    }
-                    clicked.removeAll()
-                    publish(sourceID, snapshot: nil)
-                    guard seekBar.analysisMarkerPoint(at: 1.5) == nil else { fail("clearing analysis left a marker") }
-                }
-                publish(sourceID, snapshot: snapshot)
-                page.onPageReplaced?()
-                guard seekBar.analysisMarkerPoint(at: 1.5) == nil else { fail("replacing the owning page left its analysis visible") }
-                let step = core.durationSeconds / 2_000
-                let starts = (0..<2_000).map { Double($0) * step }
-                let denseSnapshot: [String: Any] = [
-                    "jobID": "benchmark", "covered": starts.map { [$0, $0 + step / 2] },
-                    "fragments": starts.enumerated().map { ["id": "\($0.offset)", "start": $0.element,
-                                                           "end": $0.element + step / 2, "refined": $0.offset.isMultiple(of: 2)] },
-                ]
-                let cpu = StartupTrace.threadCPU()
-                publish(sourceID, snapshot: denseSnapshot)
-                window.layoutIfNeeded()
-                window.displayIfNeeded()
-                print("analysis-timeline: publish 2,000 intervals and markers CPU \(StartupTrace.threadCPU() - cpu) ms")
-                closeCore()
-                guard pluginAnalysisSourceID == nil, seekBar.analysisMarkerPoint(at: 1.5) == nil else {
-                    fail("closing the source left its analysis active")
-                }
-                print("analysis-timeline: source and origin scope, version coalescing, both marker clicks, clear, page replacement and close passed")
-                exit(0)
-            }
-            guard await wait({ !pluginCatalogs.isEmpty }), let catalog = pluginCatalogs.values.first,
-                  let browser = home?.browser else { fail("catalog not registered") }
-            let location = BrowserLocation.source(catalog.locationID)
-            if ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"] == "catalog" {
-                browser.show(location, selecting: nil)
-                guard await wait({ (catalog.lastListing?.entries.count ?? 0) >= 100 }),
-                      let entries = catalog.lastListing?.entries else { fail("catalog needs 100 cards") }
-                hideHome()
-                catalog.stop()
-                let ids = entries.map(\.id)
-                for offset in [0, 32, 64] {
-                    // End the previous batch's subscription while preserving the cached images.
-                    catalog.stop()
-                    let batch = Array(ids.dropFirst(offset).prefix(32))
-                    var delivered = Set<String>()
-                    let start = ProcessInfo.processInfo.systemUptime
-                    catalog.want(batch) { id, _ in delivered.insert(id) }
-                    let warm = delivered.count
-                    guard await wait({ delivered.count == batch.count }) else {
-                        fail("preview batch \(offset) incomplete (\(delivered.count)/\(batch.count))")
-                    }
-                    print("virtual-cut: previews batch=\(offset) hits=\(warm)/\(batch.count) ms=\((ProcessInfo.processInfo.systemUptime - start) * 1000)")
-                }
-                // Immediate responses are decoded images already in the Mac cache. Do not
-                // let a refill alter the cache between the two probes.
-                for offset in [0, 64] {
-                    catalog.stop()
-                    var warm = Set<String>()
-                    catalog.want(Array(ids.dropFirst(offset).prefix(32))) { id, _ in warm.insert(id) }
-                    catalog.stop()
-                    print("virtual-cut: revisit previews batch=\(offset) immediate hits=\(warm.count)/32")
-                }
-                exit(0)
-            }
-            for round in 1...3 {
-                browser.show(.source(HomeRecent.source), selecting: nil)
-                let cpu = StartupTrace.threadCPU()
-                browser.show(location, selecting: card)
-                window?.layoutIfNeeded()
-                window?.displayIfNeeded()
-                let elapsed = StartupTrace.threadCPU() - cpu
-                print("virtual-cut: File View round \(round) CPU \(elapsed) ms")
-                guard await wait({ catalog.lastListing?.entries.contains(where: { $0.id == card }) == true }) else {
-                    fail("card not listed")
-                }
-            }
-            let measureCache = ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"] == "playback"
-            let checkPresentation = ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"] == "presentation"
-            let checkWholeCut = ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"] == "whole-cut"
-            let originalWindowFrame = window?.frame
-            let began = ProcessInfo.processInfo.systemUptime
-            chooseCatalogCut(catalog, id: card, edit: false)
-            if checkPresentation {
-                guard await wait({ virtualCut != nil }), showsHome else {
-                    fail("catalog disappeared before the cut had a picture")
-                }
-            }
-            guard await wait({ virtualCut?.playback.activeSpan == 0 || virtualCut?.playback.failure != nil }),
-                  let cut = virtualCut, cut.playback.failure == nil else { fail("first source did not open") }
-            print("virtual-cut: first source wall \((ProcessInfo.processInfo.systemUptime - began) * 1_000) ms")
-            guard cut.playback.timeline.spans.count > 1 else { fail("benchmark needs multiple spans") }
-            let benchMode = ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"]
-            if benchMode == "film-join" {
-                guard await wait({ !showsHome }), let window else { fail("cut did not open") }
-                cut.playback.wantsPlayback = false
-                core.pause()
-                let join = cut.playback.timeline.spans[1].cutStart
-                let from = join - 0.7
-                let to = join + 0.7
-                _ = seekVirtualCut(to: from)
-                guard await wait({ cut.playback.activeSpan == 0 && cut.playback.pending == nil }),
-                      abs(cut.playback.position - from) < 0.12 else { fail("could not prepare film drag") }
-                seekBar.setFilmRevealed(true, force: true)
-                revealSeekBar()
-                window.layoutIfNeeded()
-                guard let (start, end) = seekBar.cutFilmDragPoints(from: from, to: to) else {
-                    fail("cut film could not project drag")
-                }
-                let timestamp = ProcessInfo.processInfo.systemUptime
-                @MainActor func pointer(_ type: NSEvent.EventType, _ point: NSPoint, _ elapsed: Double) -> NSEvent {
-                    NSEvent.mouseEvent(with: type, location: point, modifierFlags: [.option],
-                        timestamp: timestamp + elapsed, windowNumber: window.windowNumber,
-                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-                }
-                seekBar.mouseDown(with: pointer(.leftMouseDown, start, 0))
-                seekBar.mouseDragged(with: pointer(.leftMouseDragged, end, 0.016))
-                guard seekBar.isContinuousSeek, cut.deferredScrub?.location.spanIndex == 1 else {
-                    fail("film drag did not queue the cross-source target")
-                }
-                seekBar.mouseUp(with: pointer(.leftMouseUp, end, 0.032))
-                guard !seekBar.isContinuousSeek, cut.deferredScrub == nil,
-                      await wait({ cut.playback.activeSpan == 1 && cut.playback.pending == nil &&
-                                   core.displayedFrame == core.position }),
-                      abs(cut.playback.position - to) < 0.12 else {
-                    fail("film drag did not display the target source after release")
-                }
-                print("virtual-cut: film drag coalesced and flushed across a source join")
-                exit(0)
-            }
-            if benchMode == "fragment-context" || benchMode == "fragment-edge" {
-                guard await wait({ !showsHome }) else { fail("cut did not open") }
-                guard let window, let point = seekBar.cutMarkerPoint(for: 1),
-                      let click = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
-                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                          context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
-                    fail("second fragment has no visible marker")
-                }
-                seekBar.mouseDown(with: click)
-                guard await wait({
-                    virtualCut == nil && virtualCutReturn?.anchor.rangeID == "range-1" &&
-                    openingURL == nil && core.virtualPlaybackBounds == nil && core.url != nil
-                }), abs(core.currentSeconds - 2) < 0.12, core.isPaused else {
-                    fail("editor did not open the selected source on the expected frame")
-                }
-                if benchMode == "fragment-edge" {
-                    guard await wait({ seekBar.cutEdgePoint(for: .start) != nil }) else {
-                        fail("original context did not expose the selected boundary")
-                    }
-                    func edgeMouse(_ type: NSEvent.EventType, _ point: NSPoint) -> NSEvent {
-                        NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-                    }
-                    for cancel in [true, false] {
-                        guard let handle = seekBar.cutEdgePoint(for: .start) else { fail("boundary disappeared") }
-                        let target = NSPoint(x: handle.x + (cancel ? 28 : 56), y: handle.y)
-                        seekBar.mouseDown(with: edgeMouse(.leftMouseDown, handle))
-                        seekBar.mouseDragged(with: edgeMouse(.leftMouseDragged, target))
-                        guard core.currentSeconds > 2.02 else { fail("drag did not preview a later source frame") }
-                        if cancel, !seekBar.cancelCutEdgeGesture() { fail("edge could not be cancelled") }
-                        seekBar.mouseUp(with: edgeMouse(.leftMouseUp, target))
-                    }
-                }
-                guard await wait({
-                    virtualCut?.cut.revision == "second" && virtualCut?.playback.activeSpan == 0 &&
-                    virtualCut?.playback.pending == nil && core.displayedFrame == core.position
-                }), let returned = virtualCut,
-                      abs(returned.playback.position - (benchMode == "fragment-edge" ? 0 : 0.75)) < 0.12,
-                      core.isPaused else {
-                    fail("return did not load the revised cut at the same source frame")
-                }
-                print("virtual-cut: fragment context opened and revision returned to the same source frame")
-                exit(0)
-            }
-            if ProcessInfo.processInfo.environment["FRAMESCRUB_CUT_CACHE_BENCH"] == "fragment-info" {
-                guard await wait({ !showsHome }) else { fail("cut did not open") }
-                hover(0.1)
-                guard await wait({ !previewView.isHidden }) else { fail("no fragment information over the cut timeline") }
-                hover(nil)
-                guard previewView.isHidden else { fail("fragment information did not close") }
-                print("virtual-cut: fragment information appears and closes")
-                exit(0)
-            }
-            if checkWholeCut {
-                for span in cut.playback.timeline.spans.indices {
-                    guard await wait({
-                        cut.playback.failure != nil ||
-                        cutBenchDecodedSpans.contains(span)
-                    }), cut.playback.failure == nil else {
-                        print("virtual-cut: stalled span=\(String(describing: cut.playback.activeSpan)) target=\(cut.playback.position) core=\(core.positionSeconds) paused=\(core.isPaused) index=\(core.indexStatus.text)")
-                        fail("did not present span \(span + 1)")
-                    }
-                }
-                guard await wait({ !cut.playback.wantsPlayback }), cut.playback.failure == nil,
-                      cut.playback.activeSpan == cut.playback.timeline.spans.indices.last,
-                      cutBenchOutsideFrames == 0 else {
-                    print("virtual-cut: end time=\(cut.playback.position) playing=\(cut.playback.wantsPlayback) outside=\(cutBenchOutsideFrames) early posters=\(cutBenchEarlyPosters.count)")
-                    fail("cut did not finish cleanly")
-                }
-                print("virtual-cut: all \(cut.playback.timeline.spans.count) spans reached the renderer and playback stopped; early posters=\(cutBenchEarlyPosters.count) landing hits=\(cutBenchLandingHits)")
-                exit(0)
-            }
-            if checkPresentation {
-                guard await wait({ cutBenchPresented >= 1 }), !showsHome else { fail("first cut picture not presented") }
-                let timeline = NSAccessibility.unignoredChildren(from: [seekBar]).compactMap { $0 as? NSView }
-                    .first { $0.accessibilityRole() == .slider }
-                guard timeline?.accessibilityLabel() == "Virtual cut timeline" else { fail("cut timeline is not identified") }
-            }
-            if measureCache {
-                guard await wait({ cutBenchPresented >= 1 }) else { fail("first source not presented") }
-                removePluginCatalog(catalog.page)
-            }
-            let crossing = ProcessInfo.processInfo.systemUptime
-            guard await wait({ cut.playback.activeSpan == 1 || cut.playback.failure != nil }),
-                  cut.playback.failure == nil else { fail("playback did not cross the join") }
-            print("virtual-cut: crossed join after \((ProcessInfo.processInfo.systemUptime - crossing) * 1_000) ms")
-            if let boundary = virtualCutBenchBoundary {
-                print("virtual-cut: boundary to source ready \((ProcessInfo.processInfo.systemUptime - boundary) * 1_000) ms")
-            }
-            if checkPresentation {
-                guard await wait({ cutBenchPresented >= 2 }), window?.frame == originalWindowFrame else {
-                    fail("second cut picture not presented in the original window frame")
-                }
-                guard videoView.zoomPan.isAtFit else { fail("cut picture is zoomed") }
-                guard await wait({ seekBar.hasCutPoster(0) && seekBar.hasCutPoster(1) }) else {
-                    fail("filmstrip lost a source's thumbnail at the join")
-                }
-                print("virtual-cut: both fragments have thumbnails in the same window")
-                if cut.playback.wantsPlayback {
-                    _ = seekVirtualCut(to: cut.playback.timeline.duration - 0.25)
-                    guard await wait({ !cut.playback.wantsPlayback }) else { fail("cut did not stop at its end") }
-                }
-                guard cutBenchOutsideFrames == 0, cut.playback.activeSpan == 1 else {
-                    fail("played frames outside the saved spans or looped without being asked")
-                }
-            }
-            if measureCache {
-                guard await wait({ cutBenchPresented == cutBenchRequest }),
-                      pluginCatalogs[catalog.page] == nil else { fail("join did not play without the catalog") }
-                print("virtual-cut: native join played while plugin catalog was unregistered")
-            }
-            cut.playback.wantsPlayback = false
-            core.pause()
-            _ = seekVirtualCut(to: 0.25)
-            guard await wait({ cut.playback.activeSpan == 0 && cut.playback.pending == nil }),
-                  cut.playback.failure == nil else { fail("seek back across join failed") }
-            if measureCache {
-                let join = cut.playback.timeline.spans[1].cutStart
-                guard await wait({ cutBenchPresented == cutBenchRequest }) else { fail("A return was not presented") }
-                for time in [join + 0.2, 0.25, join + 0.3, 0.35] {
-                    _ = seekVirtualCut(to: time)
-                    let request = cutBenchRequest
-                    guard await wait({ cutBenchPresented == request || cut.playback.failure != nil }),
-                          cut.playback.failure == nil else { fail("settled seek was not presented") }
-                }
-                let beforeBurst = cutBenchOpenStarts
-                for n in 0..<20 {
-                    _ = seekVirtualCut(to: (n.isMultiple(of: 2) ? join : 0) + 0.4 + Double(n) * 0.03, continuous: true)
-                    try? await Task.sleep(for: .milliseconds(12))
-                }
-                let request = cutBenchRequest
-                guard await wait({ cutBenchPresented == request || cut.playback.failure != nil }),
-                      cut.playback.activeSpan == 0, cut.playback.failure == nil else { fail("latest rapid seek did not win") }
-                print("virtual-cut: 20 rapid seeks settled, burst opens=\(cutBenchOpenStarts - beforeBurst), total opens=\(cutBenchOpenStarts), superseded opens=\(cutBenchSuperseded), warm reused=\(cutBenchWarmReused)/\(cutBenchWarmStarts)")
-                let beforeCross = cutBenchOpenStarts
-                for n in 0..<21 {
-                    _ = seekVirtualCut(to: (n.isMultiple(of: 2) ? join : 0) + 0.2 + Double(n) * 0.025, continuous: true)
-                    try? await Task.sleep(for: .milliseconds(12))
-                }
-                flushVirtualScrubOpen()  // pointer-up
-                let finalRequest = cutBenchRequest
-                guard await wait({ cutBenchPresented == finalRequest || cut.playback.failure != nil }),
-                      cut.playback.activeSpan == 1, cut.playback.failure == nil else { fail("cross-source release did not win") }
-                print("virtual-cut: 21 rapid seeks and release, burst opens=\(cutBenchOpenStarts - beforeCross)")
-                pluginCatalogs[catalog.page] = catalog
-                refreshPluginCatalogs()
-            }
-            showHome()
-            guard browser.location == location else { fail("did not return to File View catalog") }
-            print("virtual-cut: passed")
-            exit(0)
-        }
-    }
-}
-
+    func useBenchHover(_ sample: PreviewImage) { hoverOriginal = sample }
+    var benchAnalysisWaiterCount: Int { pluginAnalysisVersionWaiters.count }
 #if DEBUG
-extension PlayerWindowController {
-    /// Drives the real controller with a Range server and test extractor. The bench uses an isolated app bundle.
-    func runWebOpenBench(origin: URL) {
-        Task { @MainActor [weak self] in
-            guard let self else { exit(EXIT_FAILURE) }
-            func fail(_ message: String) -> Never {
-                FileHandle.standardError.write(Data("web-open: \(message)\n".utf8))
-                exit(EXIT_FAILURE)
-            }
-            @MainActor func wait(for condition: @MainActor () -> Bool) async -> Bool {
-                let deadline = ContinuousClock.now + .seconds(12)
-                while ContinuousClock.now < deadline {
-                    if condition() { return true }
-                    try? await Task.sleep(for: .milliseconds(15))
-                }
-                return false
-            }
-
-            let media = origin.appendingPathComponent("initial.mp4")
-            var link = URLComponents()
-            link.scheme = "framescrub"
-            link.host = "open"
-            link.queryItems = [.init(name: "url", value: media.absoluteString), .init(name: "t", value: "2")]
-            guard let linkURL = link.url, let target = OpenLink.target(from: linkURL) else { fail("external link rejected") }
-            (NSApp.delegate as? AppDelegate)?.application(NSApp, open: [linkURL])
-            guard target.time == 2, await wait(for: { core.url == media && core.displayedFrame != nil }),
-                  core.currentSeconds >= 1.9 else { fail("external link did not land") }
-            core.pause()
-            print("web-open: external link landed")
-
-            let slow = origin.appendingPathComponent("slow.mp4")
-            var cancellation: [OpenOutcome] = []
-            beginWebOpen(WebOpenRequest(url: slow)) { cancellation.append($0) }
-            try? await Task.sleep(for: .milliseconds(150))
-            guard isOpeningWeb, core.url == media, core.displayedFrame != nil,
-                  webStatus.visibleText?.hasPrefix("Connecting") == true else { fail("preparation replaced playback or lost progress") }
-            cancelWebOpen()
-            guard cancellation == [.superseded], !isOpeningWeb, core.url == media, webStatus.visibleText == nil else { fail("cancel did not retain playback") }
-            print("web-open: preparation and cancellation retained playback")
-
-            let nonexistent = origin.appendingPathComponent("missing.mp4")
-            openWebURL(nonexistent)
-            guard await wait(for: { failedWebRequest?.url == nonexistent }), core.url == media else {
-                fail("an unsuccessful web request replaced playback")
-            }
-            print("web-open: failure retained playback and can retry")
-
-            let page = origin.appendingPathComponent("page")
-            guard let plugin = PluginOrigin(url: origin),
-                  let message = PluginMessage(json: ["cmd": "open", "page": page.absoluteString, "t": 3]) else {
-                fail("plugin input rejected")
-            }
-            pluginMessage(PluginRequest(message: message), from: plugin)
-            guard await wait(for: { core.url == page && core.displayedFrame != nil }),
-                  core.currentSeconds >= 2.9, core.stats?.selectedWebFormat?.videoBitrateKbps == 4200,
-                  let item = RecentVideoPages.items.first(where: { $0.url == page && $0.itemID != nil }) else {
-                fail("plugin page did not land with format metadata and Recent item")
-            }
-            openRecentVideo(item)
-            guard await wait(for: { !isOpeningWeb && currentWebRequest?.itemID == item.itemID }),
-                  failedWebRequest == nil else { fail("Recent did not reopen the selected item") }
-            print("web-open: plugin page and Recent use the selected video")
-
-            core.pause()
-            core.seek(toSeconds: 4)
-            guard await wait(for: { core.displayedFrame == core.position }),
-                  let previousStream = core.info?.url else { fail("could not prepare the reconnect position") }
-            reconnectStream()
-            guard await wait(for: {
-                !isOpeningWeb && currentWebRequest?.itemID == item.itemID && core.info?.url != previousStream
-                    && core.displayedFrame == core.position
-            }), core.isPaused, abs(core.currentSeconds - 4) < 0.1 else { fail("reconnect lost the paused frame") }
-            print("web-open: reconnect refreshed the media URL and restored the paused frame")
-            core.close()
-            exit(EXIT_SUCCESS)
-        }
+    func benchSetMiniPin(_ pinned: Bool) {
+        miniFilmstripPinned = pinned
+        applyMiniFilmstripSelection()
+        if !pinned { navigationRibbon.clear() }
     }
-}
+    var benchFineScrub: Bool { fineScrub }
+    func benchBallMovement() {
+        applyMouseMotion(PointingMotionSample(x: 800, y: 0, time: ProcessInfo.processInfo.systemUptime))
+    }
+    var benchEditorLoaded: Bool { activeEditor != nil }
+    var benchSubjectFocusLoaded: Bool { activeSubjectFocus != nil }
+    var benchOriginalReady: Bool { activeEditor?.original?.originalReady == true }
 #endif
+    var benchReturnRangeID: String? { activeEditor?.original?.anchor.rangeID }
+    func restoreBenchCatalog(_ catalog: PluginCatalogSource) {
+        _ = externalCatalogs()?.register(catalog.descriptor, from: catalog.origin, page: catalog.page)
+    }
 
 #if DEBUG
-extension PlayerWindowController {
-    func runWindowLifecycleBench(_ bench: WindowLifecycleBench) {
-        Task { @MainActor in
-            guard await benchWait({ self.window?.isVisible == true && self.window?.screen != nil }) else {
-                WindowLifecycleBench.fail("window never became visible on a display")
-            }
-            switch bench.mode {
-            case .home: await benchHomeReturn(bench)
-            case .picture:
-                var firstPicture: Double?
-                let start = PlaybackDiagnostics.now()
-                videoView.onBenchPresented = { firstPicture = $0 }
-                openFile(bench.urls[0])
-                guard await benchWait({ firstPicture != nil }), let firstPicture else {
-                    WindowLifecycleBench.fail("first drawable was not presented")
-                }
-                print(String(format: "open to first presented video frame: %.1f ms", (firstPicture - start) * 1000))
-            case .launch, .infoPanel:
-                showInitialHome()
-                guard let home, let window, window.firstResponder === home.browser,
-                      window.toolbar === home.browser.nsToolbar else {
-                    WindowLifecycleBench.fail("launch lost the Recent browser or its keyboard focus")
-                }
-                window.displayIfNeeded()
-                StartupTrace.mark("initial Home on screen")
-                let checkInfoPanel = bench.mode == .infoPanel
-                if checkInfoPanel {
-                    let defaults = UserDefaults.standard
-                    var arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
-                    arguments["statsPanelVisible"] = true
-                    defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
-                }
-                await benchHomeFolderReturn(bench.urls[0], checkInfoPanel: checkInfoPanel)
-            case .open, .close: await benchOpenRequests(bench)
-            case .hover: await benchHover(bench)
-            case .cursor:
-                if let failure = await benchViewingCursor(bench.urls[0]) { WindowLifecycleBench.fail(failure) }
-            }
-            await withCheckedContinuation { answer in PlaybackDiagnostics.shared.flush { answer.resume() } }
-            exit(EXIT_SUCCESS)
-        }
+    var benchFailedURL: URL? { failedWebRequest?.url }
+    var benchCurrentItemID: String? { currentWebRequest?.itemID }
+    var benchCursorTimerPending: Bool { viewingCursorHideTimer != nil }
+    func benchBeginWeb(_ url: URL, then done: @escaping (OpenOutcome) -> Void) {
+        beginWebOpen(WebOpenRequest(url: url), then: done)
     }
-
-    private func benchWait(_ condition: @MainActor () -> Bool) async -> Bool {
-        let end = PlaybackDiagnostics.now() + 6
-        repeat {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        } while PlaybackDiagnostics.now() < end
-        return false
+    func benchPresentHome(restoring session: FileTabSession) { presentHome(restoring: session) }
+    func cancelBenchSeekBarHide() {
+        hideSeekBarWork?.cancel()
+        hideSeekBarWork = nil
     }
-
-    private func benchPressClose() {
-        guard let window, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
-                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "w",
-                charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13),
-              NSApp.mainMenu?.performKeyEquivalent(with: event) == true
-        else { WindowLifecycleBench.fail("Close key equivalent was not handled") }
-    }
-
-    private func benchOpenPicture(_ url: URL) async {
-        openFile(url)
-        guard await benchWait({ self.core.url == url && self.videoView.displayedImage != nil }) else {
-            WindowLifecycleBench.fail("fixture picture did not arrive")
-        }
-    }
-
-    private func benchViewingCursor(_ url: URL) async -> String? {
-        guard let window else { return "missing player window" }
-        await benchOpenPicture(url)
-        guard await benchWait({ NSApp.isActive && window.isKeyWindow && window.occlusionState.contains(.visible) }) else {
-            return "player window did not become active and visible"
-        }
-        window.layoutIfNeeded()
-        guard let originalPointer = CGEvent(source: nil)?.location else { return "could not read the cursor position" }
-        defer {
-            benchDidHideViewingCursor = nil
-            showCursorAfterScrub()
-            stopViewingCursorHide()
-            CGWarpMouseCursorPosition(originalPointer)
-        }
-        var hides = 0
-        var hiddenAt: Double?
-        benchDidHideViewingCursor = {
-            hides += 1
-            hiddenAt = PlaybackDiagnostics.now()
-        }
-
-        func movePointer(to point: CGPoint) -> Bool {
-            let screen = window.convertPoint(toScreen: point)
-            let quartz = CGPoint(x: screen.x, y: CGDisplayBounds(CGMainDisplayID()).height - screen.y)
-            guard CGWarpMouseCursorPosition(quartz) == .success,
-                  let event = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
-                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                      context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { return false }
-            videoView.mouseMoved(with: event)
-            return true
-        }
-
-        let picture = videoView.convert(CGPoint(x: videoView.bounds.midX, y: videoView.bounds.height * 2 / 3), to: nil)
-        for offset in [-16.0, -8.0, 0.0, 8.0, 16.0] {
-            let point = CGPoint(x: picture.x + offset, y: picture.y)
-            guard movePointer(to: point) else { return "could not move the cursor over the video" }
-            try? await Task.sleep(for: .milliseconds(400))
-            guard hides == 0 else { return "the viewing cursor hid during repeated movement" }
-        }
-        let lastMotion = PlaybackDiagnostics.now()
-        guard movePointer(to: picture) else { return "could not move the cursor over the video" }
-        guard await benchWait({ hides == 1 }), let idleTime = hiddenAt.map({ $0 - lastMotion }) else {
-            return "the viewing cursor stayed visible after pointer movement stopped"
-        }
-        guard idleTime >= 1.5 else { return "the viewing cursor hid less than 1.5 seconds after the last movement" }
-        print(String(format: "viewing cursor hid %.2f seconds after the final movement", idleTime))
-
-        guard let control = seekBar.transport.keyboardButtons.first else { return "missing playback controls" }
-        let timeline = control.convert(CGPoint(x: control.bounds.midX, y: control.bounds.midY), to: nil)
-        guard movePointer(to: timeline) else { return "could not move the cursor to the timeline" }
-        try? await Task.sleep(for: .seconds(2))
-        guard hides == 1, !viewingCursorHidden else { return "the cursor hid over the timeline" }
-
-        core.play()
-        guard movePointer(to: picture), await benchWait({ hides == 2 }), !core.isPaused else {
-            return "the viewing cursor stayed visible during playback"
-        }
-        hideCursorForScrub()
-        guard cursorHiddenForScrub, movePointer(to: picture), !cursorHiddenForScrub else {
-            return "scrubbing did not hide the cursor until pointer movement"
-        }
-        showHome()
-        try? await Task.sleep(for: .seconds(2))
-        guard hides == 2 else { return "the cursor hid after entering Home" }
-        print("paused and playing cursor autohide, timeline, scrub cursor release and Home cancellation passed")
-        return nil
-    }
-
-    private func benchHomeReturn(_ bench: WindowLifecycleBench) async {
-        for round in 0..<3 {
-            var order = round == 1 ? Array(bench.urls.reversed()) : bench.urls
-            if round == 0, bench.immediateHome, bench.delay == 0 { order = [bench.urls[0]] }
-            var expectedHeights: [URL: Int] = [:]
-            for (index, url) in order.enumerated() {
-                await benchOpenPicture(url)
-                videoView.geometry = DisplayGeometry(crop: .init(x: 0, y: 0.16, width: 1, height: 0.68),
-                                                      pixelAspect: 0.6 + Double(index + round) * 0.09)
-                expectedHeights[url] = benchThumbnailHeight()
-            }
-            let url = order[order.count - 1], expectedHeight = expectedHeights[url]
-            var cardAt: Double?
-            benchRecentPicture = { id, image in
-                if id == "recent:" + url.path, image.height == expectedHeight, cardAt == nil {
-                    cardAt = PlaybackDiagnostics.now()
-                }
-            }
-            let listings = homeSource?.benchRecentListings ?? 0
-            let cpu = StartupTrace.threadCPU()
-            let start = PlaybackDiagnostics.now()
-            let playerFrame = window?.frame
-            benchPressClose()
-            let closed = PlaybackDiagnostics.now()
-            let closeCPU = StartupTrace.threadCPU() - cpu
-            await Task.yield()
-            guard showsHome, let window, let home, !home.isHidden else { WindowLifecycleBench.fail("Home did not appear") }
-            let resumed = PlaybackDiagnostics.now()
-            window.displayIfNeeded()
-            let visible = (PlaybackDiagnostics.now() - start) * 1000
-            let input = window.firstResponder === home.browser
-            guard window.frame == playerFrame, window.toolbar === home.browser.nsToolbar, window.toolbar?.isVisible == true else {
-                WindowLifecycleBench.fail("return changed the outer frame or lost the Home toolbar")
-            }
-            if round == 0, let toolbar = window.toolbar,
-               let expected = toolbar.delegate?.toolbarDefaultItemIdentifiers?(toolbar),
-               toolbar.items.map(\.itemIdentifier) != expected {
-                WindowLifecycleBench.fail("first Home toolbar has missing, duplicated or misplaced controls")
-            }
-            let updated = await benchWait { cardAt != nil }
-            let card = cardAt.map { ($0 - start) * 1000 } ?? -1
-            let peak = bench.work.withLock { $0.peakPending }
-            print(String(format: "home round=%d visible_ms=%.1f main_cpu_ms=%.1f card_ms=%.1f input=%@ peak_pending=%d rss_mib=%d close_ms=%.1f queue_ms=%.1f draw_ms=%.1f",
-                round + 1, visible, closeCPU, card, String(input), peak, WindowLifecycleBench.rssMiB(),
-                (closed - start) * 1000, (resumed - closed) * 1000, visible - (resumed - start) * 1000))
-            if round == 0, let limit = bench.firstHomeLimit, visible > limit {
-                WindowLifecycleBench.fail("first Home exceeded the requested \(limit) ms display budget")
-            }
-            guard updated, input, let listCount = homeSource?.benchRecentListings, listCount <= listings + 1 else {
-                WindowLifecycleBench.fail("Home did not accept focus and update the visible card through its existing listing")
-            }
-            if bench.delay > 0, visible >= bench.delay * 1000 || peak > 2 {
-                WindowLifecycleBench.fail("Home waited for the delayed write or retained too many pictures")
-            }
-            if bench.delay > 0 {
-                let previous = order[order.count - 2], expected = expectedHeights[previous], store = thumbnails
-                let previousSaved = await Task.detached(priority: .utility) { store.image(for: previous)?.height == expected }.value
-                guard previousSaved else { WindowLifecycleBench.fail("the previous distinct video's thumbnail was lost") }
-            }
-        }
-        if bench.delay > 0 { await benchReopenDuringWrite(bench) }
-        await benchHomeFolderReturn(bench.urls[0])
-    }
-
-    private func benchHomeFolderReturn(_ fixture: URL, checkInfoPanel: Bool = false) async {
-        let url = fixture.resolvingSymlinksInPath()
-        guard let home, let window else { WindowLifecycleBench.fail("missing Home or player window") }
-        let folder = folder(of: url)
-        let tab = FileTabSession.Tab(id: UUID(), folder: folder, selection: url.path, anchor: nil)
-        let places = FileTabSession.Tab(id: UUID(), folder: nil, selection: nil, anchor: nil)
-        presentHome(restoring: FileTabSession(tabs: [places, tab], selectedID: tab.id))
-        open(url, homeFolder: folder, homeFileTabID: tab.id)
-        guard await benchWait({ self.core.url == url && self.videoView.displayedImage != nil }) else {
-            WindowLifecycleBench.fail("could not open the clip from its file tab")
-        }
-        if checkInfoPanel {
-            guard statsPanel.isShown else { WindowLifecycleBench.fail("Stats panel did not appear over the video") }
-            showHome()
-            guard home.browser.location == .folder(folder), showsHome else { WindowLifecycleBench.fail("File View did not appear") }
-            guard !statsPanel.isShown else { WindowLifecycleBench.fail("Stats panel remained visible in File View") }
-            guard returnFromHome(), statsPanel.isShown else { WindowLifecycleBench.fail("Stats panel did not return with the video") }
-            print("Stats panel hides in File View and returns with the video")
-            return
-        }
-        var playerFrame = window.frame
-        playerFrame.size.width = 512
-        window.setFrame(playerFrame, display: false)
-        guard window.frame == playerFrame, home.isSidebarVisible else {
-            WindowLifecycleBench.fail("could not prepare a narrow window with the sidebar shown")
-        }
-        showHome()
-        window.layoutIfNeeded()
-        guard home.selectedFileTabID == tab.id, home.browser.location == .folder(folder),
-              home.browser.selection == url.path, window.frame == playerFrame,
-              window.firstResponder === home.browser, window.toolbar === home.browser.nsToolbar else {
-            WindowLifecycleBench.fail("Home overlay lost the folder tab, selection, frame or keyboard focus")
-        }
-        guard returnFromHome() else { WindowLifecycleBench.fail("could not return to the player") }
-        window.layoutIfNeeded()
-        guard window.frame == playerFrame, window.toolbar == nil, window.firstResponder === videoView else {
-            WindowLifecycleBench.fail("returning to the player changed the frame, toolbar or keyboard focus")
-        }
-        benchPressClose()
-        window.layoutIfNeeded()
-        guard home.selectedFileTabID == tab.id, home.fileTabSession()?.tabs.map(\.id) == [places.id, tab.id],
-              home.browser.location == .folder(folder), home.browser.selection == url.path, window.frame == playerFrame else {
-            WindowLifecycleBench.fail("closing the video lost its file tab, selection or outer frame")
-        }
-        print("home folder tabs, selection, toolbar, outer frame and first responder passed")
-    }
-
-    private func benchReopenDuringWrite(_ bench: WindowLifecycleBench) async {
-        let url = bench.urls[0], next = bench.urls[1]
-        await benchOpenPicture(url)
-        videoView.geometry = DisplayGeometry(crop: .init(x: 0, y: 0, width: 1, height: 0.50), pixelAspect: 1)
-        benchPressClose()
-        await benchOpenPicture(url)
-        videoView.geometry = DisplayGeometry(crop: .init(x: 0, y: 0, width: 1, height: 0.34), pixelAspect: 1)
-        let newestHeight = benchThumbnailHeight()
-        var updated = false
-        benchRecentPicture = { id, picture in
-            if id == "recent:" + url.path, picture.height == newestHeight { updated = true }
-        }
-        benchPressClose()
-        guard await benchWait({ updated }) else { WindowLifecycleBench.fail("reopened file's latest thumbnail was lost") }
-
-        await benchOpenPicture(url)
-        videoView.geometry = DisplayGeometry(crop: .init(x: 0, y: 0, width: 1, height: 0.27), pixelAspect: 1)
-        let hiddenHeight = benchThumbnailHeight()
-        var deliveredWhileHidden = false
-        benchRecentPicture = { [weak self] _, _ in
-            if self?.showsHome == false { deliveredWhileHidden = true }
-        }
-        benchPressClose()
-        await benchOpenPicture(next)
-        let store = thumbnails
-        let deadline = PlaybackDiagnostics.now() + 6
-        var saved = false
-        repeat {
-            saved = await Task.detached(priority: .utility) { store.image(for: url)?.height == hiddenHeight }.value
-            if saved { break }
-            try? await Task.sleep(for: .milliseconds(50))
-        } while PlaybackDiagnostics.now() < deadline
-        guard saved, !deliveredWhileHidden, !showsHome, core.url == next else {
-            WindowLifecycleBench.fail("leave during write: saved=\(saved), hidden delivery=\(deliveredWhileHidden), Home visible=\(showsHome)")
-        }
-        print("home same-file reopen and leave-during-write passed")
-    }
-
-    private func benchThumbnailHeight() -> Int {
-        guard let image = videoView.displayedImage else { WindowLifecycleBench.fail("missing displayed picture") }
-        let size = videoView.geometry.displaySize(of: image.extent.size)
-        return Int((size.height * min(1, thumbnails.maxSide / max(size.width, size.height))).rounded())
-    }
-
-    private func benchOpenRequests(_ bench: WindowLifecycleBench) async {
-        var results: [URL: [String]] = [:]
-        var latestAt: Double?
-        func request(_ url: URL) {
-            openFile(url) { outcome in
-                let status: String
-                switch outcome {
-                case .opened: status = "opened"
-                case .superseded: status = "superseded"
-                case .failed: status = "failed"
-                }
-                results[url, default: []].append(status)
-                if url == bench.urls.last { latestAt = PlaybackDiagnostics.now() }
-            }
-        }
-        request(bench.urls[0])
-        guard await benchWait({ bench.work.withLock { $0.started.contains(bench.urls[0]) } }) else {
-            WindowLifecycleBench.fail("A did not reach its gate")
-        }
-        for url in bench.urls.dropFirst().dropLast() { request(url) }
-        let latestStart = PlaybackDiagnostics.now()
-        request(bench.urls[9])
-        if bench.mode == .close { window?.performClose(nil) }
-        try? await Task.sleep(for: .milliseconds(600))
-        let latestBeforeRelease = latestAt != nil
-        let latestStartedBeforeRelease = bench.work.withLock { $0.started.contains(bench.urls[9]) }
-        let aCompletedBeforeRelease = results[bench.urls[0]] == ["superseded"]
-        bench.gate.signal()
-        guard await benchWait({ results.count == 10 && bench.work.withLock { $0.active == 0 } }) else {
-            WindowLifecycleBench.fail("open completions were lost")
-        }
-        let work = bench.work.withLock { $0 }
-        let latest = results[bench.urls[9]] ?? []
-        let exactlyOnce = results.values.allSatisfy { $0.count == 1 }
-        let superseded = results.values.filter { $0 == ["superseded"] }.count
-        print(String(format: "open mode=%@ active=%d started=%d metadata_reads=%d cancelled_metadata=%d J=%@ J_ms=%.1f J_before_release=%@ completions=%d superseded=%d exactly_once=%@",
-            bench.mode.rawValue, work.peakActive, work.started.count, work.metadataReads, work.cancelledMetadata, latest.joined(separator: ","),
-            ((latestAt ?? latestStart) - latestStart) * 1000, String(latestBeforeRelease), results.count, superseded, String(exactlyOnce)))
-        guard exactlyOnce, aCompletedBeforeRelease, superseded == (bench.mode == .close ? 10 : 9),
-              latest == (bench.mode == .close ? ["superseded"] : ["opened"])
-        else { WindowLifecycleBench.fail("unexpected open completion") }
-        guard work.peakActive <= bench.openLimit, work.cancelledMetadata == 0 else {
-            WindowLifecycleBench.fail("an open exceeded the limit or started metadata I/O after cancellation")
-        }
-        if bench.mode == .open, latestStartedBeforeRelease != (bench.openLimit == 2) {
-            WindowLifecycleBench.fail("unexpected scheduling of J while A was gated")
-        }
-    }
-
-    private func benchHover(_ bench: WindowLifecycleBench) async {
-        await benchOpenPicture(bench.urls[0])
-        guard await benchWait({ self.core.index?.isExact == true }) else { WindowLifecycleBench.fail("exact index did not arrive") }
-        let samples = (0..<24).map { 0.03 + Double($0) * 0.039 }
-        for label in ["warmup", "identity", "crop-sar"] {
-            videoView.geometry = label == "crop-sar"
-                ? DisplayGeometry(crop: .init(x: 0.08, y: 0.15, width: 0.84, height: 0.7), pixelAspect: 1.42)
-                : .identity
-            var ui = DiagnosticSamples(), ready = DiagnosticSamples()
-            benchPreviewCallback = { ui.add($0) }
-            benchPreviewReady = { ready.add($0) }
-            let decodesBefore = previewProvider?.decodeCount ?? 0
-            let cpu = StartupTrace.threadCPU()
-            let repeats = label == "warmup" ? 1 : 4
-            for _ in 0..<repeats {
-                for fraction in samples {
-                    hover(fraction)
-                    try? await Task.sleep(for: .milliseconds(label == "warmup" ? 80 : 30))
-                }
-            }
-            hover(nil)
-            print(String(format: "hover %@ callbacks=%d decodes=%d callback_p95_ms=%.3f ready_p95_ms=%.3f main_cpu_ms=%.1f",
-                label, ui.summary().count, (previewProvider?.decodeCount ?? 0) - decodesBefore,
-                ui.summary().p95, ready.summary().p95, StartupTrace.threadCPU() - cpu))
-        }
-        hover(0.58)
-        guard await benchWait({ self.hoverOriginal != nil && self.previewImage != nil }), let original = hoverOriginal else {
-            WindowLifecycleBench.fail("hover picture did not arrive")
-        }
+    func benchChangeAspect() {
         aspectMode = .ratio4x3
         updateGeometry(reshapeWindow: false)
-        let size = videoView.geometry.displaySize(of: CGSize(width: original.image.width, height: original.image.height))
-        let height = Int((CGFloat(original.image.width) * size.height / size.width).rounded())
-        guard await benchWait({ self.previewImage?.height == height }) else {
-            WindowLifecycleBench.fail("hover picture did not adopt the new geometry")
-        }
-        renderHoverPicture()
-        hover(nil)
-        try? await Task.sleep(for: .milliseconds(150))
-        guard previewImage == nil, previewView.isHidden else { WindowLifecycleBench.fail("stale hover picture appeared") }
-        print("hover geometry change and pointer exit passed")
     }
-}
 #endif
+}

@@ -59,58 +59,37 @@ public struct PresentationLedger: Sendable {
     public mutating func reset() { self = Self() }
 }
 
-/// Opt-in, bounded instrumentation. Nothing writes on the main/render/decode queues.
-/// Groups contain generated configuration labels only, never media names or paths.
-public final class PlaybackDiagnostics: @unchecked Sendable {
-    public static let shared = PlaybackDiagnostics()
-    public static var enabled: Bool { shared.destination != nil }
-    private let destination: URL?
-    private let lock = NSLock()
-    private let writer = DispatchQueue(label: "framescrub.diagnostics", qos: .utility)
-    private var groups: [String: [String: DiagnosticSamples]] = [:]
-    private var order: [String] = [], scheduled = false
-    private let started = CACurrentMediaTime()
-    private init() {
-        let path = ProcessInfo.processInfo.environment["FRAMESCRUB_PIPELINE_REPORT"]
-        destination = path.flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
+protocol DiagnosticRecording: Sendable {
+    func record(_ metric: String, _ value: Double, group: String)
+    func flush(completion: @escaping @Sendable () -> Void)
+}
+
+/// Stable instrumentation API. An ordinary launch needs no recorder, locks,
+/// queues, sample storage or timers. Only generated labels belong in reports.
+public final class PlaybackDiagnostics: Sendable {
+    public static let shared = PlaybackDiagnostics(environment: ProcessInfo.processInfo.environment)
+    public static var enabled: Bool { shared.recorder != nil }
+    let recorder: (any DiagnosticRecording)?
+
+    init(environment: [String: String]) {
+#if FRAMESCRUB_NO_DIAGNOSTICS
+        recorder = nil
+#else
+        recorder = environment["FRAMESCRUB_PIPELINE_REPORT"].flatMap { path in
+            guard path.hasPrefix("/") else { return nil }
+            return DiagnosticsRecorder(destination: URL(fileURLWithPath: path))
+        }
+#endif
     }
+
     public static func now() -> Double { CACurrentMediaTime() }
+
     public func record(_ metric: String, _ value: Double, group: String) {
-        guard destination != nil, value.isFinite, value >= 0 else { return }
-        let start = lock.withLock { () -> Bool in
-            if groups[group] == nil {
-                if order.count == 16 { groups.removeValue(forKey: order.removeFirst()) }
-                order.append(group); groups[group] = [:]
-            }
-            // Instrumentation calls use a finite metric vocabulary; cap defensively as well.
-            if groups[group]![metric] != nil || groups[group]!.count < 32 {
-                groups[group]![metric, default: DiagnosticSamples()].add(value)
-            }
-            if scheduled { return false }; scheduled = true; return true
-        }
-        if start { writer.asyncAfter(deadline: .now() + 5) { [self] in writeSnapshot() } }
+        recorder?.record(metric, value, group: group)
     }
+
     public func flush(completion: @escaping @Sendable () -> Void = {}) {
-        guard destination != nil else { completion(); return }
-        writer.async { [self] in writeSnapshot(); completion() }
-    }
-    private func writeSnapshot() {
-        guard let destination else { return }
-        let snapshot = lock.withLock { () -> [String: [String: DiagnosticSamples]] in
-            scheduled = false; return groups
-        }
-        let summaries = snapshot.mapValues { $0.mapValues { $0.summary() } }
-        struct Report: Encodable {
-            let schema = 1
-            let elapsedSeconds: Double
-            let percentileScope = "Most recent 2048 samples per metric; counts/max/over20 cover all samples in retained groups. Last 16 configuration groups."
-            let groups: [String: [String: DiagnosticSamples.Summary]]
-        }
-        do {
-            let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(Report(elapsedSeconds: CACurrentMediaTime() - started, groups: summaries))
-            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: destination, options: .atomic)
-        } catch { NSLog("Playback diagnostics: cannot write report: %@", error.localizedDescription) }
+        guard let recorder else { completion(); return }
+        recorder.flush(completion: completion)
     }
 }

@@ -3,6 +3,7 @@ import Foundation
 
 enum Fixtures {
     static let h264 = "h264_cfr_gop250.mp4"     // 1920x1080, 30 fps, 600 frames, keyframes 0/250/500
+    static let collapsedPTS = "h264_collapsed_pts.mp4"  // 64 numbered pictures, adjacent reversed PTS pairs
     static let hevc10 = "hevc10_hlg.mov"        // 3840x2160, 10-bit HLG, 120 frames, open GOP
     static let vfr = "h264_vfr.mp4"             // 1280x720, 120 frames, VFR (1/60 time base)
     static let av1 = "av1.mkv"                  // 1920x1080, 120 frames
@@ -23,7 +24,7 @@ enum Fixtures {
     static let scenes = "scenes.mp4"            // 320x180, 175 frames, keyframes every 25; scenes at 0, 50 (black), 75, 125
     static let scenesMidGOP = "scenes_midgop.mp4"   // 320x180, 125 frames, keyframes 0/50/100; the cut at 60, inside a GOP
     static let layoutChange = "audio_layout_change.ts"   // 320x180, 25 fps, 4 s; AAC 48 kHz: 2 s stereo, then 2 s mono
-    static let all = [h264, hevc10, vfr, av1, withAudio, rotated, rotated180, rotated90, hflip, hflipRotated, audioLead, noDecoder, fragmented, editList, anamorphic, scenes, scenesMidGOP, layoutChange]
+    static let all = [h264, collapsedPTS, hevc10, vfr, av1, withAudio, rotated, rotated180, rotated90, hflip, hflipRotated, audioLead, noDecoder, fragmented, editList, anamorphic, scenes, scenesMidGOP, layoutChange]
 
     static let directory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()   // FrameScrubCoreTests

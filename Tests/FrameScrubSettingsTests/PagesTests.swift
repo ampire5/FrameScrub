@@ -33,6 +33,9 @@ import Testing
         #expect(search.matches("Auto-Show Mini Filmstrip").contains {
             $0.page == "speed" && $0.rowID == "navigation-filmstrip"
         })
+        #expect(search.matches("Time Jumps Only").contains {
+            $0.page == "speed" && $0.rowID == "navigation-filmstrip-seeks-only"
+        })
         #expect(search.matches("Prefer higher video bitrate").map(\.page) == ["performance"])
     }
 

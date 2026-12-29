@@ -126,8 +126,21 @@ import WebKit
     /// A page committed in the panel (a first load, a link, a reload) or its process died: what the old page declared
     /// is void. A navigation that is cancelled or fails leaves the old page, and its declarations, in place.
     var onPageReplaced: (() -> Void)?
+    /// Once revealed, preserve the page and its navigation when switching to on-demand loading.
+    private(set) var hasBeenShown = false
     /// Whether the page's slot is on screen: only then does the page hear the player's state.
-    var isShownInSlot = false
+    var isShownInSlot = false {
+        didSet {
+            guard oldValue != isShownInSlot else { return }
+            if isShownInSlot {
+                hasBeenShown = true
+                installHistoryButtons()
+            } else if let historyButtons {
+                NSEvent.removeMonitor(historyButtons)
+                self.historyButtons = nil
+            }
+        }
+    }
     private var historyButtons: Any?
     /// A text field (or another element that takes typing) in the page has the focus.
     var isTyping: Bool { keys.editing }
@@ -146,15 +159,15 @@ import WebKit
 
     /// The origins whose pages get `window.framescrub` (the next time a page loads) and whose messages are heard.
     var trusted: Set<PluginOrigin> = [] {
-        didSet { if trusted != oldValue { installBridge() } }
+        didSet { if url != nil, trusted != oldValue { installBridge() } }
     }
     /// `framescrub.stash` for the next page that loads: Stash's address and key, nil without a server.
     var stash: PluginBridgeScript.StashAccess? {
-        didSet { if stash != oldValue { installBridge() } }
+        didSet { if url != nil, stash != oldValue { installBridge() } }
     }
     /// The origins given `framescrub.stash` (the listed plugins'; a page a link brought gets null).
     var stashOrigins: Set<PluginOrigin> = [] {
-        didSet { if stashOrigins != oldValue { installBridge() } }
+        didSet { if url != nil, stashOrigins != oldValue { installBridge() } }
     }
 
     private let webView: PanelWebView
@@ -168,6 +181,7 @@ import WebKit
     private let failure = NSTextField(wrappingLabelWithString: "")
     private(set) var url: URL?
     private(set) var pageSource: PluginPageSource?
+    var catalogOrigin: PluginOrigin? { webView.url.flatMap(PluginOrigin.init(url:)) }
     /// Whether the page was already reloaded once after its content process died: a second death shows the button.
     private var reloadedAfterCrash = false
 
@@ -245,7 +259,6 @@ import WebKit
         failure.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         failure.translatesAutoresizingMaskIntoConstraints = false
         addSubview(failure)
-        installHistoryButtons()
         NSLayoutConstraint.activate([
             failure.leadingAnchor.constraint(equalTo: webView.leadingAnchor, constant: 16),
             failure.trailingAnchor.constraint(equalTo: webView.trailingAnchor, constant: -16),
@@ -338,6 +351,8 @@ import WebKit
     func load(_ url: URL, from source: PluginPageSource, force: Bool = false) -> Bool {
         guard source.accepts(url) else { return false }
         if url == self.url && source == pageSource && !force { return true }
+        // All initial trust and Stash options are set before loading. Compile one bridge.
+        if self.url == nil { installBridge() }
         pageSource = source
         self.url = url
         reloadedAfterCrash = false
@@ -371,6 +386,16 @@ import WebKit
         guard let window, isShownInSlot, !isHiddenOrHasHiddenAncestor else { return false }
         let point = window.convertPoint(fromScreen: NSEvent.mouseLocation)
         return webView.bounds.contains(webView.convert(point, from: nil))
+    }
+
+    /// Dropped tabs cannot send bridge requests while WebKit is finishing a navigation.
+    func detach() {
+        isShownInSlot = false
+        handler.receive = nil
+        keyHandler.receive = nil
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.stopLoading()
     }
 
     isolated deinit {

@@ -4,6 +4,61 @@ import Testing
 @testable import FrameScrubCore
 
 @Suite struct KeyframeThumbnailTests {
+    @Test func momentsSkipBlackAndCollapseRepeatedFrames() throws {
+        let context = try #require(CGContext(data: nil, width: 288, height: 162, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 288, height: 162))
+        context.setFillColor(gray: 0.5, alpha: 1)
+        context.fill(CGRect(x: 96, y: 54, width: 192, height: 54))
+        let atlas = try #require(context.makeImage())
+        let slots = CardStoryboard.moments(atlas)
+        #expect(slots.count == 1)
+        #expect(slots.first == 4 || slots.first == 5)
+        #expect(CardStoryboard.sample(9, in: atlas) == nil)
+        #expect(CardStoryboard.sample(0, in: atlas)?.width == 96)
+    }
+
+    @Test func storyboardIsBoundedAndCancellationPrecedesFileAccess() throws {
+        let flag = CancellationFlag()
+        let result = try CardStoryboard.make(url: Fixtures.url(Fixtures.withAudioGOP25), cancel: flag)
+        let image = try #require(result)
+        #expect(image.width == 576 && image.height == 324)
+        #expect(image.bytesPerRow * image.height <= 768 * 1024)
+        flag.cancel()
+        let missing = makeTemporaryDirectory().appendingPathComponent("missing.mp4")
+        let cancelled = try CardStoryboard.make(url: missing, cancel: flag)
+        #expect(cancelled == nil)
+    }
+
+    @Test func storyboardCacheReopensSeparatesLayoutsAndRejectsReplacements() throws {
+        let directory = makeTemporaryDirectory()
+        let url = directory.appendingPathComponent("clip.mp4")
+        try FileManager.default.copyItem(at: Fixtures.url(Fixtures.withAudioGOP25), to: url)
+        let flag = CancellationFlag()
+        var generations = 0
+        func read(_ format: CardStoryboard.Format) throws -> CGImage? {
+            try CardStoryboard.cached(url: url, format: format, cancel: flag, directory: directory) {
+                generations += 1
+                return try CardStoryboard.make(url: url, cancel: flag, format: format)
+            }
+        }
+        for format in [CardStoryboard.Format.compactSheet, .sheet, .largeStrip, .largeSkim] {
+            let first = try read(format)
+            let reopened = try read(format)
+            #expect(first?.width == format.width)
+            #expect(reopened?.height == format.height)
+        }
+        #expect(generations == 4)
+        try Data(contentsOf: url).write(to: url, options: .atomic)
+        _ = try read(.sheet)
+        #expect(generations == 5)
+        flag.cancel()
+        let cancelled = try read(.sheet)
+        #expect(cancelled == nil)
+        #expect(generations == 5)
+    }
+
     @Test func identityDateMatchesTheListingDate() throws {
         let url = makeTemporaryDirectory().appendingPathComponent("video.mp4")
         try Data().write(to: url)

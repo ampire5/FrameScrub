@@ -34,6 +34,7 @@ import CoreGraphics
     private var coldVisibleTime: Double?
     private var deferredForForeground = false
     private var inFlight = false
+    private var warmingInFlight = false
     private var usesStoryboard: Bool { storyboardSource != nil && !storyboardUnavailable }
     var isReading: Bool { inFlight || storyboardTask != nil }
     var decodeCount: Int { provider.decodeCount }
@@ -43,11 +44,11 @@ import CoreGraphics
          storyboardSource: StashStoryboard.Source? = nil, shouldYield: (@Sendable () -> Bool)? = nil,
          renderThumbnail: PreviewProvider.ThumbnailRenderer? = nil,
          canRenderReadyThumbnail: (@Sendable (Double) -> Bool)? = nil,
-         renderReadyThumbnail: PreviewProvider.ThumbnailRenderer? = nil) {
+         renderReadyThumbnail: PreviewProvider.ThumbnailRenderer? = nil, exactIndexedTimes: Bool = false) {
         mountedOrLocalFile = url.isFileURL
         self.storyboardSource = storyboardSource
         self.width = width
-        self.shouldYield = policy.isNetwork ? nil : shouldYield
+        self.shouldYield = shouldYield
         networkWarmBudget = policy.isNetwork ? policy.previewSettle : nil
         // SeekBarView already waits once for the whole visible batch. Paying the pointer dwell again
         // for each serial cell adds 250 ms per image on network volumes (see timeline bench).
@@ -58,7 +59,8 @@ import CoreGraphics
                                    readCache: cache, policy: settledPolicy, qos: .utility,
                                    imagePool: imagePool, frameCache: frameCache, exactSample: exactSample,
                                    shouldYield: self.shouldYield, renderThumbnail: renderThumbnail,
-                                   canRenderReadyThumbnail: canRenderReadyThumbnail, renderReadyThumbnail: renderReadyThumbnail)
+                                   canRenderReadyThumbnail: canRenderReadyThumbnail, renderReadyThumbnail: renderReadyThumbnail,
+                                   exactIndexedTimes: exactIndexedTimes)
         provider.onDeferred = { [weak self] in
             MainActor.assumeIsolated { self?.deferredForForeground = true }
         }
@@ -108,6 +110,7 @@ import CoreGraphics
                 self.coldWarmDelivered = false
                 self.deferredForForeground = false
                 self.inFlight = false
+                self.warmingInFlight = false
                 self.advance()
             }
         }
@@ -159,6 +162,9 @@ import CoreGraphics
     private func replacePending(_ times: [Double], readyOnly: Bool) {
         // One adaptive screenful; narrowing cells increases density, never decode concurrency.
         pending = Array(times.prefix(TimelineFilmLayout.maximumCells))
+        // A folded sample may still be waiting behind other views. Do not
+        // leave visible film queued at the speculative priority.
+        if !pending.isEmpty { withdrawQueuedWarmup() }
         readyMisses.formIntersection(pending)
         visibleReadyOnly = readyOnly
         if pending.isEmpty, mayShowStoryboard?() != true { cancelVisible() }
@@ -170,17 +176,32 @@ import CoreGraphics
         warmReadyOnly = (!paused && !mountedOrLocalFile) || usesStoryboard
         let samples = times.prefix(TimelineFilmLayout.maximumCells)
         warming = warmReadyOnly ? samples.filter { provider.canReuse(seconds: $0) } : Array(samples)
+        if warming.isEmpty { withdrawQueuedWarmup() }
         advance()
     }
     func updateIndex(_ index: FrameIndex) { warming = []; provider.updateIndex(index) }
     /// A foreground frame became ready; retry deferred work without polling or requiring pointer input.
     func resume() { advance() }
 
+    private func withdrawQueuedWarmup() {
+        guard warmingInFlight, provider.withdrawQueuedRequest() else { return }
+        inFlight = false
+        warmingInFlight = false
+        coldWarmTime = nil
+        coldWarmStartedAt = nil
+    }
+
     func cancelVisible() {
         resetNavigationRequest()
         pending = []
         readyMisses = []
         storyboardTask?.cancel()
+        if warmingInFlight, mayPrewarm?() != true { withdrawQueuedWarmup() }
+        if inFlight, !warmingInFlight, provider.withdrawQueuedRequest() {
+            inFlight = false
+            readyAttempt = nil
+            coldVisibleTime = nil
+        }
     }
 
     func stop() {
@@ -207,19 +228,19 @@ import CoreGraphics
                 coldWarmStartedAt = ProcessInfo.processInfo.systemUptime
             }
             inFlight = true
+            warmingInFlight = true
             provider.request(seconds: seconds, readyOnly: readyOnly, speculative: true)
             return
         }
-        let isNavigation = navigationTimes != nil
         let mayRead = self.mayRead?() == true && navigationDwell == nil
-        let canReuse = (visibleReadyOnly || isNavigation) && mayReuse?() == true
+        let canReuse = mayReuse?() == true
         guard mayRead || canReuse else { return }
         // Reuse a ready picture/frame before a disk seek. The remaining misses retain centre-first order.
         let reusable = providerUnavailable ? nil : pending.firstIndex { !readyMisses.contains($0) && provider.canReuse(seconds: $0) }
         let deferColdDecode = !usesStoryboard && !visibleReadyOnly && mayRead && shouldYield?() == true
         let readyOnly = visibleReadyOnly || !mayRead || deferColdDecode
         if readyOnly && reusable == nil { return }
-        let tryReuseFirst = deferColdDecode || (isNavigation && readyOnly && !visibleReadyOnly) || (usesStoryboard && !readyOnly)
+        let tryReuseFirst = (readyOnly && !visibleReadyOnly) || (usesStoryboard && !readyOnly)
         if tryReuseFirst, let reusable {
             // Keep this time queued for the normal path if the source is evicted on the worker.
             readyAttempt = pending[reusable]
@@ -249,6 +270,11 @@ import CoreGraphics
                         onImage?(image, seconds)
                     } else if !providerUnavailable {
                         if navigationDwell == nil, mayRead?() == true {
+                            // A missing storyboard cue needs a real decoder. A
+                            // backward chunk can still own it after focus is
+                            // ready. Leave this sample pending for resume();
+                            // firing onDeferred here would repeat the same miss.
+                            guard shouldYield?() != true else { return }
                             coldVisibleTime = seconds
                             inFlight = true
                             provider.request(seconds: seconds)

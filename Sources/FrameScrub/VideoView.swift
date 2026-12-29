@@ -7,7 +7,7 @@ import QuartzCore
 
 /// Draws the current frame with Core Image into an EDR-capable CAMetalLayer (HDR stays HDR on
 /// capable displays), drives the display link and forwards input to closures.
-final class VideoView: NSView {
+final class VideoView: NSView, SubjectFocusVideo {
     var rotationClockwise = 0
     var onKeyDown: ((NSEvent) -> Void)?
     var onKeyUp: ((NSEvent) -> Void)?
@@ -34,6 +34,10 @@ final class VideoView: NSView {
     var onNextPicture: (() -> Void)?
     var onBenchPresented: (@MainActor @Sendable (Double) -> Void)?
     var onBenchVRPresentation: ((Int64) -> Void)?
+    var onTimelinePresentation: ((Int, Bool) -> Void)?
+    var timelinePresentationTarget: Int? {
+        didSet { timelinePresentationAfter = submittedPicture }
+    }
     var onDisplayRatioChange: (() -> Void)?
     var vrSnapshot: ((DecodedFrame, CGSize) -> VRViewSnapshot?)?
     var onVRLook: ((CGPoint, CGFloat) -> Void)?
@@ -64,6 +68,22 @@ final class VideoView: NSView {
     private var pictureEpoch = 0
     private var submittedPicture = 0
     private var confirmedPicture = 0
+    private var timelinePresentationAfter = 0
+    enum ScrubPresentationResult { case presented, failed, cancelled }
+
+    private struct ScrubPresentation {
+        let id: Int
+        let frame: Int
+        let completed: (ScrubPresentationResult) -> Void
+        var submitted = false
+    }
+    private var scrubPresentationID = 0
+    private var scrubPresentation: ScrubPresentation?
+    var awaitingScrubFrame: Int? { scrubPresentation?.frame }
+#if DEBUG
+    var interceptBenchScrubPresentation: ((@escaping (Bool) -> Void) -> Void)?
+    var onBenchFramePresented: (@MainActor @Sendable (Int) -> Void)?
+#endif
     private var mayRetryVRDraw = true
     private var vrTransportPlaying = false
     private static let traceVRPresentation = ProcessInfo.processInfo.environment["FRAMESCRUB_TRACE_VR_PRESENTATION"] == "1"
@@ -83,6 +103,133 @@ final class VideoView: NSView {
     private var drawableRefresh: Int?
     private let outputColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
     private var image: CIImage?
+    private var interlacedFields: FieldOrder?
+    private weak var fieldCache: FrameCache?
+    private var reconstruction: FieldReconstruction?
+    private var requestedReconstruction = false
+    private var preparingFields = false
+    private var automaticFields = false
+    private var usedPreviousField = false
+    private var fieldMethod = DeinterlaceMethod.match
+    private var metalPicture: DecodedFrame?
+    private var fieldFailure = false
+    private var submittedField = false
+    private struct FieldRequest: Sendable {
+        let previous, frame, next: DecodedFrame
+        let method: DeinterlaceMethod
+        let order: FieldOrder
+    }
+
+    // A filter can wait for Metal. Only the serial worker does that. During a miss or
+    // rapid seek Field Match stays visible until the latest requested picture is ready.
+    private lazy var fieldWork = makeFieldWork()
+
+    private func makeFieldWork() -> LatestVideoWork<FieldRequest?, DecodedFrame?> {
+        let processor = MetalFieldProcessor()
+        let work = LatestVideoWork<FieldRequest?, DecodedFrame?> { request in
+            guard let request else { await processor.reset(); return nil }
+            return try? await processor.process(request.frame, previous: request.previous, next: request.next,
+                                                method: request.method, order: request.order)
+        }
+        work.onResult = { [weak self] request, result in
+            guard let self, let request, currentFrame?.pixelBuffer === request.frame.pixelBuffer else { return }
+            fieldFailure = result == nil
+            metalPicture = result
+            if result != nil { refreshFields() }
+        }
+        return work
+    }
+
+    private func resetMetalFields() {
+        if fieldMethod != .match {
+            fieldWork.invalidate()
+            fieldWork.submit(nil)
+        }
+        metalPicture = nil
+        submittedField = false
+        fieldFailure = false
+    }
+
+    private func requestMetalFields() {
+        guard !vrActive, fieldMethod != .match, !submittedField, !fieldFailure,
+              let order = interlacedFields, let frame = currentFrame,
+              let previous = fieldCache?.frame(frame.number - 1), let next = fieldCache?.frame(frame.number + 1),
+              FieldReconstruction.canPair(frame, with: previous), FieldReconstruction.canPair(next, with: frame) else { return }
+        submittedField = true
+        fieldWork.submit(FieldRequest(previous: previous, frame: frame, next: next, method: fieldMethod, order: order))
+    }
+
+    // Both drawable acquisition and submission check this, including a drawable already in flight.
+    var waitingForFields: Bool { !vrActive && interlacedFields != nil && preparingFields && metalPicture == nil }
+
+    var deinterlacingStatus: String {
+        guard automaticFields else { return "Off" }
+        guard !vrActive else { return "Auto · VR bypass" }
+        guard let interlacedFields else { return "Auto · No interlace flag" }
+        if metalPicture != nil { return "Auto · " + fieldMethod.title }
+        if preparingFields { return "Auto · Preparing" }
+        guard reconstruction != nil else { return "Unavailable" }
+        let order = interlacedFields == .topFirst ? "Top first" : "Bottom first"
+        let method = usedPreviousField ? "Previous + current" : "Current only"
+        if fieldFailure { return fieldMethod.title + " unavailable · Field Match" }
+        return "Auto · Field Match · \(order) · \(method)"
+    }
+
+    func configureDeinterlacing(_ source: FieldOrder?, config: Config, cache: FrameCache) {
+        automaticFields = config.deinterlace
+        let fields = config.deinterlace ? source : nil
+        let references = config.deinterlaceTemporal || config.deinterlaceMethod != .match ? cache : nil
+        guard interlacedFields != fields || fieldCache !== references || fieldMethod != config.deinterlaceMethod else { return }
+        resetMetalFields()
+        fieldMethod = config.deinterlaceMethod
+        fieldCache = references
+        interlacedFields = fields
+        if fields != nil, !requestedReconstruction {
+            requestedReconstruction = true
+            preparingFields = true
+            Task { [weak self] in
+                let filter = await Task.detached(priority: .userInitiated) { FieldReconstruction() }.value
+                guard let self else { return }
+                self.reconstruction = filter
+                self.preparingFields = false
+                if self.interlacedFields != nil { self.refreshFields() }
+            }
+        }
+        requestMetalFields()
+        refreshFields()
+    }
+
+    /// A seek can deliver the target before the backward worker reaches its neighbour.
+    func refinePausedFields(at position: Int) {
+        guard currentFrame?.number == position else { return }
+        requestMetalFields()
+        guard !vrActive, interlacedFields != nil, reconstruction != nil, !usedPreviousField,
+              let frame = currentFrame, frame.number == position,
+              let previous = fieldCache?.frame(position - 1),
+              FieldReconstruction.canPair(frame, with: previous) else { return }
+        refreshFields()
+    }
+
+    private func refreshFields() {
+        guard currentFrame != nil else { return }
+        rebuildImage()
+        needsRender = true
+        schedulePausedRender()
+    }
+
+    private func picture(_ frame: DecodedFrame, plan: ToneMapPlan, preview: Bool = false) -> CIImage {
+        if !preview, !vrActive, let metalPicture {
+            return FrameImageRenderer.displayImage(for: metalPicture, rotationClockwise: rotationClockwise, plan: plan)
+        }
+        if !vrActive, let interlacedFields, let reconstruction {
+            let candidate = fieldCache?.frame(frame.number - 1)
+            let previous = candidate.flatMap { FieldReconstruction.canPair(frame, with: $0) ? $0 : nil }
+            if !preview { usedPreviousField = previous != nil }
+            return reconstruction.displayImage(for: frame, previous: previous,
+                                               order: interlacedFields, rotationClockwise: rotationClockwise, plan: plan)
+        }
+        return FrameImageRenderer.displayImage(for: frame, rotationClockwise: vrActive ? 0 : rotationClockwise, plan: plan)
+    }
     let lowLatency = LowLatencyDisplay()
     var effectClock: (() -> Double)?
     private var llImage: CIImage? { lowLatency.image }
@@ -138,13 +285,11 @@ final class VideoView: NSView {
     private var diagnosticEpoch = UUID()
     private var frameTraceArrival: Int?
     private var lastOutputProbeHash: UInt32?
-    private var diagnosticGroup: String {
-        let settings = SubjectFocusSettings.shared
-        let model = focusMask.map { $0.matte ? "rvm\(Int($0.image.extent.width))" : "vision\(Int($0.image.extent.width))" } ?? "no-mask"
-        let style = focusDrawn?.rawValue ?? "off"
+    var subjectFocusDiagnosticGroup: String {
+        let focus = focusRenderer?.diagnosticLabel ?? "off.clean-true.no-mask"
         let source = currentFrame.map { "\(CVPixelBufferGetWidth($0.pixelBuffer))x\(CVPixelBufferGetHeight($0.pixelBuffer))" } ?? "none"
         let target = metalLayer.drawableSize
-        return "filters-\(artifactSettings.summary).ll-\(llStatus).\(diagnosticPlaying ? "play" : "pause").\(style).clean-\(settings.cleanEdge).\(model).\(source).out-\(Int(target.width))x\(Int(target.height))"
+        return "filters-\(artifactSettings.summary).ll-\(llStatus).\(diagnosticPlaying ? "play" : "pause").\(focus).\(source).out-\(Int(target.width))x\(Int(target.height))"
     }
     private var llScaler: DisplayScaler!
     private var llZoomScaler: DisplayScaler!
@@ -214,30 +359,12 @@ final class VideoView: NSView {
     private var trackpadPanStart: ViewTransform?
     private let flashLayer = CALayer()
 
-    // Subject Focus (SubjectFocus.swift)
-    /// The style asked for; nil: off.
-    private(set) var subjectFocus: SubjectFocusStyle?
-    private var focusDrawn: SubjectFocusStyle?      // what is drawn: the style, still kept while fading out
-    private var focusFrom: SubjectFocusStyle?       // a style change cross-fades from this one
-    private var focusFadeStart: CFTimeInterval?     // nil: no fade running (or waiting for the first mask)
-    private var focusFadeIn = true
-    private let masker = SubjectMasker()
-    /// The custom look, the mask's settings and the overlay (`SubjectFocusSettings`), shared by the windows.
-    private var settingsObserver: NSObjectProtocol?
-    private var focusMask: SubjectMask?
-    private var frameShownAt: CFTimeInterval = 0
-    private var stillToken = 0
-    private var framePlaying = true                 // the frame on screen came while playing (not stepped, scrubbed)
-    private static let focusFade = 0.25
-    /// How long a new frame waits for its own mask before it is drawn with the newest one: Vision balanced takes
-    /// ~10 ms a 1080p frame on the ANE (M4 Max), so at 30–60 fps the frame's own mask is normally in.
-    private static let maskWait = 0.02
-    /// A frame on screen this long with no next one (paused, stepped, scrubbed to) gets its accurate mask (Vision's
-    /// accurate, or RVM's still passes), unless the panel's Sharper Mask When Paused is off.
-    private static let stillDelay = 0.25
-    private static let focusLog = ProcessInfo.processInfo.environment["FRAMESCRUB_FOCUS_LOG"] != nil
-    private var focusStats = (masks: 0, visionMs: 0.0, own: 0, latencyMs: 0.0, frames: 0, waited: 0, cpuMs: 0.0, gpuMs: 0.0, gpuFrames: 0)
-    private var focusChange = (sum: 0.0, n: 0, since: 0.0)
+    private var focusRenderer: (any SubjectFocusRendering)?
+    var subjectFocus: SubjectFocusStyle? { focusRenderer?.style }
+#if DEBUG
+    var benchSubjectFocusWorker: ObjectIdentifier? { focusRenderer?.benchWorkerID }
+#endif
+    private var framePlaying = true
 
     init() {
         device = MTLCreateSystemDefaultDevice()!
@@ -268,12 +395,6 @@ final class VideoView: NSView {
         flashLayer.opacity = 0
         metalLayer.addSublayer(flashLayer)
         registerForDraggedTypes([.fileURL])
-        masker.onMask = { [weak self] mask, ms in self?.maskArrived(mask, visionMs: ms) }
-        settingsObserver = NotificationCenter.default.addObserver(forName: SubjectFocusSettings.changed, object: nil,
-                                                                  queue: .main) { [weak self] note in
-            let masks = note.userInfo?["masks"] as? Bool ?? false
-            MainActor.assumeIsolated { self?.subjectFocusSettingsChanged(masks: masks) }
-        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -282,6 +403,8 @@ final class VideoView: NSView {
 
     /// Stops the display link (it retains its target) so the view can be released.
     func stop() {
+        focusRenderer?.stop()
+        focusRenderer = nil
         cancelFilmSeekPreview()
         filmSeekRenderSample = nil
         artifactPreparation?.cancel(); artifactPreparation = nil
@@ -289,14 +412,26 @@ final class VideoView: NSView {
         frameLink?.invalidate()
         frameLink = nil
         NotificationCenter.default.removeObserver(self)
-        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
-        settingsObserver = nil
+    }
+
+    private var activeDisplayScaler: DisplayScaler {
+        zoomPan.isAtFit ? (llImage == nil ? scaler : llScaler) : (llImage == nil ? zoomScaler : llZoomScaler)
+    }
+
+    var displayScalerName: String {
+        if vrActive && !vrUsesScaler { return "Bilinear" }
+        switch (vrActive ? zoomScaler! : activeDisplayScaler).lastChoice {
+        case .none: return "—"
+        case .bilinear: return "Bilinear"
+        case .lanczos: return "Lanczos"
+        case .metalFX: return "MetalFX"
+        }
     }
 
     /// The scaler in use, for the stats: "MetalFX", "Lanczos".
     var scalerText: String {
         if vrActive { return vrUsesScaler ? "VR · \(zoomScaler.statusText)" : "VR · Bilinear projection" }
-        let active = zoomPan.isAtFit ? (llImage == nil ? scaler : llScaler)! : (llImage == nil ? zoomScaler : llZoomScaler)!
+        let active = activeDisplayScaler
         let scale = active.statusText.replacingOccurrences(of: "Scaling: ", with: "")
         return scale + "; " + llStatus + "; " + (artifactPipelineError.map { "Filters unavailable: " + $0 } ?? active.artifactStatus)
     }
@@ -322,15 +457,15 @@ final class VideoView: NSView {
         cancelFilmSeekPreview()
         if !active { tracksCaptureAfterVR = presentedCapture != nil || submittedPicture > confirmedPicture }
         vrActive = active
+        resetMetalFields()
+        requestMetalFields()
         vrUsesScaler = false
         if !active { frameLink?.isPaused = isParkedOnHome }
         lowLatency.clear()
         zoomPan.reset()
-        stillToken += 1
-        focusMask = nil
-        masker.reset()
+        focusRenderer?.clearPicture(releaseResources: active)
         rebuildImage()
-        if !active, let frame = currentFrame, subjectFocus != nil { requestMask(for: frame, accurate: false) }
+        if !active { focusRenderer?.receivePicture() }
         if currentFrame == nil { needsRender = pendingRender }
         refreshVRView()
     }
@@ -356,6 +491,7 @@ final class VideoView: NSView {
     /// Drops the displayed frame (used when a new file is opened). The old picture stays on screen until the next
     /// one is drawn, unless `blank` paints the view black now (nothing will follow: an error, no file left).
     func clear(blank: Bool = false, keepingPicture: Bool = false) {
+        if let request = scrubPresentation { finishScrubPresentation(request.id, result: .cancelled) }
         cancelFilmSeekPreview()
         filmSeekRenderSample = nil
         filmSeekRenderCost = 0
@@ -367,14 +503,16 @@ final class VideoView: NSView {
             zoomPan.reset()
         }
         currentFrame = nil
+        resetMetalFields()
+        usedPreviousField = false
         pictureEpoch &+= 1
         submittedPicture = 0
         confirmedPicture = 0
+        timelinePresentationTarget = nil
         tracksCaptureAfterVR = false
         retainingOldDrawable = keepingPicture && !blank && (retainingOldDrawable || vrActive)
         presentedCapture = nil
-        focusMask = nil
-        masker.reset()
+        focusRenderer?.clearPicture(releaseResources: blank)
         skipCounter.reset()
         presentationLedger.reset(); presentationTicket = nil; lastPresentationAt = nil
         lastArrivalNumber = nil; diagnosticEpoch = UUID()
@@ -382,6 +520,51 @@ final class VideoView: NSView {
         PlaybackFrameTrace.shared?.record(.resetView)
         submittedSinceDisplayTick = false
         needsRender = blank
+    }
+
+    func waitForScrubPresentation(of frame: Int, completed: @escaping (ScrubPresentationResult) -> Void) {
+        scrubPresentationID &+= 1
+        scrubPresentation = ScrubPresentation(id: scrubPresentationID, frame: frame, completed: completed)
+#if DEBUG
+        if let interceptBenchScrubPresentation {
+            scrubPresentation?.submitted = true
+            let id = scrubPresentationID
+            interceptBenchScrubPresentation { [weak self] in
+                self?.finishScrubPresentation(id, result: $0 ? .presented : .failed)
+            }
+            return
+        }
+#endif
+        if currentFrame?.number == frame {
+            needsRender = true
+            schedulePausedRender()
+        }
+    }
+
+    func cancelScrubPresentation() { scrubPresentation = nil }
+
+    private func finishScrubPresentation(_ id: Int, result: ScrubPresentationResult) {
+        guard let request = scrubPresentation, request.id == id else { return }
+        scrubPresentation = nil
+        request.completed(result)
+    }
+
+    private func failUnsubmittedScrubPresentation() {
+        guard let request = scrubPresentation, !request.submitted, currentFrame?.number == request.frame else { return }
+        finishScrubPresentation(request.id, result: .failed)
+    }
+
+    private func trackScrubPresentation(_ frame: Int, drawable: CAMetalDrawable, buffer: MTLCommandBuffer) {
+        guard let request = scrubPresentation, request.frame == frame, !request.submitted else { return }
+        scrubPresentation?.submitted = true
+        let id = request.id
+        let finished: @Sendable (Bool) -> Void = { [weak self] presented in
+            DispatchQueue.main.async { [weak self] in
+                self?.finishScrubPresentation(id, result: presented ? .presented : .failed)
+            }
+        }
+        drawable.addPresentedHandler { finished($0.presentedTime > 0) }
+        buffer.addCompletedHandler { if $0.status == .error { finished(false) } }
     }
 
     /// `playing`: false while paused, so a frame stepped or scrubbed to gets a finer mask.
@@ -392,7 +575,7 @@ final class VideoView: NSView {
         if PlaybackDiagnostics.enabled {
             let replaced = presentationLedger.replacedBeforeSubmission
             presentationTicket = presentationLedger.arrive(at: PlaybackDiagnostics.now(), playing: playing)
-            let group = diagnosticGroup
+            let group = subjectFocusDiagnosticGroup
             PlaybackDiagnostics.shared.record("arrivals", 1, group: group)
             if presentationLedger.replacedBeforeSubmission > replaced {
                 PlaybackDiagnostics.shared.record("replaced_before_submit", 1, group: group)
@@ -406,17 +589,23 @@ final class VideoView: NSView {
         }
         skipCounter.frameArrived()
         retainingOldDrawable = false
+        if currentFrame?.pixelBuffer !== frame.pixelBuffer || currentFrame?.number != frame.number {
+            if submittedField && metalPicture == nil { fieldWork.invalidate() }
+            metalPicture = nil
+            submittedField = false
+        }
         currentFrame = frame
+        requestMetalFields()
         rebuildImage()
         needsRender = true
         framePlaying = playing
-        if subjectFocus != nil { requestMask(for: frame, accurate: false) }
+        focusRenderer?.receivePicture()
         schedulePausedRender()
     }
 
     private var canRenderPausedFrame: Bool {
         !isParkedOnHome && frameLink != nil && !framePlaying && image != nil && filmSeekPreview == nil &&
-            subjectFocus == nil && focusDrawn == nil && llImage == nil &&
+            focusRenderer?.affectsPicture != true && llImage == nil &&
             previousColor == nil && !zoomPan.isMoving &&
             window?.occlusionState.contains(.visible) == true
     }
@@ -479,7 +668,7 @@ final class VideoView: NSView {
     }
 
     private var canPreviewFilmSeek: Bool {
-        (vrActive || (subjectFocus == nil && focusDrawn == nil && llImage == nil))
+        (vrActive || (focusRenderer?.affectsPicture != true && llImage == nil))
             && window?.occlusionState.contains(.visible) == true
     }
 
@@ -520,120 +709,32 @@ final class VideoView: NSView {
         diagnosticPlaying = playing
     }
 
-    // MARK: Subject Focus
+    // MARK: Optional subject focus
 
-    /// Turns the effect on (fading in once the first mask is there), to another style (a cross-fade) or off (a fade
-    /// out). Off costs nothing: no Vision, no extra Core Image work.
-    func setSubjectFocus(_ style: SubjectFocusStyle?) {
-        guard style != subjectFocus else { return }
-        let wasOn = subjectFocus != nil
-        subjectFocus = style
-        let now = CACurrentMediaTime()
-        if let style {
-            focusFrom = wasOn ? focusDrawn : nil
-            if !wasOn, focusDrawn != nil {
-                // turned on again during the fade out: in from where the fade out got to
-                focusFadeStart = now - (1 - focusAmount(at: now)) * Self.focusFade
-            } else {
-                focusFadeStart = focusMask == nil ? nil : now
-            }
-            focusDrawn = style
-            focusFadeIn = true
-            if !wasOn, let frame = currentFrame { requestMask(for: frame, accurate: false) }
-        } else {
-            focusFrom = nil
-            focusFadeIn = false
-            focusFadeStart = now - (1 - focusAmount(at: now)) * Self.focusFade
-        }
+    var subjectFocusFrame: SubjectFocusFrame? {
+        guard let currentFrame else { return nil }
+        return SubjectFocusFrame(frame: currentFrame, rotatedImage: rotationClockwise == 0 ? nil : image,
+                                 playing: framePlaying)
+    }
+
+    func installSubjectFocusRenderer(_ renderer: (any SubjectFocusRendering)?) {
+        guard focusRenderer != nil || renderer != nil else { return }
+        focusRenderer?.stop()
+        focusRenderer = renderer
+        guard currentFrame != nil else { return }
+        redrawSubjectFocus(immediately: false)
+        schedulePausedRender()
+    }
+
+    func redrawSubjectFocus(immediately: Bool) {
         needsRender = true
-    }
-
-    private static func threadCPUTime() -> Double {
-        var t = timespec()
-        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)
-        return Double(t.tv_sec) + Double(t.tv_nsec) / 1e9
-    }
-
-    /// The panel or the menu changed a setting: a redraw, or the masks start over (the one on screen stays until the
-    /// first new one is in) when the mask's settings changed.
-    private func subjectFocusSettingsChanged(masks: Bool) {
-        guard subjectFocus != nil || focusDrawn != nil else { return }
-        needsRender = true
-        guard masks, subjectFocus != nil else { return }
-        masker.reset()
-        if let frame = currentFrame { requestMask(for: frame, accurate: false) }
-    }
-
-    /// 0…1: how much of the effect is drawn at `now`.
-    private func focusAmount(at now: CFTimeInterval) -> Double {
-        guard focusDrawn != nil else { return 0 }
-        guard let start = focusFadeStart else { return focusMask == nil ? 0 : 1 }   // waiting for the first mask, or faded in
-        let t = min(1, max(0, (now - start) / Self.focusFade))
-        let eased = t * t * (3 - 2 * t)
-        return focusFadeIn ? eased : 1 - eased
-    }
-
-    private func requestMask(for frame: DecodedFrame, accurate: Bool) {
-        guard !vrActive else { return }
-        if !accurate { frameShownAt = CACurrentMediaTime() }
-        let settings = SubjectFocusSettings.shared
-        masker.submit(.init(pixelBuffer: frame.pixelBuffer, image: rotationClockwise == 0 ? nil : image,
-                            frame: frame.number, accurate: accurate, vision: settings.visionQuality,
-                            steadiness: settings.steadiness, scrub: !framePlaying, rvm: settings.matting,
-                            mainPeople: settings.mainPeople))
-        guard !accurate, settings.stillAccurate else { return }
-        // a frame that stays: its accurate mask (one-shot per frame, dropped when the next frame comes)
-        stillToken += 1
-        let token = stillToken, number = frame.number
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.stillDelay) { [weak self] in
-            guard let self, token == stillToken, subjectFocus != nil, let frame = currentFrame, frame.number == number else { return }
-            requestMask(for: frame, accurate: true)
-        }
-    }
-
-    private func maskArrived(_ mask: SubjectMask, visionMs: Double) {
-        guard subjectFocus != nil || focusDrawn != nil else { return }
-        // a playback mask after the accurate one of the same frame does not replace it; a still's mask only for its frame
-        if mask.accurate, mask.frame != currentFrame?.number { return }
-        if let shown = focusMask, shown.accurate, shown.frame == mask.frame, !mask.accurate { return }
-        if focusMask == nil, focusFadeStart == nil, focusFadeIn { focusFadeStart = CACurrentMediaTime() }
-        focusMask = mask
-        if PlaybackDiagnostics.enabled {
-            PlaybackDiagnostics.shared.record("mask_work_ms", visionMs, group: diagnosticGroup)
-            if let ms = mask.queueMilliseconds { PlaybackDiagnostics.shared.record("mask_queue_ms", ms, group: diagnosticGroup) }
-        }
-        needsRender = true
-        // The frame on screen waited for this mask (`maskWait`): drawn now rather than at the next display-link tick, or
-        // with 4K (Vision ~17 ms) plus up to a refresh of waiting the next frame often came first and this one was lost.
-        if mask.frame == currentFrame?.number { render() }
-        guard Self.focusLog else { return }
-        focusStats.masks += 1
-        focusStats.visionMs += visionMs
-        if let c = mask.change { focusChange.sum += c; focusChange.n += 1 }
-        if mask.frame == currentFrame?.number, !mask.accurate {
-            focusStats.own += 1
-            focusStats.latencyMs += (CACurrentMediaTime() - frameShownAt) * 1000
-        }
-        if mask.accurate { NSLog("subject focus: accurate mask for frame \(mask.frame), %.1f ms", visionMs) }
-    }
-
-    private func logFocusStats() {
-        let s = focusStats
-        guard Self.focusLog, s.frames >= 120 else { return }
-        let now = CACurrentMediaTime(), span = focusChange.since > 0 ? now - focusChange.since : 0
-        NSLog("subject focus bench: %.1f fps drawn, mask change %.3f/255 per frame", span > 0 ? Double(s.frames) / span : 0,
-              focusChange.sum / Double(max(1, focusChange.n)))
-        focusChange = (0, 0, now)
-        NSLog("subject focus: %d frames drawn (%d with an older mask), masks %d (Vision %.1f ms avg; %d for the shown frame, %.1f ms after it came), draw CPU %.2f ms, GPU %.2f ms per frame; %d frames replaced before drawing so far",
-              s.frames, s.waited, s.masks, s.visionMs / Double(max(1, s.masks)), s.own, s.latencyMs / Double(max(1, s.own)),
-              s.cpuMs / Double(s.frames), s.gpuMs / Double(max(1, s.gpuFrames)), skippedFrames)
-        focusStats = (0, 0, 0, 0, 0, 0, 0, 0, 0)
+        if immediately { render() }
     }
 
     private func rebuildImage() {
         guard let frame = currentFrame else { return }
         let plan = ToneMapPlan.resolve(range: frame.dynamicRange, displayHeadroom: headroom)
-        image = FrameImageRenderer.displayImage(for: frame, rotationClockwise: vrActive ? 0 : rotationClockwise, plan: plan)
+        image = picture(frame, plan: plan)
         imageIsHDR = plan != .none && plan != .toSDR
         syncPictureSize()
     }
@@ -677,13 +778,19 @@ final class VideoView: NSView {
         print("VR display \(stage): \(detail())")
     }
 
-    private func retryPausedVRDraw() {
-        guard vrActive || tracksCaptureAfterVR, !vrTransportPlaying else { return }
+    private func retryPausedDraw(allowsTimelineRetry: Bool = true) {
+        let target = allowsTimelineRetry && !framePlaying ? timelinePresentationTarget : nil
+        let failedTarget = target.flatMap { $0 == currentFrame?.number ? $0 : nil }
+        guard vrActive || tracksCaptureAfterVR || failedTarget != nil, !vrTransportPlaying else { return }
         // Give a paused picture one more display interval. New input or visibility
         // can start a fresh draw if the drawable remains unavailable.
         let retry = mayRetryVRDraw
         needsRender = retry
         mayRetryVRDraw = false
+        if !retry, let failedTarget {
+            timelinePresentationTarget = nil
+            onTimelinePresentation?(failedTarget, false)
+        }
     }
 
     private func finishPicture(_ frame: DecodedFrame, view: VRViewSnapshot?, epoch: Int, sequence: Int,
@@ -698,8 +805,12 @@ final class VideoView: NSView {
                 tracksCaptureAfterVR = false
             }
             if view != nil { onBenchVRPresentation?(frame.pts) }
+            if timelinePresentationTarget == frame.number, sequence > timelinePresentationAfter {
+                timelinePresentationTarget = nil
+                onTimelinePresentation?(frame.number, true)
+            }
         } else if sequence == submittedPicture, !needsRender {
-            retryPausedVRDraw()
+            retryPausedDraw(allowsTimelineRetry: sequence > timelinePresentationAfter)
         }
     }
 
@@ -788,18 +899,13 @@ final class VideoView: NSView {
     }
 
     private var hasVisibleRenderDemand: Bool {
-        needsRender && !retainingOldDrawable && !benchHoldVRPresentation && !isParkedOnHome &&
+        needsRender && !waitingForFields && !retainingOldDrawable && !benchHoldVRPresentation && !isParkedOnHome &&
             frameLink != nil && window?.occlusionState.contains(.visible) == true
-    }
-
-    private var hasOlderFocusMask: Bool {
-        guard !vrActive, subjectFocus != nil, let frame = currentFrame, let mask = focusMask else { return false }
-        return mask.frame < frame.number
     }
 
     private func render(traceRefresh: Int? = nil) {
         guard hasVisibleRenderDemand else { return }
-        if hasOlderFocusMask, CACurrentMediaTime() - frameShownAt < Self.maskWait { return }
+        if !vrActive, focusRenderer?.isWaitingForMask(for: currentFrame?.number, at: CACurrentMediaTime()) == true { return }
         if filmSeekRenderSample != nil, canPreviewFilmSeek, filmSeekPreview != nil || cachedSeekPreview != nil { return }
         let size = metalLayer.drawableSize
         guard size.width >= 1, size.height >= 1 else { return }
@@ -822,7 +928,8 @@ final class VideoView: NSView {
                 trace.record(.renderFailed(render: render, stage: "drawable"))
             }
             traceVR("drawable unavailable", "size=\(requestedSize)")
-            retryPausedVRDraw()
+            retryPausedDraw()
+            failUnsubmittedScrubPresentation()
             return
         }
         let size = CGSize(width: drawable.texture.width, height: drawable.texture.height)
@@ -856,7 +963,7 @@ final class VideoView: NSView {
         let hdr: Bool
         if let previewFrame {
             let plan = ToneMapPlan.resolve(range: previewFrame.dynamicRange, displayHeadroom: headroom)
-            sourceImage = FrameImageRenderer.displayImage(for: previewFrame, rotationClockwise: vrActive ? 0 : rotationClockwise, plan: plan)
+            sourceImage = picture(previewFrame, plan: plan, preview: true)
             hdr = plan != .none && plan != .toSDR
         } else {
             sourceImage = image
@@ -871,9 +978,11 @@ final class VideoView: NSView {
         let now = CACurrentMediaTime()
         let diagnosticStart = PlaybackDiagnostics.enabled ? now : 0
         var effectGraphMilliseconds = 0.0
-        let waited = hasOlderFocusMask
-        if waited, now - frameShownAt < Self.maskWait { return }   // its own mask is still on the way
-        let cpuStart = Self.focusLog ? Self.threadCPUTime() : 0   // the main thread's own CPU time, not the wall clock
+        let focus = vrActive ? nil : focusRenderer
+        if focus?.isWaitingForMask(for: currentFrame?.number, at: now) == true { return }
+        let waited = focus?.hasOlderMask(than: currentFrame?.number) == true
+        let logFocusDraw = focus?.logsDraws == true
+        let cpuStart = logFocusDraw ? StartupTrace.threadCPU() : 0
         let foreground = !isPreview && (vrActive || vrExportTracksForeground?() == true) ? vrExportForeground : nil
         foreground?.beginProjection()
         var submittedForeground = false
@@ -884,11 +993,12 @@ final class VideoView: NSView {
         traceVR("drawable", "size=\(size)")
         if PlaybackDiagnostics.enabled, !isPreview {
             PlaybackDiagnostics.shared.record("drawable_acquire_ms", acquisition.duration * 1000,
-                                              group: diagnosticGroup)
+                                              group: subjectFocusDiagnosticGroup)
         }
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             if let traceRender { trace?.record(.renderFailed(render: traceRender, stage: "commandBuffer")) }
-            retryPausedVRDraw()
+            retryPausedDraw()
+            if !isPreview { failUnsubmittedScrubPresentation() }
             return
         }
         needsRender = false
@@ -903,35 +1013,12 @@ final class VideoView: NSView {
             guard let previousColor else { return colorCorrection.apply(to: source) }
             return ColorCorrection.transition(from: previousColor, to: colorCorrection, progress: colorProgress, image: source)
         }
-        let amount = focusAmount(at: now)
-        if let start = focusFadeStart {
-            if now - start < Self.focusFade {
-                needsRender = true   // keep drawing until the fade is done
-            } else if focusFadeIn {
-                focusFadeStart = nil
-                focusFrom = nil
-            } else {   // faded out: nothing kept
-                focusDrawn = nil
-                focusFadeStart = nil
-                focusMask = nil
-                masker.reset()
-            }
-        }
+        if focus?.advanceFade(at: now) == true { needsRender = true }
         func focused(_ full: CIImage) -> CIImage {
             let start = PlaybackDiagnostics.enabled ? PlaybackDiagnostics.now() : 0
-            defer { if PlaybackDiagnostics.enabled { effectGraphMilliseconds += (PlaybackDiagnostics.now() - start) * 1000 } }
-            guard let style = focusDrawn, let focusMask, amount > 0 else { return full }
-            let mask = focusMask.image, matte = focusMask.matte
-            let crossFade = focusFrom != nil && focusFadeStart != nil
-            let settings = SubjectFocusSettings.shared
-            let out = SubjectFocusEffect.apply(to: full, mask: mask, matte: matte, look: settings.look(style),
-                                               amount: crossFade ? 1 : amount, cleanEdge: settings.cleanEdge,
-                                               overlay: settings.showMask)
-            guard crossFade, let from = focusFrom else { return out }
-            let before = SubjectFocusEffect.apply(to: full, mask: mask, matte: matte, look: settings.look(from), amount: 1,
-                                                  cleanEdge: settings.cleanEdge, overlay: settings.showMask)
-            return before.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: out, kCIInputTimeKey: amount])
-                .cropped(to: full.extent)
+            let output = focus?.apply(to: full, at: now) ?? full
+            if PlaybackDiagnostics.enabled { effectGraphMilliseconds += (PlaybackDiagnostics.now() - start) * 1000 }
+            return output
         }
         let atFit = zoomPan.isAtFit, refine = !zoomPan.isMoving
         func place(_ full: CIImage, using scaler: DisplayScaler, zoomScaler: DisplayScaler) -> CIImage {
@@ -989,7 +1076,8 @@ final class VideoView: NSView {
         } catch {
             if let traceRender { trace?.record(.renderFailed(render: traceRender, stage: "encode")) }
             traceVR("CI error", String(describing: error))
-            retryPausedVRDraw()
+            retryPausedDraw(allowsTimelineRetry: !isPreview)
+            if !isPreview { failUnsubmittedScrubPresentation() }
             return
         }
         if Self.traceVRPresentation, vrTraceCounts["handler", default: 0] < 4 {
@@ -1004,7 +1092,8 @@ final class VideoView: NSView {
         }
         let dropPresentation = !isPreview && projectedView != nil && benchDropNextVRPresentation
         if dropPresentation { benchDropNextVRPresentation = false }
-        if !isPreview, vrActive || tracksCaptureAfterVR, let frame = currentFrame {
+        if !isPreview, let frame = currentFrame,
+           vrActive || tracksCaptureAfterVR || timelinePresentationTarget == frame.number {
             submittedPicture &+= 1
             let sequence = submittedPicture, epoch = pictureEpoch, view = projectedView, vrDraw = vrActive
             let finished: @Sendable (Double) -> Void = { [weak self] time in
@@ -1017,27 +1106,21 @@ final class VideoView: NSView {
                 if buffer.status == .error { finished(0) }
             }
         }
-        if Self.focusLog {
-            focusStats.frames += 1
-            if waited { focusStats.waited += 1 }
-            focusStats.cpuMs += (Self.threadCPUTime() - cpuStart) * 1000
-            commandBuffer.addCompletedHandler { [weak self] cb in
-                let ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000
-                DispatchQueue.main.async { self?.focusStats.gpuMs += ms; self?.focusStats.gpuFrames += 1 }
-            }
-            logFocusStats()
+        if logFocusDraw {
+            focus?.recordDraw(cpuMilliseconds: StartupTrace.threadCPU() - cpuStart, waited: waited,
+                              skippedFrames: skippedFrames, buffer: commandBuffer)
         }
         if !isPreview, PlaybackDiagnostics.enabled, let ticket = presentationTicket {
-            let group = diagnosticGroup, epoch = diagnosticEpoch
+            let group = subjectFocusDiagnosticGroup, epoch = diagnosticEpoch
             let report = PlaybackDiagnostics.shared
             let encodedAt = PlaybackDiagnostics.now()
             report.record("render_encode_wall_ms", (encodedAt - diagnosticStart) * 1000, group: group)
             // CIImage is lazy: this is graph construction, NOT time executing effects on the GPU.
             report.record("effect_graph_build_ms", effectGraphMilliseconds, group: group)
-            if let frame = currentFrame, let mask = focusMask {
-                if mask.frame <= frame.number { report.record("mask_lag_frames", Double(frame.number - mask.frame), group: group) }
+            if let frame = currentFrame, let maskFrame = focus?.maskFrame {
+                if maskFrame <= frame.number { report.record("mask_lag_frames", Double(frame.number - maskFrame), group: group) }
                 else { report.record("mask_from_future", 1, group: group) }
-            } else if subjectFocus != nil { report.record("no_mask", 1, group: group) }
+            } else if focus?.style != nil { report.record("no_mask", 1, group: group) }
             if waited { report.record("mask_wait_expired", 1, group: group) }
             presentationLedger.submit(ticket)
             commandBuffer.addCompletedHandler { cb in
@@ -1078,7 +1161,7 @@ final class VideoView: NSView {
                           to: storage, destinationOffset: index * 2048, destinationBytesPerRow: 256, destinationBytesPerImage: 2048)
             }
             blit.endEncoding()
-            let group = diagnosticGroup, epoch = diagnosticEpoch
+            let group = subjectFocusDiagnosticGroup, epoch = diagnosticEpoch
             commandBuffer.addCompletedHandler { [weak self] cb in
                 guard cb.status == .completed else {
                     NSLog("output probe GPU failure: %@", String(describing: cb.error))
@@ -1105,6 +1188,13 @@ final class VideoView: NSView {
                 if time > 0 { DispatchQueue.main.async { callback(time) } }
             }
         }
+#if DEBUG
+        if let callback = onBenchFramePresented, let frame = currentFrame?.number, !isPreview, !dropPresentation {
+            drawable.addPresentedHandler { drawable in
+                if drawable.presentedTime > 0 { DispatchQueue.main.async { callback(frame) } }
+            }
+        }
+#endif
         if let trace, let traceRender {
             commandBuffer.addCompletedHandler { buffer in
                 trace.record(.gpu(render: traceRender, start: buffer.gpuStartTime, end: buffer.gpuEndTime,
@@ -1116,7 +1206,12 @@ final class VideoView: NSView {
                 }
             }
         }
-        if !dropPresentation { commandBuffer.present(drawable) }
+        if !dropPresentation {
+            if !isPreview { trackScrubPresentation(frameNumber, drawable: drawable, buffer: commandBuffer) }
+            commandBuffer.present(drawable)
+        } else {
+            failUnsubmittedScrubPresentation()
+        }
         if let foreground {
             commandBuffer.addCompletedHandler { _ in foreground.endProjection() }
             submittedForeground = true

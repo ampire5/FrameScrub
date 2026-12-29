@@ -122,6 +122,43 @@ import Testing
         #expect(abs(try #require(second.value.first).frameSeconds - 250.0 / 30) < 0.00001)
     }
 
+    @Test func progressiveSkimKeepsExactTargetAndContinuesForward() async throws {
+        let (_, index) = try openIndexed(Fixtures.h264)
+        let provider = PreviewProvider(url: Fixtures.url(Fixtures.h264), index: index,
+                                       rotationClockwise: 0, widthPixels: 160, exactIndexedTimes: true)
+        defer { provider.stop() }
+        let images = collect(provider)
+        let interim = Locked<[Double]>([])
+        provider.onApproximation = { picture in interim.mutate { $0.append(picture.frameSeconds) } }
+        for (i, frame) in [420, 421, 425, 419].enumerated() {
+            let time = index.seconds(forFrame: frame)
+            provider.request(seconds: time, progressive: true)
+            try #require(await eventually { images.value.count == i + 1 })
+            #expect(images.value[i].frameSeconds == time)
+        }
+        let key = index.seconds(forFrame: 250)
+        #expect(interim.value == [key, key])
+        #expect(provider.canReuse(seconds: key))
+    }
+
+    @Test func filmstripOptInCanRequestAnExactFrameBesideAnOrdinaryKeyframeSample() async throws {
+        let url = Fixtures.url(Fixtures.h264)
+        let (_, index) = try openIndexed(Fixtures.h264)
+        let provider = PreviewProvider(url: url, index: index, rotationClockwise: 0, widthPixels: 160,
+                                       exactIndexedTimes: true)
+        defer { provider.stop() }
+        let images = collect(provider)
+        let detail = index.seconds(forFrame: 252)
+        provider.request(seconds: detail)
+        try #require(await eventually { images.value.count == 1 })
+        #expect(images.value[0].frameSeconds == detail)
+        #expect(provider.canReuse(seconds: detail))
+
+        provider.request(seconds: detail + 0.0001)
+        try #require(await eventually { images.value.count == 2 })
+        #expect(images.value[1].frameSeconds == index.seconds(forFrame: 250))
+    }
+
     @Test func smallFilmImageDoesNotReduceHoverResolution() async throws {
         let url = Fixtures.url(Fixtures.h264)
         let (_, index) = try openIndexed(Fixtures.h264)
@@ -201,6 +238,37 @@ import Testing
         #expect(!approximate.canReuse(seconds: 251.0 / 30))
     }
 
+    @Test func previewMemoryFollowsDemandWithoutFlushingOtherViews() throws {
+        let (source, index) = try openIndexed(Fixtures.h264)
+        let frame = try #require(try VideoDecoder(source: source, index: index).nextFrame())
+        let image = try #require(FrameImageRenderer().thumbnail(for: frame, rotationClockwise: 0, width: 160))
+        let bytes = image.bytesPerRow * image.height
+        let pool = PreviewImagePool(url: source.url, rotationClockwise: 0, budgetBytes: 4 * bytes)
+        for pts in 0..<4 { pool.set(image, pts: Int64(pts), widthPixels: 160) }
+        pool.set(image, pts: 4, widthPixels: 160, use: .warmup)
+        #expect(pool.contains(pts: 0, widthPixels: 160))
+        #expect(!pool.contains(pts: 4, widthPixels: 160))
+        pool.adapt(reviewing: true, visible: true, pressure: 1)
+        #expect(pool.usedBytes == 4 * bytes)
+        // A shared timeline hit is now a wanted review picture.
+        #expect(pool.image(pts: 0, widthPixels: 160, use: .review) != nil)
+        // A late timeline lookup must not demote a visible review hit.
+        #expect(pool.image(pts: 0, widthPixels: 160, use: .timeline) != nil)
+        pool.set(image, pts: 5, widthPixels: 160, use: .review)
+        pool.adapt(reviewing: true, visible: true, pressure: 0.5)
+        #expect(pool.usedBytes == 2 * bytes)
+        #expect(pool.contains(pts: 0, widthPixels: 160) && pool.contains(pts: 5, widthPixels: 160))
+        pool.adapt(reviewing: false, visible: true, pressure: 0.5)
+        pool.set(image, pts: 6, widthPixels: 160)
+        pool.set(image, pts: 7, widthPixels: 160, use: .review)
+        #expect(pool.contains(pts: 6, widthPixels: 160))
+        pool.adapt(reviewing: false, visible: false, pressure: 0.25)
+        pool.set(image, pts: 8, widthPixels: 160)
+        #expect(pool.usedBytes == 0 && pool.count == 0)
+        pool.adapt(reviewing: false, visible: true, pressure: 1)
+        #expect(pool.budgetBytes == 4 * bytes && pool.count == 0)
+    }
+
     @Test func poolHonoursSourceRotationResolutionAndBounds() throws {
         let (source, index) = try openIndexed(Fixtures.h264)
         let frame = try #require(try VideoDecoder(source: source, index: index).nextFrame())
@@ -220,6 +288,7 @@ import Testing
         pool.set(image, pts: 500, widthPixels: 160)
         #expect(pool.image(pts: 0, widthPixels: 80) == nil)
         #expect(pool.count == 2)
+        #expect(pool.contains(pts: 250, widthPixels: 160) && pool.contains(pts: 500, widthPixels: 160))
         let tiny = PreviewImagePool(url: url, rotationClockwise: 0, budgetBytes: 1)
         tiny.set(image, pts: 0, widthPixels: 160)
         #expect(tiny.count == 0)
@@ -242,6 +311,54 @@ import Testing
         #expect(pool.seekPreview(url: source.url, rotationClockwise: 0, index: index, frames: 225...259)?.frame == 250)
         #expect(pool.seekPreview(url: source.url, rotationClockwise: 0, index: index, frames: 225...249) == nil)
         #expect(pool.seekPreview(url: source.url, rotationClockwise: 90, index: index, frames: 225...259) == nil)
+    }
+
+    @Test @MainActor func hoverWaitsForPlaybackAndResumesOnlyTheLatestRequest() async throws {
+        let (source, index) = try openIndexed(Fixtures.h264)
+        let busy = Locked(true)
+        let probes = Locked(0)
+        let provider = PreviewProvider(url: source.url, index: index, rotationClockwise: 0, widthPixels: 160,
+                                       foregroundNeedsFrame: {
+            probes.mutate { $0 += 1 }
+            return busy.value
+        })
+        defer { provider.stop() }
+        let images = collect(provider)
+        provider.request(seconds: 0)
+        #expect(await eventually { probes.value > 0 })
+        provider.cancelPending()
+        let before = probes.value
+        provider.request(seconds: 12)
+        #expect(await eventually { probes.value > before })
+        #expect(provider.decodeCount == 0)
+        busy.mutate { $0 = false }
+        provider.resumeAfterPlayback()
+        provider.resumeAfterPlayback()
+        #expect(await eventually { images.value.count == 1 })
+        #expect(images.value.first?.requestedSeconds == 12)
+        #expect(provider.decodeCount == 1)
+    }
+
+    @Test @MainActor func hoverDoesNotResubmitWhileOneOfItsReadinessChecksStillBlocks() async throws {
+        let (source, index) = try openIndexed(Fixtures.h264)
+        let busy = Locked(true)
+        let probes = Locked(0)
+        let provider = PreviewProvider(url: source.url, index: index, rotationClockwise: 0, widthPixels: 160,
+                                       foregroundNeedsFrame: { false }, shouldYield: {
+            probes.mutate { $0 += 1 }
+            return busy.value
+        })
+        defer { provider.stop() }
+        let images = collect(provider)
+        provider.request(seconds: 12)
+        // The worker and the immediate missed-wakeup check both see the
+        // blocker. Neither may start a retry before an explicit wake.
+        #expect(await eventually { probes.value >= 2 })
+        #expect(probes.value == 2)
+        #expect(provider.decodeCount == 0)
+        busy.mutate { $0 = false }
+        provider.resumeAfterPlayback()
+        #expect(await eventually { images.value.count == 1 })
     }
 
     @Test func utilityPreviewDefersColdWorkAndCanRetry() async throws {

@@ -24,6 +24,20 @@ import Testing
         #expect(a.cells.map(\.width) == b.cells.map(\.width))
         #expect(a.playheadOffset != b.playheadOffset)
     }
+    @Test func overviewTracksTheWholeRailIncludingTheOuterHalfCells() {
+        for width in [340.0, 900, 5120] {
+            let film = layout(.overview, width: width)
+            for x in [0.0, 1, width / 4, width - 1, width] {
+                let t = 2400 * x / width
+                #expect(abs(film.lens.time(at: x - width / 2) - t) < 1e-8)
+                #expect(abs(film.lens.offset(for: t) - (x - width / 2)) < 1e-8)
+            }
+            for cell in film.cells {
+                #expect(abs(film.lens.time(at: cell.offset) - (cell.seconds ?? -1)) < 1e-8)
+            }
+        }
+    }
+
     @Test func nearbyClickCoastsToTheCurrentPlayhead() {
         let destination = layout(.segment, center: 722).lens
         let motion = TimelineClickMotion(from: 720, arrival: destination)

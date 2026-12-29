@@ -35,8 +35,8 @@ public struct TimelineProjection: Sendable {
          interval: Double, magnification: Double, focusFraction: Double) {
         self.mode = mode; self.duration = duration; self.center = center
         halfWidth = width / 2; self.baseWidth = max(1e-9, baseWidth); self.interval = interval
-        let focus = mode == .segment ? 0 : -width / 2 + baseWidth / 2 +
-            (duration > 0 ? center / duration : 0) * (width - baseWidth)
+        let focus = mode == .segment ? 0 : -width / 2 +
+            (duration > 0 ? center / duration : 0) * width
         baselineFocus = focus
         let radius = max(1, width * focusFraction / 2)
         self.radius = radius
@@ -50,7 +50,7 @@ public struct TimelineProjection: Sendable {
         scaleFactor = scale
         leftSlope = scale * (1 + strength * Self.bump(-width / 2 - focus, radius: radius))
         rightSlope = scale * (1 + strength * Self.bump(width / 2 - focus, radius: radius))
-        let rate = mode == .segment ? interval / max(1e-9, baseWidth) : duration / max(1e-9, width - baseWidth)
+        let rate = mode == .segment ? interval / max(1e-9, baseWidth) : duration / max(1e-9, width)
         secondsPerPoint = rate / (scale * (1 + strength))
     }
 
@@ -83,13 +83,13 @@ public struct TimelineProjection: Sendable {
         guard offset.isFinite else { return center }
         let x = baseline(at: offset)
         let time = mode == .segment ? center + x / baseWidth * interval
-            : (x + halfWidth - baseWidth / 2) / max(1e-9, 2 * halfWidth - baseWidth) * duration
+            : (x + halfWidth) / max(1e-9, 2 * halfWidth) * duration
         return min(duration, max(0, time))
     }
     public func offset(for time: Double) -> Double {
         let time = time.isFinite ? min(duration, max(0, time)) : center
         let x = mode == .segment ? (time - center) / interval * baseWidth
-            : -halfWidth + baseWidth / 2 + (duration > 0 ? time / duration : 0) * (2 * halfWidth - baseWidth)
+            : -halfWidth + (duration > 0 ? time / duration : 0) * (2 * halfWidth)
         return position(forBaseline: x)
     }
 }

@@ -1,3 +1,4 @@
+import MouseContract
 import Foundation
 
 public struct Modifiers: OptionSet, Hashable, Sendable {
@@ -152,8 +153,8 @@ public enum Command: Equatable, Sendable {
     case deleteFile, closeFile
     /// `show-in-folder`: Home's Folders on the video's folder, the video selected.
     case showInFolder
-    case toggleUpscaler, cycleUpscaler
-    case toggleArtifactFilters, toggleArtifactFilterPanel
+    case toggleDeinterlace, toggleUpscaler, cycleUpscaler
+    case toggleArtifactFilters, saveArtifactFilters, toggleArtifactFilterPanel
     /// The other mouse profile (`MouseProfile`).
     case cycleMouseProfile
     case toggleVibrance, toggleAutoColor
@@ -171,6 +172,7 @@ public enum Command: Equatable, Sendable {
     case goTo
     case holdSpeed
     case showKeys
+    case highlights, livingGrid, cameraMosaic, instantReplay, sceneAtlas, activityMap, nextActivity, previousActivity, switchCamera
     case quit
     /// `plugin-action <name>`: runs the plugin page's declared action `name` (see `PluginAction`).
     case pluginAction(String)
@@ -180,7 +182,7 @@ public enum Command: Equatable, Sendable {
     /// window (a space, an arrow or a wheel binding there must not pause, seek or show the player's icons).
     public var worksWithoutPlayer: Bool {
         switch self {
-        case .cycleFullscreen, .setFullscreen, .cycleOntop, .quit, .cycleMouseProfile, .toggleUpscaler, .cycleUpscaler,
+        case .cycleFullscreen, .setFullscreen, .cycleOntop, .quit, .cycleMouseProfile, .toggleDeinterlace, .toggleUpscaler, .cycleUpscaler,
              .toggleSubjectFocusPanel, .toggleMouseScrub(remember: true), .showKeys, .pluginAction, .ignore:
             return true
         default:
@@ -285,7 +287,9 @@ public enum Command: Equatable, Sendable {
         case .closeFile: return "close-file"
         case .showInFolder: return "show-in-folder"
         case .toggleArtifactFilters: return "toggle-artifact-filters"
+        case .saveArtifactFilters: return "save-artifact-filters"
         case .toggleArtifactFilterPanel: return "toggle-artifact-filter-panel"
+        case .toggleDeinterlace: return "toggle-deinterlace"
         case .toggleUpscaler: return "toggle-upscaler"
         case .cycleMouseProfile: return "cycle-mouse-profile"
         case .cycleUpscaler: return "cycle-upscaler"
@@ -308,6 +312,15 @@ public enum Command: Equatable, Sendable {
         case .goTo: return "go-to"
         case .holdSpeed: return "hold-speed"
         case .showKeys: return "show-keys"
+        case .highlights: return "show-highlights"
+        case .livingGrid: return "living-contact-sheet"
+        case .cameraMosaic: return "camera-mosaic"
+        case .instantReplay: return "instant-replay"
+        case .sceneAtlas: return "scene-atlas"
+        case .activityMap: return "toggle-activity-map"
+        case .switchCamera: return "switch-camera"
+        case .nextActivity: return "next-activity"
+        case .previousActivity: return "previous-activity"
         case .quit: return "quit"
         case let .pluginAction(name): return "plugin-action \(name)"
         case .ignore: return "ignore"
@@ -409,7 +422,9 @@ public enum Command: Equatable, Sendable {
         case ("close-file", nil): return .closeFile
         case ("show-in-folder", nil): return .showInFolder
         case ("toggle-artifact-filters", nil): return .toggleArtifactFilters
+        case ("save-artifact-filters", nil): return .saveArtifactFilters
         case ("toggle-artifact-filter-panel", nil): return .toggleArtifactFilterPanel
+        case ("toggle-deinterlace", nil): return .toggleDeinterlace
         case ("toggle-upscaler", nil): return .toggleUpscaler
         case ("cycle-mouse-profile", nil): return .cycleMouseProfile
         case ("cycle-upscaler", nil): return .cycleUpscaler
@@ -417,6 +432,15 @@ public enum Command: Equatable, Sendable {
         case ("toggle-scrub-audio", nil): return .toggleScrubAudio
         case ("toggle-scrub-audio-pitch", nil): return .toggleScrubAudioPitch
         case ("toggle-mouse-scrub", nil): return .toggleMouseScrub(remember: false)
+        case ("show-highlights", nil): return .highlights
+        case ("living-contact-sheet", nil): return .livingGrid
+        case ("camera-mosaic", nil): return .cameraMosaic
+        case ("instant-replay", nil): return .instantReplay
+        case ("scene-atlas", nil): return .sceneAtlas
+        case ("toggle-activity-map", nil): return .activityMap
+        case ("switch-camera", nil): return .switchCamera
+        case ("next-activity", nil): return .nextActivity
+        case ("previous-activity", nil): return .previousActivity
         case ("toggle-mouse-scrub", "remember"): return args.count == 1 ? .toggleMouseScrub(remember: true) : nil
         case ("toggle-subject-focus", nil): return .toggleSubjectFocus
         case ("cycle-subject-focus", nil): return .cycleSubjectFocus
@@ -582,7 +606,9 @@ public struct InputMap: Equatable {
     ENTER show-in-folder
     Meta+UP show-in-folder
     n toggle-artifact-filters
+    N save-artifact-filters
     Alt+n toggle-artifact-filter-panel
+    D toggle-deinterlace
     u toggle-upscaler
     U cycle-upscaler
     v toggle-vibrance
@@ -601,6 +627,14 @@ public struct InputMap: Equatable {
     Meta+c copy-frame
     Meta+O reveal-frames
     Meta+g go-to
+    Meta+k living-contact-sheet
+    Ctrl+Shift+g living-contact-sheet
+    Ctrl+Shift+m camera-mosaic
+    Ctrl+Shift+r instant-replay
+    Ctrl+Shift+a scene-atlas
+    Ctrl+Shift+h toggle-activity-map
+    y switch-camera
+    Ctrl+Shift+c switch-camera
     / hold-speed
     ? show-keys
     Meta+= zoom 0.25
@@ -613,7 +647,7 @@ public struct InputMap: Equatable {
     """
 
     /// `key-layout=left-hand`: everything frequent under the left hand (pairs: the left key goes back, the right one
-    /// forward), while the right hand stays on the mouse or TourBox.
+    /// forward), while the right hand stays on the mouse or an editing controller.
     public static let leftHandConfig = """
     Ctrl+Alt+s toggle-mouse-scrub
     Ctrl+Alt+Shift+s toggle-mouse-scrub remember
@@ -678,7 +712,9 @@ public struct InputMap: Equatable {
     Ctrl+- add vibrance -0.05
     Ctrl+= add vibrance 0.05
     n toggle-artifact-filters
+    N save-artifact-filters
     Alt+n toggle-artifact-filter-panel
+    D toggle-deinterlace
     u toggle-upscaler
     U cycle-upscaler
     9 add volume -2
@@ -688,6 +724,14 @@ public struct InputMap: Equatable {
     o show-progress
     ? show-keys
     Meta+g go-to
+    Meta+k living-contact-sheet
+    Ctrl+Shift+g living-contact-sheet
+    Ctrl+Shift+m camera-mosaic
+    Ctrl+Shift+r instant-replay
+    Ctrl+Shift+a scene-atlas
+    Ctrl+Shift+h toggle-activity-map
+    y switch-camera
+    Ctrl+Shift+c switch-camera
     Meta+1 set window-scale 0.5
     Meta+2 set window-scale 1
     Meta+3 set window-scale 2
@@ -863,11 +907,11 @@ extension InputMap {
     }
 
     /// The control IDs of the Logitech buttons with any binding: those are taken over from macOS while bound.
-    public var divertedCIDs: Set<UInt16> {
+    public var divertedControls: Set<PointerControl> {
         Set(MouseButton.allCases.compactMap { button in
-            guard let cid = button.cid else { return nil }
+            guard let control = button.control else { return nil }
             let bound = ["", "_LONG", "_DBL"].contains { binds(button, suffix: $0) } || hasChords(heldWith: button)
-            return bound ? cid : nil
+            return bound ? control : nil
         })
     }
 }

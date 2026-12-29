@@ -1,7 +1,12 @@
 import Foundation
+import MouseContract
 
 /// One scroll event as AppKit reports it (`scrollingDeltaX/Y`, `hasPreciseScrollingDeltas`, …).
 public struct ScrollSample: Sendable {
+    // MouseService passes the original scroll event through AppKit. Only a video
+    // surface can opt in to ring timing, after hit testing and input bindings.
+    public var timedWheelAcceleration: Bool?
+    public var timedWheelReportsPerStep = 1
     public var deltaX: Double
     public var deltaY: Double
     public var precise: Bool       // trackpad / Magic Mouse; false = mouse wheel
@@ -49,11 +54,9 @@ public final class GestureRouter {
     public let scrubber: ScrubController
     public static let stepPoints = 40.0
     public static let pinchStep = 0.1
-    /// Events one notch of the vertical wheel sends with the Logitech high-resolution wheel on (measured on an
-    /// MX Master 4 through macOS: 32 events for 5 notches, 62 for 10).
-    public static let precisionEventsPerNotch = 6
-    /// Events a notch of the vertical wheel sends: `precisionEventsPerNotch` while the Logitech wheel is in high
-    /// resolution (Precision Scroll, `LogiMouse.isHighResolution`), else 1. The horizontal wheel always sends one.
+    /// Reports per logical notch while the high-resolution wheel is enabled; supplied by the pointing contract.
+    public static let precisionEventsPerNotch = NativeWheel.reportsPerNotch(highResolution: true)
+    /// Reports per ordinary vertical notch. The horizontal wheel always sends one.
     public var wheelEventsPerNotch = 1 {
         didSet {
             notchEvents = 0
@@ -66,6 +69,8 @@ public final class GestureRouter {
         var modifiers: Modifiers
     }
 
+    private var wheelRate = PointingRate()
+    private var timedWheelSteps = RelativeStepAccumulator()
     private var scrollAxis = GestureAxisLock()
     private var scrollModifiers: Modifiers?
     private var lastScrollTime: Double?
@@ -86,6 +91,8 @@ public final class GestureRouter {
 
     /// A fresh button press or deactivation ends the old scroll even on a device without phases.
     public func resetScroll() {
+        wheelRate = PointingRate()
+        timedWheelSteps.reset()
         scrollAxis.reset()
         scrollModifiers = nil
         scrollPrecise = nil
@@ -117,6 +124,7 @@ public final class GestureRouter {
             scrubber.reset()
             notchEvents = 0
             notchChord = nil
+            timedWheelSteps.reset()
             scrollPrecise = s.precise
             travel = 0
             axis = nil
@@ -139,7 +147,7 @@ public final class GestureRouter {
         guard delta != 0 else { return [] }
         let device = s.precise ? "TRACKPAD" : "WHEEL"
         let eventChord = chord(device, horizontal: horizontal, positive: delta > 0, modifiers: modifiers)
-        guard let command = inputMap.command(for: eventChord) else { cancelScrubMomentum(); return [] }
+        guard let command = inputMap.command(for: eventChord) else { timedWheelSteps.reset(); cancelScrubMomentum(); return [] }
 
         let momentumEligible = allowsScrubMomentum && s.precise && horizontal && modifiers.isEmpty
         if s.momentum {
@@ -149,12 +157,28 @@ public final class GestureRouter {
             }
         }
 
-        let perNotch = s.precise || horizontal ? 1 : wheelEventsPerNotch
+        let timedWheel = s.timedWheelAcceleration != nil && !horizontal && !s.precise && modifiers.isEmpty
+        if !timedWheel { wheelRate = PointingRate(); timedWheelSteps.reset() }
+        let perNotch = s.precise || horizontal ? 1 : (timedWheel ? s.timedWheelReportsPerStep : wheelEventsPerNotch)
         if case let .scrub(fast, invert) = command {
             if !s.momentum { onScrub?() }
             if !s.momentum { ownsScrubMomentum = momentumEligible && s.phased && scrubber.settings.trackpadMomentum }
+            if timedWheel && !fast {
+                guard timedWheelSteps.accepts(delta: delta, reportsPerStep: perNotch) else { return [] }
+                let forward = scrubber.settings.invert != invert ? delta > 0 : delta < 0
+                let frames: Int
+                if s.timedWheelAcceleration == true {
+                    frames = wheelRate.ring(forward: forward, at: s.time, fps: scrubber.videoFPS)
+                } else {
+                    wheelRate = PointingRate()
+                    frames = forward ? 1 : -1
+                }
+                return frames == 0 ? [] : [.scrubFrames(frames, ticks: false)]
+            }
+            timedWheelSteps.reset()
             return scrub(s, delta: delta, fast: fast, invert: invert, eventsPerNotch: perNotch)
         }
+        timedWheelSteps.reset()
         cancelScrubMomentum()
         if case let .scrubEdge(edge) = command {
             return scrub(s, delta: delta, fast: false, invert: false, eventsPerNotch: perNotch, edge: edge)

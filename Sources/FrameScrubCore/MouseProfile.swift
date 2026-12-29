@@ -2,7 +2,7 @@ import Foundation
 
 /// What the mouse's buttons do (`mouse-profile`): Editing is the layout's bindings (marks under back and forward);
 /// Viewing, the default, leaves the marks alone. Each profile's lines go on top of input.conf, and the user's
-/// `input-<profile>.conf` on top of them. Holding the SmartShift button (`SmartShiftPress`), the `cycle-mouse-profile` command or
+/// `input-<profile>.conf` on top of them. Holding the wheel mode control button (`ModeControlPress`), the `cycle-mouse-profile` command or
 /// View › Mouse Buttons for Editing switches it.
 public enum MouseProfile: String, CaseIterable, Sendable {
     case viewing, editing
@@ -20,7 +20,7 @@ public enum MouseProfile: String, CaseIterable, Sendable {
     public var fileName: String { "input-\(rawValue).conf" }
 
     /// The profile's own lines. Editing has none: the layout's buttons, marks and their edges under back and forward.
-    /// In Viewing (the default), Back shows the file's info and Forward toggles artifact filters.
+    /// In Viewing (the default), Back shows file info. Forward toggles filters, Shift+Forward saves their default.
     /// Forward + wheel adjusts the overall filter strength. The gesture, panel and middle buttons use the layout's bindings in both profiles.
     public var defaultConfig: String {
         switch self {
@@ -31,6 +31,7 @@ public enum MouseProfile: String, CaseIterable, Sendable {
             MBTN_BACK+WHEEL_UP ignore
             MBTN_BACK+WHEEL_DOWN ignore
             MBTN_FORWARD toggle-artifact-filters
+            Shift+MBTN_FORWARD save-artifact-filters
             MBTN_FORWARD_LONG ignore
             MBTN_FORWARD+WHEEL_UP add artifact-strength 0.05
             MBTN_FORWARD+WHEEL_DOWN add artifact-strength -0.05
@@ -41,10 +42,10 @@ public enum MouseProfile: String, CaseIterable, Sendable {
     }
 }
 
-/// The SmartShift button while FrameScrub takes it over (it sets the wheel mode then): a short press switches the
+/// The wheel mode control button while FrameScrub takes it over (it sets the wheel mode then): a short press switches the
 /// wheel between free spin and ratchet, as the mouse itself would; held `threshold` seconds it switches the mouse
 /// profile, once, at the threshold (where the click is felt), and its release then leaves the wheel alone.
-public struct SmartShiftPress: Sendable {
+public struct ModeControlPress: Sendable {
     public enum Outcome: Equatable, Sendable { case none, short, long }
 
     public let threshold: Double

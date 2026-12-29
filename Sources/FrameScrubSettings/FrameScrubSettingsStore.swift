@@ -1,3 +1,4 @@
+import MouseContract
 import Foundation
 import FrameScrubCore
 import SettingsKit
@@ -10,13 +11,35 @@ import SettingsKit
 public final class FrameScrubSettingsStore: SettingsStore {
     /// `Config.keys` the window does not show: Home's open tab is state, the slots are set by View › Slots.
     /// The mini filmstrip dimensions are set in the Filmstrip popover.
-    // TourBox is an opt-in event-input trial configured in framescrub.conf pending real-device calibration.
-    public nonisolated static let excludedKeys: Set<String> = ["home-tab", "slot-left", "slot-right", "slot-bottom", "artifact-strength",
-                                                             "tourbox", "tourbox-frames-per-pulse", "tourbox-accel",
-                                                             "tourbox-accel-start", "tourbox-scroll-points", "tourbox-scroll-invert",
-                                                             "tourbox-knob-modifiers-swap",
-                                                             "d100h", "d100h-mute-detents", "d100h-edge-offset",
-                                                             "navigation-filmstrip-width", "navigation-filmstrip-height"]
+    // The editing controller is an opt-in event-input trial configured in framescrub.conf pending real-device calibration.
+    nonisolated static let omittedFeatures: Set<String> = {
+        var keys: Set<String> = []
+#if FRAMESCRUB_NO_CUT_EDITOR
+        keys.insert("cut-editor")
+#endif
+#if FRAMESCRUB_NO_EXPORT_TOOLS
+        keys.insert("export-tools")
+#endif
+#if FRAMESCRUB_NO_MARK_EDITING
+        keys.insert("mark-editing")
+#endif
+#if FRAMESCRUB_NO_SUBJECT_FOCUS
+        keys.insert("subject-focus")
+#endif
+#if FRAMESCRUB_NO_EXTERNAL_CATALOGS
+        keys.insert("external-catalogs")
+#endif
+#if FRAMESCRUB_NO_STASH_LIBRARY
+        keys.insert("stash-library")
+#endif
+        return keys
+    }()
+    public nonisolated static let excludedKeys: Set<String> = omittedFeatures.union(["home-tab", "slot-left", "slot-right", "slot-bottom", "artifact-strength",
+                                                             LegacyPointingPreferences.editingEnabled, LegacyPointingPreferences.editingFramesPerPulse, LegacyPointingPreferences.editingAcceleration,
+                                                             LegacyPointingPreferences.editingAccelerationStart, LegacyPointingPreferences.editingScrollPoints, LegacyPointingPreferences.editingScrollInvert,
+                                                             LegacyPointingPreferences.editingModifiersSwap,
+                                                             LegacyPointingPreferences.viewingEnabled, LegacyPointingPreferences.viewingMuteDetents, LegacyPointingPreferences.viewingEdgeOffset,
+                                                             "navigation-filmstrip-width", "navigation-filmstrip-height"])
     /// The player's wheel mode (free spin or ratchet), a key of the window only: it lives in `UserDefaults`.
     public nonisolated static let wheelFreeSpinKey = "wheel-free-spin"
     /// Its `UserDefaults` key; missing means free spin.
