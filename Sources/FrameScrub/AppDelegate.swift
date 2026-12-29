@@ -590,7 +590,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         pinMiniFilm.keyEquivalentModifierMask = [.command, .option, .shift]; pinMiniFilm.target = self
     }
 
-    static func withFilmstripBenchMenu(for controller: PlayerWindowController, _ run: (NSMenu) -> Void) {
+    static func withFilmstripBenchMenu(for controller: PlayerWindowController, _ run: @MainActor (NSMenu) -> Void) {
         let delegate = AppDelegate()
         delegate.controller = controller
         let menu = NSMenu()
