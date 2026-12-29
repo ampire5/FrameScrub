@@ -227,9 +227,12 @@ public enum DirectorMedia {
         }
 
         private static func luma(_ signature: SceneSignature) -> [Int] {
-            stride(from: 0, to: signature.rgb.count, by: 3).map { offset in
-                (54 * Int(signature.rgb[offset]) + 183 * Int(signature.rgb[offset + 1])
-                    + 19 * Int(signature.rgb[offset + 2])) >> 8
+            let rgb = signature.rgb
+            return stride(from: 0, to: rgb.count, by: 3).map { offset -> Int in
+                let red = 54 * Int(rgb[offset])
+                let green = 183 * Int(rgb[offset + 1])
+                let blue = 19 * Int(rgb[offset + 2])
+                return (red + green + blue) >> 8
             }
         }
     }
