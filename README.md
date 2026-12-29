@@ -22,6 +22,16 @@ For editors, reviewers, animators, photographers pulling stills from video — a
 
 ---
 
+## Review a recording
+
+Use **Highlights** to find motion in a long recording. **Instant Replay** revisits recent action, and **Camera Mosaic** lets you compare synchronized views. Open the filmstrip with **⌘L** for the final frame choice.
+
+For local files, the control surface cycles embedded audio and text subtitle tracks. Closing the file resets the selections. External subtitle files, bitmap subtitles and ASS styling are outside the current reader.
+
+![From an activity peak in Highlights to a frame saved from the filmstrip](docs/images/guide.svg)
+
+[Roadmap](ROADMAP.md)
+
 ## Find and save a frame
 
 1. Press `⌘O` to open a video. If it’s playing, press `Space` to pause.
@@ -443,7 +453,7 @@ Pull requests are welcome; a full contributing guide is on the roadmap.
 
 ## Roadmap
 
-Next up: subtitles and audio tracks, and more media-server integrations (Plex, Jellyfin, DLNA, HLS). See **[ROADMAP.md](ROADMAP.md)**.
+The [roadmap](ROADMAP.md) separates embedded track support from work on external subtitles and saved selections.
 
 ## Credits
 

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="244" viewBox="0 0 960 244" role="img">
+<title>From an activity peak in Highlights to a frame saved from the filmstrip</title>
+<rect width="960" height="244" rx="20" fill="#101827"/>
+<g transform="translate(160,0)">
+<path d="M145 85h30m-9 -9 9 9 -9 9" fill="none" stroke="#667a96" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
+<rect x="-94" y="76" width="6" height="16" rx="3" fill="#55769a"/>
+<rect x="-84" y="67" width="6" height="34" rx="3" fill="#55769a"/>
+<rect x="-74" y="72" width="6" height="24" rx="3" fill="#55769a"/>
+<rect x="-64" y="55" width="6" height="58" rx="3" fill="#55769a"/>
+<rect x="-54" y="61" width="6" height="46" rx="3" fill="#55769a"/>
+<rect x="-44" y="52" width="6" height="64" rx="3" fill="#55769a"/>
+<rect x="-34" y="69" width="6" height="30" rx="3" fill="#55769a"/>
+<rect x="-24" y="76" width="6" height="16" rx="3" fill="#55769a"/>
+<rect x="-14" y="64" width="6" height="40" rx="3" fill="#7edacf"/>
+<rect x="-4" y="47" width="6" height="74" rx="3" fill="#7edacf"/>
+<rect x="6" y="35" width="6" height="98" rx="3" fill="#7edacf"/>
+<rect x="16" y="52" width="6" height="64" rx="3" fill="#7edacf"/>
+<rect x="26" y="45" width="6" height="78" rx="3" fill="#7edacf"/>
+<rect x="36" y="62" width="6" height="44" rx="3" fill="#7edacf"/>
+<rect x="46" y="70" width="6" height="28" rx="3" fill="#55769a"/>
+<rect x="56" y="64" width="6" height="40" rx="3" fill="#55769a"/>
+<rect x="66" y="74" width="6" height="20" rx="3" fill="#55769a"/>
+<rect x="76" y="66" width="6" height="36" rx="3" fill="#55769a"/>
+<rect x="86" y="77" width="6" height="14" rx="3" fill="#55769a"/>
+<text x="0" y="179" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="22" font-weight="600" fill="#7edacf">Highlights</text>
+<text x="0" y="210" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#d5e0f1">Find a change in activity</text>
+</g>
+<g transform="translate(480,0)">
+<path d="M145 85h30m-9 -9 9 9 -9 9" fill="none" stroke="#667a96" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
+<rect x="-117" y="52" width="44" height="64" rx="4" fill="#4e568d"/>
+<circle cx="-87.1" cy="71.8" r="5.7" fill="#ffe5ab"/>
+<path d="M-117 113 l15.8 -35.2 10.6 21.1 7.9 -11.5 L-73 113Z" fill="#14263d"/>
+<rect x="-70" y="52" width="44" height="64" rx="4" fill="#4e568d"/>
+<circle cx="-40.1" cy="71.8" r="5.7" fill="#ffe5ab"/>
+<path d="M-70 113 l15.8 -35.2 10.6 21.1 7.9 -11.5 L-26 113Z" fill="#14263d"/>
+<rect x="-23" y="52" width="44" height="64" rx="4" fill="#327483"/>
+<circle cx="6.9" cy="71.8" r="5.7" fill="#ffe5ab"/>
+<path d="M-23 113 l15.8 -35.2 10.6 21.1 7.9 -11.5 L21 113Z" fill="#14263d"/>
+<rect x="24" y="52" width="44" height="64" rx="4" fill="#327483"/>
+<circle cx="53.9" cy="71.8" r="5.7" fill="#ffe5ab"/>
+<path d="M24 113 l15.8 -35.2 10.6 21.1 7.9 -11.5 L68 113Z" fill="#14263d"/>
+<rect x="71" y="52" width="44" height="64" rx="4" fill="#99605c"/>
+<circle cx="100.9" cy="71.8" r="5.7" fill="#ffe5ab"/>
+<path d="M71 113 l15.8 -35.2 10.6 21.1 7.9 -11.5 L115 113Z" fill="#14263d"/>
+<path d="M0 39v89" fill="none" stroke="#92baff" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/>
+<rect x="-6" y="35" width="12" height="10" rx="3" fill="#92baff"/>
+<text x="0" y="179" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="22" font-weight="600" fill="#92baff">Filmstrip</text>
+<text x="0" y="210" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#d5e0f1">Step to the exact frame</text>
+</g>
+<g transform="translate(800,0)">
+<rect x="-80" y="32" width="160" height="104" rx="4" fill="#327483"/>
+<circle cx="28.8" cy="64.2" r="13.5" fill="#ffe5ab"/>
+<path d="M-80 133 l57.6 -57.2 38.4 34.3 28.8 -18.7 L80 133Z" fill="#14263d"/>
+<path d="M-90 48v-24h24M90 48v-24h-24M-90 120v24h24M90 120v24h-24" fill="none" stroke="#ffbb85" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
+<text x="0" y="179" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="22" font-weight="600" fill="#ffbb85">Save</text>
+<text x="0" y="210" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#d5e0f1">Press S to export</text>
+</g>
+</svg>

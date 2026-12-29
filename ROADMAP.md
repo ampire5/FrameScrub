@@ -5,15 +5,21 @@ FrameScrub is made by one person in their spare time, so there are no dates here
 ## Next
 
 - **Light, dark or system theme everywhere.** The start screen, the playlist panel and the other dark-only windows follow the choice in Settings.
-- **Subtitles and audio tracks.** Embedded and external subtitles, switching between audio and subtitle tracks, remembered per file.
+- **External subtitles and saved selections.** Open a separate subtitle file and remember audio and subtitle choices per video.
 
-## Implemented in the next release
+## Available in 0.9.0
+
+- Switch embedded audio and text subtitles on local files. Enable volume normalization and Metal deinterlacing when needed.
+- Review activity in Highlights, revisit a passage with Instant Replay or compare angles in Camera Mosaic.
+- Watch VR180 and 360° recordings in a window and carry the current view into exports.
+- Skim a one-row filmstrip during playback and use Playhead Focus for a closer look.
+- Browse adaptive covers, contact sheets and pinned tabs in the Metal grid.
+
+## Earlier milestones
 
 - Favorite folders in the sidebar and on a dedicated Favorites page, plus tabs and recursive browsing in File View.
 - Toggle artifact filters with Forward in the Viewing mouse profile. Hold Forward and scroll to adjust their strength.
 - A more visible playhead in the thumbnail filmstrip.
-
-## Recently shipped
 
 - Viewing timeline with a thumbnail filmstrip, adjustable time lens, linear overview and transport controls.
 - FFmpeg bundled with the app; release builds run without a Homebrew FFmpeg installation.
